@@ -2231,7 +2231,8 @@ are taken rather than guessed at in advance.
       reason (which host, which delegation) goes to the operator's log.
       *(Opened 2026-11-20, Phase 47. Grantor chosen by Claude on the owner's delegation: the
       egress leaves from the operator's machine, so the operator consents.)*
-- [ ] **CAP-03**: A module's declaration names the **exact HTTPS hosts** it wants, in a new signed
+- [ ] **CAP-03**: A module's declaration names the **HTTPS hosts** it wants (exact hostnames, or one leading
+      `*.` wildcard label with at least two labels after it), in a new signed
       optional `NameRecord` field beside `wantsNetworkReach`, spread-omitted so older signatures
       still verify. The reach in effect is the declared hosts intersected with the granted hosts. A
       request to any other host, or to a URL that is not HTTPS, is refused by name. The wire round
@@ -2241,15 +2242,20 @@ are taken rather than guessed at in advance.
       host import, and host-runtime apps (APP-02) reach it through a protocol message. Every request
       is checked against CAP-02 and CAP-03 and appears in the egress manifest. A node that cannot
       supply the guest's waiting mechanism does not advertise network reach, and it refuses such a
-      task by name as a capability mismatch.
-      *(Opened 2026-11-20, Phase 47. The guest mechanism is measured by the researcher and chosen
-      by the planner.)*
-- [ ] **CAP-05**: A network-reaching task runs on **one executor**. Its result carries a new
-      integrity class, signed by the node that fetched and not verified, and it is **never
-      reported as `agreed`**. Two honest nodes calling one endpoint can get different answers,
-      and a mismatch must never mark honest nodes. Verifying such results is the next phase's
-      integrity lane.
-      *(Opened 2026-11-20, Phase 47.)*
+      task by name as a capability mismatch. With trap-and-replay as the mechanism, this means a
+      node built without a fetch service. Native and WASI guests share one `o2` fetch namespace.
+      *(Opened 2026-11-20, Phase 47. Trap-and-replay was chosen at plan time, on the owner's
+      direction to favour responsiveness and reliability.)*
+- [ ] **CAP-05**: A network-reaching task runs on **one executor at a time** and is never
+      compared. Its result carries a new status, `network-attested`, signed by the node that
+      fetched and not verified, and it is **never reported as `agreed`**. Two honest nodes
+      calling one endpoint can get different answers, and a mismatch must never mark honest
+      nodes. Re-placement after silence or failure is allowed (**at-least-once, stated
+      openly**). The result records how many attempts ran, and only one answer is ever
+      reported. A job whose shards are all answered is `complete`, with the class named on each
+      shard. Verifying such results is the next phase's integrity lane.
+      *(Opened 2026-11-20, Phase 47; at-least-once and `complete` are owner choices made at plan
+      time.)*
 - [ ] **APP-01**: An app endpoint (o2 #60). `openAppEndpoint(protocol)` on `BrowserNode` and
       `FabricNode` returns an `RpcEndpoint` on the app's own protocol id, over the same libp2p
       node, with the same admission, bounds and egress tap. The fabric endpoint keeps serving

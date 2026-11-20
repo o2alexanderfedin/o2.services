@@ -3101,8 +3101,10 @@ choice 2026-11-20** as APP-01 and APP-02. Decisions are in `47-CONTEXT.md`.
   4. The same fetch service serves a WASM guest (host import) and an APP-02 runtime message, under
      one grant check and one egress tap. A node that cannot supply the guest's waiting mechanism
      does not advertise network reach and refuses such a task by name.
-  5. A network-reaching result is executed once, carries the new integrity class, and is never
-     reported as `agreed`.
+  5. A network-reaching result runs on one executor at a time and is never compared. It carries
+     the `network-attested` status and its attempt count, and is never reported as `agreed`.
+     Re-placement after silence or failure is allowed and recorded (at-least-once, owner choice
+     2026-11-20).
   6. o2 #60's acceptance criteria and o2 #61's (rule 2 replaced by CAP-04) pass as written,
      including their plants.
   7. Each new guard has a mutation-ledger entry whose signature was read off a real planted run.
