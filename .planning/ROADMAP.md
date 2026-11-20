@@ -3076,8 +3076,37 @@ was refused, and the data owner learns why. Otherwise a refusal becomes an oracl
 holds.
 
 **Related open issues (candidates, not yet in scope):** o2 #60 (app endpoint) and #61
-(host-runtime interface), both filed 2026-11-19 for the first outside app.
-**Requirements**: TBD
+(host-runtime interface), both filed 2026-11-19 for the first outside app. **In scope by owner
+choice 2026-11-20** as APP-01 and APP-02. Decisions are in `47-CONTEXT.md`.
+
+**Requirements**: `CAP-02`, `CAP-03`, `CAP-04`, `CAP-05`, `APP-01`, `APP-02` (new).
+
+**Success Criteria** (what must be TRUE):
+  1. A public task whose verified module declares network reach, run on a node whose operator
+     signed a `reach` delegation covering that module, reaches a declared and granted HTTPS host,
+     and the request appears in the egress manifest. **Positive control:** without this, every
+     refusal below could be a fixture that refuses everything.
+  2. Each of these is refused by name before any request leaves the node, and the requestor's
+     text never shows the operator's delegation or host policy:
+     - no delegation;
+     - an expired delegation;
+     - a host outside the declared hosts intersected with the granted hosts;
+     - a URL that is not HTTPS;
+     - a task with no label;
+     - a sovereign task (still refused whole, per CAP-01);
+     - a node that runs unsigned modules.
+  3. The declared host list is inside the signature. Changing it makes verification fail. A record
+     without it verifies byte-identically to a signature literal from before the field existed.
+     The wire round trip re-verifies through `SignedNameResolver.accept`.
+  4. The same fetch service serves a WASM guest (host import) and an APP-02 runtime message, under
+     one grant check and one egress tap. A node that cannot supply the guest's waiting mechanism
+     does not advertise network reach and refuses such a task by name.
+  5. A network-reaching result is executed once, carries the new integrity class, and is never
+     reported as `agreed`.
+  6. o2 #60's acceptance criteria and o2 #61's (rule 2 replaced by CAP-04) pass as written,
+     including their plants.
+  7. Each new guard has a mutation-ledger entry whose signature was read off a real planted run.
+     Each plant is restored by surgical inverse and verified with `cmp`.
 **Depends on:** Phase 46
 **Plans:** 0 plans
 

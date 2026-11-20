@@ -2222,6 +2222,49 @@ are taken rather than guessed at in advance.
       whole-task refusal is an owner ruling taken with the alternative in front of him: a task
       that half-runs tells the requestor it succeeded at something it did not do.)*
 
+- [ ] **CAP-02**: The **node operator** grants network reach. The grant is a `Delegation` signed by
+      the operator's key, with a new reach ability. It names the publisher key or the module CID,
+      the granted hosts and `expiresAt`, and `verifyChain` checks it. A grant applies only to a
+      task labelled `public`. It is decided only **after** the module record has been verified, so
+      a node that runs unsigned modules never grants, and a task with no label is never granted. A
+      not-granted refusal tells the requestor only that reach was not granted on that node. The
+      reason (which host, which delegation) goes to the operator's log.
+      *(Opened 2026-11-20, Phase 47. Grantor chosen by Claude on the owner's delegation: the
+      egress leaves from the operator's machine, so the operator consents.)*
+- [ ] **CAP-03**: A module's declaration names the **exact HTTPS hosts** it wants, in a new signed
+      optional `NameRecord` field beside `wantsNetworkReach`, spread-omitted so older signatures
+      still verify. The reach in effect is the declared hosts intersected with the granted hosts. A
+      request to any other host, or to a URL that is not HTTPS, is refused by name. The wire round
+      trip re-verifies through `SignedNameResolver.accept`.
+      *(Opened 2026-11-20, Phase 47.)*
+- [ ] **CAP-04**: **One grant-checked fetch service** on the node. WASM guests reach it through a
+      host import, and host-runtime apps (APP-02) reach it through a protocol message. Every request
+      is checked against CAP-02 and CAP-03 and appears in the egress manifest. A node that cannot
+      supply the guest's waiting mechanism does not advertise network reach, and it refuses such a
+      task by name as a capability mismatch.
+      *(Opened 2026-11-20, Phase 47. The guest mechanism is measured by the researcher and chosen
+      by the planner.)*
+- [ ] **CAP-05**: A network-reaching task runs on **one executor**. Its result carries a new
+      integrity class, signed by the node that fetched and not verified, and it is **never
+      reported as `agreed`**. Two honest nodes calling one endpoint can get different answers,
+      and a mismatch must never mark honest nodes. Verifying such results is the next phase's
+      integrity lane.
+      *(Opened 2026-11-20, Phase 47.)*
+- [ ] **APP-01**: An app endpoint (o2 #60). `openAppEndpoint(protocol)` on `BrowserNode` and
+      `FabricNode` returns an `RpcEndpoint` on the app's own protocol id, over the same libp2p
+      node, with the same admission, bounds and egress tap. The fabric endpoint keeps serving
+      beside it, and any `/o2/` protocol id is refused. The acceptance criteria are #60's, as
+      written.
+      *(Opened 2026-11-20, Phase 47, by owner choice.)*
+- [ ] **APP-02**: A host-runtime interface (o2 #61). A versioned message protocol through which
+      a browser-side runtime uses the node for app RPC, blocks, discovery, identity and fetch
+      (CAP-04). The node holds every key, an unknown version or operation is refused by name,
+      and an in-tree reference provider runs in a plain Web Worker. A guard enforces that no file
+      under `packages/` imports StackBlitz code. The runtime provider plugins themselves (the
+      StackBlitz one is `o2alexanderfedin/o2-webcontainer`) live outside this repository. The
+      acceptance criteria are #61's, with rule 2 replaced by CAP-04.
+      *(Opened 2026-11-20, Phase 47, by owner choice.)*
+
 
 ---
 
@@ -2310,6 +2353,12 @@ sentence corrects — and a bare `:NNN` shorthand is a reading of its own date, 
 | VER-11 | Phase 44 — The Unit of Diversity Stops Lying | **Done** — closed 2026-09-16 by Phase 44. `operatorIdFor(userKey)` in `@o2/core` is the one derivation, applied by the provider and by `requestEnrollment`; a request naming anything else is refused `operator-id-not-derivable` carrying the supplied and the derived value, sited after `bad-owner-proof` and before the per-user limiter. `AttestationReceipt.issuers` names the providers behind a quorum and refuses on nothing — VER-12 owns that. Read by `enrollment.test.ts`'s "VER-11 — the operator identity is the issuer's to decide", hand-rolled because a request built through the client builder is already correct and leaves the mutation green. **Truth-in-labelling, not a Sybil defence** — `enrollment.ts:71` records Phase 17 measuring twenty requests under twenty distinct user keys all succeeding, so deriving the identity changes nothing an attacker does. The defence is VER-12. Landed before `OWNER-ACTIONS.md` row 3b, which turns on public unauthenticated issuance. |
 | VER-12 | Phase 45 — Independence Bounded by the Providers an Attacker Must Subvert | **Done** — closed 2026-09-16 by Phase 45. The rule is expressed as construction rather than as a check bolted on afterwards: `composeQuorum` groups its one-per-operator candidates by `issuer` and takes one from each group in turn, then refuses a member set of two or more carrying a single issuer with `single-issuer-quorum`, whose payload names the provider that vouched for all of them. `QuorumRules.requireDistinctIssuers` defaults **true** and is not softened while one provider runs. `AttestationStrength` gains `'single-issuer'` at `attestationRank` 2 with `'independent'` moved to 3, and `classifyAttestation` answers `'independent'` only when the operator count and the issuer count BOTH exceed one — two providers over one user key is one operator and two issuers, which lands on `owner-domain`, so the conjunction is really a conjunction. `describeAttestation` names which dimension fell short, and all five surfaces that print a strength now print the issuer count beside the replica and operator counts. **The live job path waives the refusal explicitly**: `packages/core/src/job/submit.ts` passes `requireDistinctIssuers: false` citing the owner ruling of 2026-09-16 (`.planning/OWNER-ACTIONS.md` §3c — one certificate provider, the lower ceiling accepted), because refusing there would stop every public shard at `redundancy >= 2` from composing at all and redundant verification would die, which the ruling did not buy. **The waiver turns off the refusal and not the preference** — the round-robin runs unconditionally, so the day a second provider runs a two-issuer member set composes and `'independent'` becomes reachable with no code change; a case asserts that under the DEFAULT rule. The consequence is carried rather than hidden: until then no result this fabric produces is labelled `'independent'`, and the strongest label is `'single-issuer'`. **Issuer diversity is a PROXY for party diversity** — one party can run two authorities and two parties can share one, so what is bounded is the number of issuing keys an attacker must reach, not the number of legal entities; it is strictly tighter than the operator count it replaced, and it is not a claim about corporations. Read by `quorum.test.ts`'s "VER-12 — a quorum vouched for by one provider is one attacker's reach", whose criterion-1 case carries both halves in one case: refused under the default rule with the issuer named as a literal on both sides, composed at `size: 3` when waived and reading `'single-issuer'`. Pinned by `M81` (the refusal branch, planted `false as boolean`, watched red 1 failed of 32) and `M82` (the issuer conjunct dropped, restoring the exact pre-phase expression, watched red 4 failed of 32), both on 2026-09-16 with `quorum.ts` restored byte-identical and `cmp` exit 0; `M42` was re-sited onto the branch that decides for a one-issuer fixture and its signature rewritten from a real planted run across spawned `bin/agent.ts` processes. The refusal is sited AFTER the path check, so `shared-relay-dependency` goes on speaking for every set it already spoke for, and it does not fire at `size: 1`, where a one-member set claims no independence to refuse. **What the row does NOT buy** is a Sybil defence: VER-11 records that a fresh user key is one keygen, and this rule does not change how many keys an attacker can mint — it changes what the receipt is allowed to call them. |
 | CAP-01 | Phase 46 — A Module Declares Its Reach, and the Data Decides | Done — verified on 2026-09-23 at 6/6 against the code rather than against the summaries. `NameRecord.wantsNetworkReach?: true` lives inside `payloadOf` under the spread-omit idiom its two sibling fields already use, so the same CID always carries the same declaration and it cannot be attached, stripped or swapped afterwards; `nameRecordToValue` and `parseNameRecord` carry it across the wire under the same rule, with a round-trip case that re-verifies through `SignedNameResolver.accept` rather than comparing fields — the defect this file already shipped once for `translationKeyCid` and `delegation`, where a dropped field made a transport bug report as a forgery. `guardNetworkReach` (`packages/core/src/executor/network-reach-guard.ts`) refuses a declaring module against sovereign data **whole and before `inner.execute`**, proved by a call counter rather than by `ok === false` alone, and is composed identically into both production factories — `guardSovereignty(guardNetworkReach(provenance(abi)), sovereignty)` at `fabric-node.ts:2934` and `browser-node.ts:2540`. **Both controls run at a real node on both tiers**: the same declaring module against a public shard is not refused, and a module declaring nothing is unaffected on both labels. Two mutation-ledger entries, `NR1` and `NR2`, each carry a signature read off a real planted run. **Criterion 1's byte-identical clause is pinned to a signature literal captured from commit `707ec0e`**, because the original comparison used two records both signed by today's code and stayed green — with thirty-one others — under a plant making `payloadOf` always encode the field. **This row grants no network access and never did** — it is the gate built before the thing it gates. Who may sign a declaration, and whether a signer declares honestly, is the next phase. |
+| CAP-02 | Phase 47 — Who May Grant Network Reach, and What Its Results Can Prove | Pending |
+| CAP-03 | Phase 47 — Who May Grant Network Reach, and What Its Results Can Prove | Pending |
+| CAP-04 | Phase 47 — Who May Grant Network Reach, and What Its Results Can Prove | Pending |
+| CAP-05 | Phase 47 — Who May Grant Network Reach, and What Its Results Can Prove | Pending |
+| APP-01 | Phase 47 — Who May Grant Network Reach, and What Its Results Can Prove | Pending |
+| APP-02 | Phase 47 — Who May Grant Network Reach, and What Its Results Can Prove | Pending |
 | DATA-01 | Phase 1 — Portable Kernel & Loopback Map Slice | Done |
 | DATA-02 | Phase 3 — Browser Tier & Backbone Relay | Done |
 | DATA-03 | Phase 12 — Sovereignty-Pinned Placement | Done — `ShardSpec`/`Task.label`/`ownerId` carry the label through `submitJob`'s one placement path (`planPlacement`/`eligibleNodes`); proven under load pressure both in-process (12-02) and across three real `bin/agent.ts` operating-system processes (12-03) |
