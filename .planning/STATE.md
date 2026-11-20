@@ -1195,6 +1195,13 @@ that straggler-dominated distributions have meaningless means.
 
 ### Roadmap Evolution
 
+- **Phase 47 added 2026-11-20** — *Who May Grant Network Reach, and What Its Results Can
+  Prove.* This phase takes the three items that Phase 46 recorded as unfixed: who may sign a
+  network-reach declaration, the scope of a grant, and the integrity lane for network-reaching
+  handlers. The phase is in milestone v2.1. `phase.add` got the number (47) right, but it put
+  the checklist line into the v2.0 list. That line was removed by hand, because v2.1 has no
+  checklist. The phase is not planned yet; start with `/gsd-discuss-phase 47`.
+
 - **Phase 42 added 2026-09-02** — *Keys at Rest, Not in the Clear.* Filed after an owner
   question about whether this platform could host infrastructure for people under a hostile
   state. The analysis is at

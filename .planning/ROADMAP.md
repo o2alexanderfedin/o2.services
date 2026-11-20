@@ -3060,3 +3060,26 @@ Plans:
 - [x] `46-VERIFICATION.md` — 6/6, plus the literal-pinned case that closed criterion 1's circular comparison
 
 **Why 04 runs alone rather than beside 05, decided by the plan checker on 2026-09-23 before a line was written.** Disjoint `files_modified` is not what protects a concurrent *read*. 46-04 plants `protocol.ts` and `network-reach-guard.ts` and holds each plant live for its run-and-observe window; 46-05 dispatches a task over real RPC through both of those files. Side by side, 46-05's refusal case would have observed `ok: true` and blamed its own wiring for a neighbour's deliberate defect. That is the hazard this repository already paid 111 executions for — *an observation taken while another agent holds a plant is not a measurement of the tree*.
+
+### Phase 47: Who May Grant Network Reach, and What Its Results Can Prove
+
+**Goal:** Decide and build the three things Phase 46 recorded as unfixed. (1) **Who may sign a
+network-reach declaration**, and whether a signer can be trusted to declare honestly. (2) **The
+grant's scope** once grants exist: which hosts, and for how long. (3) **The integrity lane** for a
+handler that reaches the network: two honest nodes calling one endpoint get different answers, so
+N-version comparison of `canonicalCid` cannot apply, and this phase must state what is verified
+instead. Phase 46 calls this "a decision, not a detail", so it starts with `/gsd-discuss-phase 47`.
+
+**Binding constraint carried from Phase 46 (owner ruling 2026-09-17).** When a refusal consults
+what the node itself holds or is cleared for, it splits by audience. The requestor learns that it
+was refused, and the data owner learns why. Otherwise a refusal becomes an oracle for what a node
+holds.
+
+**Related open issues (candidates, not yet in scope):** o2 #60 (app endpoint) and #61
+(host-runtime interface), both filed 2026-11-19 for the first outside app.
+**Requirements**: TBD
+**Depends on:** Phase 46
+**Plans:** 0 plans
+
+Plans:
+- [ ] TBD (run /gsd-plan-phase 47 to break down)
