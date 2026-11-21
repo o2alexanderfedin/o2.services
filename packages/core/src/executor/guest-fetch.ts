@@ -53,6 +53,35 @@
  * fetch imports are offered to nobody - the default-deny state - and a module importing them
  * fails at instantiation, naming the import.
  *
+ * ## What one replay costs on a native guest
+ *
+ * **Measured 2026-11-20** by `guest-fetch.perf.test.ts`, on this repository's development host
+ * (Intel Xeon W-3245, 32 logical cores, macOS), Node `v24.22.0`, `O2_PERF=1 /usr/bin/time -p
+ * npx vitest run --project perf`, two runs back to back. N=200 tasks per workload after 20
+ * warm-up tasks, the three workloads interleaved task by task, each task timed through
+ * `WasmExecutor.execute` with `performance.now()`, and a session that answers at once:
+ *
+ * | workload | run 1 median / p95 | run 2 median / p95 |
+ * |---|---|---|
+ * | calibration, `MODULE_WRITES_PARTITION` (no fetch) | 0.1215 / 0.1997 ms | 0.1201 / 0.1723 ms |
+ * | k=1, `MODULE_FETCHES_ONCE` | 0.2256 / 0.3330 ms | 0.2154 / 0.3204 ms |
+ * | k=2, `MODULE_FETCHES_TWICE` | 0.3013 / 0.4366 ms | 0.2977 / 0.4350 ms |
+ *
+ * Per-replay increment, (fetching median - calibration median) / k: **0.1041 and 0.0899 ms**
+ * in run 1, **0.0953 and 0.0888 ms** in run 2 - about 0.09 to 0.10 ms per replay, and the
+ * k=2 task costs about 2.5x the calibration task. The calibration is a different module, so
+ * that increment also carries the fetch fixtures' extra first-run work (six imports, a data
+ * segment, an encode and decode of the response); the k=2 minus k=1 difference between two
+ * fetching guests, 0.0757 and 0.0823 ms, is the cleaner reading of one replay alone.
+ * `/usr/bin/time -p` over the whole vitest process: real 1.36 / 1.35 s, user 1.37 / 1.38,
+ * sys 0.43 / 0.46, so `(user+sys)/real` 1.32 / 1.36. The repository's host-conditions
+ * reporter read load/core 0.37 before and after both runs ("quiet"); `uptime` read machine
+ * load averages near 12 at the time, which counts other processes' threads as well.
+ *
+ * This is a **native** guest of a few hundred bytes, so a replay is a re-instantiation and a
+ * re-run of almost nothing; it bounds the mechanism's own overhead and says nothing about a
+ * large guest, whose replay re-runs everything up to the fetch. The Javy figure is 47-15's.
+ *
  * Pure: no platform import, so it runs unchanged on every tier.
  */
 
