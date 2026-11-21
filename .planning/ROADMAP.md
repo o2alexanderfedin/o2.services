@@ -3115,7 +3115,7 @@ choice 2026-11-20** as APP-01 and APP-02. Decisions are in `47-CONTEXT.md`.
 Plans:
 - [ ] `47-01-PLAN.md` — install, the per-plan worktree decision, and the hermetic HTTPS harness with its decision rule (wave 1)
 - [ ] `47-02-PLAN.md` — CAP-03: `NameRecord.wantedHosts` inside the signature, three codecs, wildcard canonical form, a 120550c1 literal (wave 2)
-- [ ] `47-03-PLAN.md` — APP-01: `openAppEndpoint` on both factories, shared per-peer limits, `EgressGuard.tap`, `PeerVerifier.admitsInbound`, `/o2/` refused; its barrel exports listed for 47-25 (wave 2)
+- [ ] `47-03-PLAN.md` — APP-01: `openAppEndpoint` on both factories, shared per-peer limits, `EgressGuard.tap`, `PeerVerifier.admitsInbound`, `/o2/` refused; its barrel exports registered in the commit that adds them (wave 2)
 - [ ] `47-04-PLAN.md` — CAP-05: the `network-attested` arm, one executor at a time, at-least-once with attempts counted, never compared (wave 2)
 - [ ] `47-05-PLAN.md` — CAP-04: native guest fetch by trap-and-replay, decided from host state; native replay cost measured (wave 2)
 - [ ] `47-06-PLAN.md` — APP-02: the no-StackBlitz guard over sources and manifests (wave 2)
@@ -3123,10 +3123,10 @@ Plans:
 - [ ] `47-08-PLAN.md` — APP-01: the browser-tier criteria and two tabs on `/spic/rpc/1.0.0` over direct WebRTC (wave 3)
 - [ ] `47-09-PLAN.md` — CAP-05: every `status === 'agreed'` consumer reviewed; reduce refuses a network-attested partial (wave 3)
 - [ ] `47-10-PLAN.md` — CAP-04: replay on the compute thread, deadline once per task, compile once (wave 3)
-- [ ] `47-11-PLAN.md` — CAP-04: WASI guests on the same `o2` fetch namespace; its barrel exports listed for 47-25 (wave 3)
+- [ ] `47-11-PLAN.md` — CAP-04: WASI guests on the same `o2` fetch namespace; its barrel exports registered in the commit that adds them (wave 3)
 - [ ] `47-12-PLAN.md` — CAP-04: the one fetch service, every refusal before egress, audience split; built only where reach can be offered (wave 3)
 - [ ] `47-13-PLAN.md` — CAP-02: the grant inside provenance on both tiers, and success criterion 1 at a real FabricNode (wave 4)
-- [ ] `47-14-PLAN.md` — APP-02: the versioned host-runtime protocol and the host, proved at real FabricNodes; its barrel exports listed for 47-25 (wave 4)
+- [ ] `47-14-PLAN.md` — APP-02: the versioned host-runtime protocol and the host, proved at real FabricNodes; its barrel exports registered in the commit that adds them (wave 4)
 - [ ] `47-15-PLAN.md` — CAP-04: one replay's cost on a Javy guest, behind a human checkpoint for the binary (wave 4)
 - [ ] `47-16-PLAN.md` — success criterion 2's refusal matrix at real nodes on both tiers (wave 5)
 - [ ] `47-17-PLAN.md` — CAP-04: `network-reach` advertised exactly when a fetch service exists (wave 5)
@@ -3137,7 +3137,7 @@ Plans:
 - [ ] `47-22-PLAN.md` — ledger AE1-AE5, HR1, STB1 incl. the plants #60 and #61 name, alone (wave 10)
 - [ ] `47-23-PLAN.md` — the phase gate: three lanes separately, counts, criteria-to-test map (wave 11)
 - [ ] `47-24-PLAN.md` — APP-02: the reference Worker against a real BrowserNode and over real tabs (#61 criterion 1), split from 47-14 (wave 5)
-- [ ] `47-25-PLAN.md` — the reachability registers for every Phase 47 export, written once on the merged tree, alone (wave 7)
+- [ ] `47-25-PLAN.md` — the final audit of the reachability registers: SUMMARY lists, ceiling slack and row prose; only removes stale rows and lowers slack ceilings, alone (wave 7)
 
 **Cross-cutting constraints:** <!-- gsd:generated -->
 - Every plant was restored by surgical inverse and verified with cmp; the commit touches only mutation-ledger.ts
