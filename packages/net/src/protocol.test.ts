@@ -9,8 +9,9 @@ import {
   signNameDelegation,
   signResult,
   toHex,
+  verifyChain,
 } from '@o2/core'
-import type { AttestedResult, CanonicalValue, NameRecord, ResultAttestation } from '@o2/core'
+import type { AttestedResult, CanonicalValue, Delegation, NameRecord, ResultAttestation } from '@o2/core'
 import { describe, expect, it } from 'vitest'
 // Test-only relative import, the same one `distributed.test.ts` documents: `@o2/core`'s
 // export map exposes only its public entry, and adding a fixtures export would modify
@@ -766,4 +767,62 @@ describe('what a node said about its own result survives the wire', async () => 
     const encoded = encodeResponse(reply(value)) as { readonly [k: string]: CanonicalValue }
     return encoded['attestation'] as CanonicalValue
   }
+})
+
+/**
+ * CAP-02 at the wire: an operator's reach grant is an ordinary `Delegation` with the ability
+ * `'reach'` and two optional signed fields, `hosts` and `subject`. A field the type and the
+ * payload carry but the codec drops is the bug this repository has already shipped once, so the
+ * strong assertion is re-verification through `verifyChain`, not field equality.
+ */
+describe('CAP-02 - a reach delegation crosses the wire and still verifies', () => {
+  const operator = keypair(31)
+  const node = keypair(32)
+  const reachOptions = {
+    ownerKey: operator.pub,
+    ownerId: operator.pub,
+    audience: node.pub,
+    ability: 'reach' as const,
+    now: NOW,
+  }
+
+  function reachLink(): Delegation {
+    return delegate(operator.priv, {
+      audience: node.pub,
+      ownerId: operator.pub,
+      abilities: ['reach'],
+      expiresAt: EXPIRES,
+      hosts: ['api.example.com'],
+      subject: { moduleCid: moduleCid.toString() },
+    })
+  }
+
+  function reachFrame(chain: readonly Delegation[]): CanonicalValue {
+    return encodeRequest({
+      kind: 'exec',
+      task: { moduleCid, inputCid: moduleCid, partitionIndex: 0, partitionCount: 1, label: 'public' },
+      capability: chain,
+    })
+  }
+
+  it('carries the reach ability, hosts and subject, so the parsed chain re-verifies, and a swapped host is a bad signature', () => {
+    const chain = [reachLink()]
+    expect(verifyChain(chain, reachOptions).ok).toBe(true)
+
+    const parsed = parseRequest(reachFrame(chain))
+    expect(parsed).not.toBeNull()
+    if (parsed === null || parsed.kind !== 'exec') return
+    const carried = parsed.capability ?? []
+    expect(carried).toHaveLength(1)
+    expect(carried[0]?.abilities).toEqual(['reach'])
+    expect(carried[0]?.hosts).toEqual(['api.example.com'])
+    expect(carried[0]?.subject).toEqual({ moduleCid: moduleCid.toString() })
+    expect(verifyChain(carried, reachOptions).ok).toBe(true)
+
+    const swapped = [{ ...carried[0]!, hosts: ['evil.example.com'] }]
+    const refused = verifyChain(swapped, reachOptions)
+    expect(refused.ok).toBe(false)
+    if (refused.ok) return
+    expect(refused.failure.kind).toBe('bad-signature')
+  })
 })
