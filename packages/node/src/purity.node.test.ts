@@ -403,6 +403,13 @@ describe('the scanner can fail — proved against planted source, not assumed', 
  * redden the guard against itself. The variable names avoid the family word too, because a
  * template such as `${NAME}/x` puts the variable's *name* into the source text the scanner
  * reads.
+ *
+ * **What this cannot see, named (47-GAPS A8).** A specifier computed at runtime, such as
+ * `import(name)` with a variable, is undecidable by a text scan and is not reached; nor is a path
+ * handed to `new URL('…', import.meta.url)` or `new Worker('…')`, which names a file rather than
+ * a package. Everything else 47-06 recorded as a silent pass is now read: a `* from` on the line
+ * after `export`, a JSDoc `import('…')` type, `.html` under `packages/`, a manifest at any
+ * depth, `overrides`, `resolutions` and bundled dependencies, and `package-lock.json`.
  */
 const FAMILY_SCOPES: readonly string[] = [
   ['@', 'web', 'container', '/'].join(''),
@@ -418,29 +425,77 @@ const [WC_SCOPE = '', SB_SCOPE = ''] = FAMILY_SCOPES
  */
 const SOURCE_EXTENSION = /\.[cm]?[jt]sx?$/
 
-/** Whether a module specifier or a dependency name belongs to the family. */
+/**
+ * Whether a module specifier, a dependency name, a URL or a lockfile path belongs to the family.
+ *
+ * A scope counts at the start, or after a `/` (47-GAPS A8, form g): a CDN URL such as
+ * `https://esm.sh/<scope>api`, a lockfile key `node_modules/<scope>api` and a `resolutions` key
+ * `**​/<scope>api` all name the package after a slash, and `startsWith` alone passed each.
+ */
 function inFamily(name: string): boolean {
   const lowered = name.toLowerCase()
-  return FAMILY_SCOPES.some((scope) => lowered.startsWith(scope)) || lowered.includes(FAMILY_WORD)
+  return (
+    FAMILY_SCOPES.some((scope) => lowered.startsWith(scope) || lowered.includes(`/${scope}`)) ||
+    lowered.includes(FAMILY_WORD)
+  )
 }
 
 /**
- * One line with its comment text blanked, so a family name in prose is not read as code.
+ * A source text split into its code and its comment text, line for line, so a family name in
+ * prose is not read as code and a JSDoc type import in a comment is still read.
  *
- * Per line, and conservative in the direction that matters: only a line that BEGINS as a
- * comment is blanked, and code after a `*\/` on such a line is kept. A comment that does
- * not begin its line is scanned as code, which can only produce a visible false red, never
- * a silent pass. `/// <reference types=…>` is kept, because it pulls in a package's types.
+ * Conservative in the direction that matters: only a comment that BEGINS its line is blanked,
+ * and code after a `*\/` on such a line is kept. A comment that does not begin its line is
+ * scanned as code, which can only produce a visible false red, never a silent pass, and so is a
+ * `/*` inside a string such as a `packages/*` glob. `/// <reference types=…>` is kept, because
+ * it pulls in a package's types.
+ *
+ * **Stateful since 2026-11-21 (47-GAPS A8, form a).** This read every line that began with `*`
+ * as the inside of a block comment, so `export` on one line and `* from '…'` on the next was
+ * blanked and passed silently. A line is now inside a comment only if a block opened at the
+ * start of an earlier line and has not closed. A template literal whose own line begins with
+ * `//` or `/*` is still read as a comment: a named limit, not a reachable form in this tree.
  */
-function codeOf(line: string): string {
-  const trimmed = line.trimStart()
-  if (trimmed.startsWith('///') && trimmed.includes('<reference')) return line
-  if (trimmed.startsWith('//')) return ''
-  if (trimmed.startsWith('/*') || trimmed.startsWith('*')) {
-    const close = trimmed.indexOf('*/', trimmed.startsWith('/*') ? 2 : 0)
-    return close === -1 ? '' : trimmed.slice(close + 2)
+function splitComments(source: string): { readonly code: string; readonly comments: string } {
+  const code: string[] = []
+  const comments: string[] = []
+  let inBlock = false
+  for (const line of source.split('\n')) {
+    if (inBlock) {
+      const close = line.indexOf('*/')
+      if (close === -1) {
+        code.push('')
+        comments.push(line)
+        continue
+      }
+      inBlock = false
+      code.push(line.slice(close + 2))
+      comments.push(line.slice(0, close))
+      continue
+    }
+    const trimmed = line.trimStart()
+    if (trimmed.startsWith('///') && trimmed.includes('<reference')) {
+      code.push(line)
+      comments.push('')
+    } else if (trimmed.startsWith('//')) {
+      code.push('')
+      comments.push(line)
+    } else if (trimmed.startsWith('/*')) {
+      const close = trimmed.indexOf('*/', 2)
+      if (close === -1) {
+        inBlock = true
+        code.push('')
+        comments.push(line)
+      } else {
+        code.push(trimmed.slice(close + 2))
+        comments.push(trimmed.slice(0, close))
+      }
+    } else {
+      code.push(line)
+      comments.push('')
+    }
   }
-  return line
+  return { code: code.join('\n'), comments: comments.join('\n') }
 }
 
 /**
@@ -451,17 +506,65 @@ function codeOf(line: string): string {
 const MODULE_REFERENCE =
   /\b(?:from|import|require|require\.resolve|import\.meta\.resolve)\s*\(?\s*['"`]([^'"`\n]+)['"`]|\/\/\/\s*<reference\s+(?:types|path)\s*=\s*['"]([^'"\n]+)['"]/g
 
-/** Every module reference in one source text, with the 1-based line its keyword is on. */
-function moduleReferencesOf(source: string): { line: number; specifier: string }[] {
-  const code = source.split('\n').map(codeOf).join('\n')
+/**
+ * A type import written in a comment: JSDoc's `{import('…').X}` in a `.js` or `.mjs` file, which
+ * TypeScript resolves and so brings a package's types in (47-GAPS A8, form b). Only `import(`
+ * is read in comment text. Prose such as `we never import '…'` or `require('…')` in a comment
+ * stays prose.
+ */
+const COMMENT_TYPE_IMPORT = /\bimport\s*\(\s*['"`]([^'"`\n]+)['"`]\s*\)/g
+
+/** Every match of `pattern` in `text`, with the 1-based line its match starts on. */
+function matchesWithLines(text: string, pattern: RegExp): { line: number; specifier: string }[] {
   const found: { line: number; specifier: string }[] = []
   let line = 1
   let counted = 0
-  for (const match of code.matchAll(MODULE_REFERENCE)) {
-    for (let at = counted; at < match.index; at++) if (code[at] === '\n') line++
+  for (const match of text.matchAll(pattern)) {
+    for (let at = counted; at < match.index; at++) if (text[at] === '\n') line++
     counted = match.index
     const specifier = match[1] ?? match[2]
     if (specifier !== undefined) found.push({ line, specifier })
+  }
+  return found
+}
+
+/** Every module reference in one source text, with the 1-based line its keyword is on. */
+function moduleReferencesOf(source: string): { line: number; specifier: string }[] {
+  const { code, comments } = splitComments(source)
+  return [...matchesWithLines(code, MODULE_REFERENCE), ...matchesWithLines(comments, COMMENT_TYPE_IMPORT)].sort(
+    (a, b) => a.line - b.line,
+  )
+}
+
+/**
+ * The family references in one HTML file (47-GAPS A8, form c): an inline `<script>`'s module
+ * references, an import map's keys and targets, and every `src` and `href`. HTML comments are
+ * blanked first, line for line.
+ */
+function htmlFamilyReferencesIn(label: string, html: string): string[] {
+  const text = html.replace(/<!--[\s\S]*?-->/g, (comment) => comment.replace(/[^\n]/g, ' '))
+  const lineAt = (offset: number): number => text.slice(0, offset).split('\n').length
+  const found: string[] = []
+  for (const match of text.matchAll(/\b(?:src|href)\s*=\s*(?:"([^"]*)"|'([^']*)')/gi)) {
+    const url = match[1] ?? match[2] ?? ''
+    if (inFamily(url)) found.push(`${label}:${lineAt(match.index)} loads ${url}`)
+  }
+  for (const match of text.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script\s*>/gi)) {
+    const attributes = match[1] ?? ''
+    const body = match[2] ?? ''
+    const bodyLine = lineAt(match.index + match[0].indexOf('>') + 1)
+    if (/\btype\s*=\s*["']?importmap/i.test(attributes)) {
+      // Every key and every target of the map, read as text: a map that does not parse is
+      // still searched, rather than skipped.
+      for (const entry of body.matchAll(/"([^"\n]*)"/g)) {
+        const line = bodyLine + body.slice(0, entry.index).split('\n').length - 1
+        if (inFamily(entry[1] ?? '')) found.push(`${label}:${line} maps ${entry[1]}`)
+      }
+      continue
+    }
+    for (const { line, specifier } of moduleReferencesOf(body)) {
+      if (inFamily(specifier)) found.push(`${label}:${bodyLine + line - 1} imports ${specifier}`)
+    }
   }
   return found
 }
@@ -492,6 +595,57 @@ function familyDependenciesIn(label: string, manifest: unknown): string[] {
       }
     }
   }
+  const record = manifest as Record<string, unknown>
+  // 47-GAPS A8, form e. `overrides` (npm) nests: a key is a name, `name@range` or `.`, and a
+  // value is a version, an `npm:` alias, a `$name` reference or another map. `resolutions`
+  // (yarn) is flat, and its keys are paths. Both install a package as surely as a dependency map.
+  const walk = (map: string, path: string, value: unknown): void => {
+    if (typeof value === 'string') {
+      if (inFamily(value.replace(/^npm:/, ''))) found.push(`${label} ${map} ${path} (resolves to ${value})`)
+      return
+    }
+    if (typeof value !== 'object' || value === null) return
+    for (const [key, inner] of Object.entries(value)) {
+      const at = path === '' ? key : `${path} > ${key}`
+      if (inFamily(key)) found.push(`${label} ${map} ${at}`)
+      walk(map, at, inner)
+    }
+  }
+  for (const map of ['overrides', 'resolutions'] as const) walk(map, '', record[map])
+  for (const map of ['bundleDependencies', 'bundledDependencies'] as const) {
+    const names = record[map]
+    if (!Array.isArray(names)) continue
+    for (const name of names) if (typeof name === 'string' && inFamily(name)) found.push(`${label} ${map} ${name}`)
+  }
+  return found
+}
+
+/** Every tracked manifest, at any depth (47-GAPS A8, form d): it read the root and `packages/<pkg>/` only. */
+function isManifestPath(path: string): boolean {
+  return path === 'package.json' || path.endsWith('/package.json')
+}
+
+/**
+ * The family packages a lockfile installs (47-GAPS A8, form f): every key and every string in
+ * it, read as text. A lockfile carries no prose, so this cannot read a description as a
+ * dependency, and it reaches each place a package is named: a `packages` key ending in
+ * `node_modules/<name>`, a `name`, a `resolved` URL, and each dependency map.
+ */
+function lockfileFamilyIn(label: string, lock: unknown): string[] {
+  const found: string[] = []
+  const walk = (path: string, value: unknown): void => {
+    if (typeof value === 'string') {
+      if (inFamily(value)) found.push(`${label} ${path} = ${value}`)
+      return
+    }
+    if (typeof value !== 'object' || value === null) return
+    for (const [key, inner] of Object.entries(value)) {
+      const at = path === '' ? key : `${path} > ${key}`
+      if (inFamily(key)) found.push(`${label} ${at}`)
+      walk(at, inner)
+    }
+  }
+  walk('', lock)
   return found
 }
 
@@ -564,6 +718,77 @@ describe('APP-02 - no StackBlitz code under packages/ (o2 #61)', () => {
     ])
   })
 
+  // ── 47-GAPS A8: the silent passes 47-06 recorded, one case per form ─────────────────────
+
+  it('[A8 a] sees an export or import whose `* from` sits on the next line', () => {
+    // Every line starting with `*` used to be read as the inside of a block comment.
+    const source = [
+      'export',
+      `* from '${WC_SCOPE}api'`,
+      'import',
+      `  * as ns from '${SB_SCOPE}sdk'`,
+      '/**',
+      ` * a real comment: import { x } from '${WC_SCOPE}api'`,
+      ' */',
+    ].join('\n')
+    expect(familyReferencesIn('planted.ts', source)).toEqual([
+      `planted.ts:2 imports ${WC_SCOPE}api`,
+      `planted.ts:4 imports ${SB_SCOPE}sdk`,
+    ])
+  })
+
+  it('[A8 b] sees a JSDoc type import, and still reads comment prose as prose', () => {
+    const source = [
+      `/** @type {import('${WC_SCOPE}api').WebContainer} */`,
+      'let box',
+      '/**',
+      ` * @param {import("${SB_SCOPE}sdk").Project} project`,
+      ' */',
+      `// we never import '${WC_SCOPE}api' and never require('${FAMILY_WORD}')`,
+    ].join('\n')
+    expect(familyReferencesIn('planted.js', source)).toEqual([
+      `planted.js:1 imports ${WC_SCOPE}api`,
+      `planted.js:4 imports ${SB_SCOPE}sdk`,
+    ])
+  })
+
+  it('[A8 g] sees the family in a URL specifier, after a slash', () => {
+    const source = [
+      `import { WebContainer } from 'https://esm.sh/${WC_SCOPE}api@1'`,
+      `const lazy = await import('https://cdn.example/npm/${WC_SCOPE}api')`,
+    ].join('\n')
+    expect(familyReferencesIn('planted.ts', source)).toEqual([
+      `planted.ts:1 imports https://esm.sh/${WC_SCOPE}api@1`,
+      `planted.ts:2 imports https://cdn.example/npm/${WC_SCOPE}api`,
+    ])
+    expect(inFamily('https://esm.sh/@o2/core')).toBe(false)
+  })
+
+  it('[A8 c] reads an HTML file: inline scripts, an import map, src and href, but not a comment', () => {
+    const html = [
+      '<!doctype html>',
+      '<script type="importmap">',
+      `  { "imports": { "wc": "https://esm.sh/${WC_SCOPE}api" } }`,
+      '</script>',
+      '<script type="module">',
+      `  import { WebContainer } from '${WC_SCOPE}api'`,
+      '</script>',
+      `<script src="https://unpkg.com/${SB_SCOPE}sdk"></script>`,
+      `<link rel="modulepreload" href='/vendor/${FAMILY_WORD}.js'>`,
+      `<!-- <script src="https://unpkg.com/${WC_SCOPE}api"></script> -->`,
+      '<script type="module">import { start } from "./main.ts"</script>',
+    ].join('\n')
+    expect(htmlFamilyReferencesIn('planted.html', html).sort()).toEqual(
+      [
+        `planted.html:3 maps https://esm.sh/${WC_SCOPE}api`,
+        `planted.html:6 imports ${WC_SCOPE}api`,
+        `planted.html:8 loads https://unpkg.com/${SB_SCOPE}sdk`,
+        `planted.html:9 loads /vendor/${FAMILY_WORD}.js`,
+      ].sort(),
+    )
+    expect(htmlFamilyReferencesIn('clean.html', '<script type="module" src="./main.ts"></script>')).toEqual([])
+  })
+
   it('finds no family specifier in any tracked source file under packages/', () => {
     const population = [...trackedPaths(ROOT)].filter(
       (path) => path.startsWith('packages/') && SOURCE_EXTENSION.test(path),
@@ -619,13 +844,61 @@ describe('APP-02 - no StackBlitz code under packages/ (o2 #61)', () => {
     expect(familyDependenciesIn('planted/package.json', clean)).toEqual([])
   })
 
-  it('finds no family dependency in the root manifest or any packages/*/package.json', () => {
-    const manifests = [...trackedPaths(ROOT)].filter(
-      (path) => path === 'package.json' || /^packages\/[^/]+\/package\.json$/.test(path),
-    )
+  it('[A8 d] counts a manifest at any depth, not only packages/<pkg>/', () => {
+    expect(isManifestPath('package.json')).toBe(true)
+    expect(isManifestPath('packages/demo/package.json')).toBe(true)
+    expect(isManifestPath('packages/demo/fixtures/nested/package.json')).toBe(true)
+    expect(isManifestPath('tools/x/package.json')).toBe(true)
+    expect(isManifestPath('packages/demo/notpackage.json')).toBe(false)
+    expect(isManifestPath('packages/demo/package.json.bak')).toBe(false)
+  })
+
+  it('[A8 e] flags the family in overrides, resolutions and bundled dependencies', () => {
+    const planted = {
+      overrides: {
+        [`${WC_SCOPE}api@^1`]: '1.0.0',
+        vite: { [`${SB_SCOPE}sdk`]: '1.0.0' },
+        sandbox: `npm:${WC_SCOPE}api@1`,
+      },
+      resolutions: { [`some-tool/${WC_SCOPE}api`]: '1.0.0' },
+      bundleDependencies: [`${FAMILY_WORD}-thing`, '@o2/core'],
+    }
+    expect(familyDependenciesIn('planted/package.json', planted)).toEqual([
+      `planted/package.json overrides ${WC_SCOPE}api@^1`,
+      `planted/package.json overrides vite > ${SB_SCOPE}sdk`,
+      `planted/package.json overrides sandbox (resolves to npm:${WC_SCOPE}api@1)`,
+      `planted/package.json resolutions some-tool/${WC_SCOPE}api`,
+      `planted/package.json bundleDependencies ${FAMILY_WORD}-thing`,
+    ])
+    expect(familyDependenciesIn('clean/package.json', { overrides: { vite: { esbuild: '1' } } })).toEqual([])
+  })
+
+  it('[A8 f] flags the family in a lockfile, by key, name, resolved URL and dependency map', () => {
+    const lock = {
+      lockfileVersion: 3,
+      packages: {
+        '': { name: 'o2', dependencies: { '@o2/core': '*' } },
+        [`node_modules/${WC_SCOPE}api`]: {
+          version: '1.0.0',
+          resolved: `https://registry.npmjs.org/${WC_SCOPE}api/-/api-1.0.0.tgz`,
+        },
+        'node_modules/innocent': { version: '1.0.0', dependencies: { [`${SB_SCOPE}sdk`]: '^1' } },
+      },
+    }
+    expect(lockfileFamilyIn('planted-lock.json', lock)).toEqual([
+      `planted-lock.json packages > node_modules/${WC_SCOPE}api`,
+      `planted-lock.json packages > node_modules/${WC_SCOPE}api > resolved = https://registry.npmjs.org/${WC_SCOPE}api/-/api-1.0.0.tgz`,
+      `planted-lock.json packages > node_modules/innocent > dependencies > ${SB_SCOPE}sdk`,
+    ])
+    expect(lockfileFamilyIn('clean-lock.json', { packages: { 'node_modules/vite': { version: '8.1.5' } } })).toEqual([])
+  })
+
+  it('finds no family dependency in any tracked package.json, at any depth', () => {
+    // 47-GAPS A8, form d: this read the root and `packages/<pkg>/` only.
+    const manifests = [...trackedPaths(ROOT)].filter(isManifestPath)
     // Counted a second way, by git's own pathspec, so a filter that dropped a manifest
     // would show as a mismatch rather than as a clean verdict over fewer files.
-    const listed = execFileSync('git', ['ls-files', '-z', '--', 'package.json', ':(glob)packages/*/package.json'], {
+    const listed = execFileSync('git', ['ls-files', '-z', '--', ':(glob)**/package.json'], {
       cwd: ROOT,
       encoding: 'utf8',
     })
@@ -642,6 +915,37 @@ describe('APP-02 - no StackBlitz code under packages/ (o2 #61)', () => {
       })),
     )
     expect(blocking('purity/app-02/manifest', findings, SCOPE)).toEqual([])
+  })
+
+  it('[A8 c] finds no family reference in any tracked .html file under packages/', () => {
+    const population = [...trackedPaths(ROOT)].filter((path) => path.startsWith('packages/') && path.endsWith('.html'))
+    const listed = execFileSync('git', ['ls-files', '-z', '--', ':(glob)packages/**/*.html'], { cwd: ROOT, encoding: 'utf8' })
+      .split('\0')
+      .filter((path) => path.length > 0)
+    expect(population.length).toBe(listed.length)
+    expect(population).toContain('packages/browser/demo/index.html')
+    const findings: { paths: string[]; line: string }[] = []
+    let scripts = 0
+    for (const path of population) {
+      const absolute = join(ROOT, path)
+      if (!existsSync(absolute)) continue
+      const html = readFileSync(absolute, 'utf8')
+      scripts += [...html.matchAll(/<script\b/gi)].length
+      findings.push(...htmlFamilyReferencesIn(path, html).map((line) => ({ paths: [path], line })))
+    }
+    // The files hold scripts, so the verdict below was computed over something.
+    expect(scripts, 'read the HTML files but found no script element').toBeGreaterThan(0)
+    expect(blocking('purity/app-02/html', findings, SCOPE)).toEqual([])
+  })
+
+  it('[A8 f] finds no family package in package-lock.json', () => {
+    const lock = JSON.parse(readFileSync(join(ROOT, 'package-lock.json'), 'utf8')) as { packages?: Record<string, unknown> }
+    // An empty or unparsed lockfile would pass the verdict, so it is shown to hold this tree's
+    // install first: 485 entries on 2026-11-21, libp2p among them.
+    expect(Object.keys(lock.packages ?? {}).length).toBeGreaterThan(100)
+    expect(Object.keys(lock.packages ?? {})).toContain('node_modules/libp2p')
+    const findings = lockfileFamilyIn('package-lock.json', lock).map((line) => ({ paths: ['package-lock.json'], line }))
+    expect(blocking('purity/app-02/lockfile', findings, SCOPE)).toEqual([])
   })
 })
 
