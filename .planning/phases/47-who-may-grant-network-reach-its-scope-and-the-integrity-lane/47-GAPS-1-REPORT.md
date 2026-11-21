@@ -212,6 +212,7 @@ check, not by the invalid-digit check its note named. That reading is why `832b2
 |---------|--------|
 | `npx tsc --noEmit -p .` | EXIT 0 after both code commits |
 | `npx vitest run --project browser naming.test.ts capability.test.ts` (before `83bc6de3`) | **EXIT=0**, 6 files, 228 passed. chromium, firefox and webkit each ran 47 naming + 29 capability tests. `real 6.33 user 12.67 sys 3.81` |
+| The same browser command, re-run at `832b2f19` | **EXIT=0**, 228 passed, all three engines |
 | Full node lane, run 1 at `832b2f19` | **EXIT=1**: 1 failed, 4118 passed, 46 skipped (4165). `fs-blockstore.node.test.ts` › "does not count the identity, provider or certificate files as blocks", `Test timed out in 5000ms`. `real 147.75 user 1869.05 sys 581.67` ((user+sys)/real 16.6) |
 | fs-blockstore alone | EXIT=0, 6/6. The case took 1538 ms on its own |
 | Full node lane, run 2 at `832b2f19` | **EXIT=1**, the same single case, the same timeout. Host load average was 76.9 at the start. `real 139.65 user 1868.01 sys 545.50` (17.3) |
