@@ -122,8 +122,8 @@ manifest and coverage report, not by a quorum.
 > `@chainsafe/libp2p-yamux` 8.0.1, `@ipshipyard/libp2p-auto-tls` 2.0.2 and
 > `@multiformats/multiaddr` 13.0.3 did not move (no newer release). `npm ls` reads one
 > `@libp2p/interface` (3.4.0, 30 references), one `@libp2p/crypto` (5.2.0, 14) and one
-> `@libp2p/utils` (7.4.5, 17), and `tsc` exits 0. The two duplicates `develop` carried under
-> `packages/cloudflare` are gone, and a NET-17 case in `transport-bounds.node.test.ts` reads
+> `@libp2p/utils` (7.4.5, 17), and `tsc` exits 0. The two duplicates this branch's lock carried
+> under `packages/cloudflare` before the bump are gone, and a NET-17 case in `transport-bounds.node.test.ts` reads
 > the lock to keep it so. **The red control, from Phase 47.1's research:** on the reverted
 > 2026-08-31 tree the old 8 MiB + 1 case was red 3 of 3, and the latest set was green 5 of 5 on
 > the old framing, same harness and host. **The gate, on the bumped tree:** the whole

@@ -1599,9 +1599,10 @@ describe('47.1-GAPS G1 — send rejects with an Error, never with a stream event
 /**
  * NET-17 — the gate above runs on one js-libp2p family, not on two copies of its vocabulary.
  *
- * The 2026-08-31 bump failed because some members asked for a newer `@libp2p/interface` than
- * the manifests pinned, and npm nested a second copy beside them. The cases in this file then
- * measured a tree with two `Stream` types in it. Before Phase 47.1 the lock held two copies of
+ * A single-package bump of a family member nests a second `@libp2p/interface` beside the
+ * members that ask for a newer one than the manifests pin (measured 2026-08-31 on dependabot's
+ * lone `identify` bump: 24 type errors). That is a different defect from the truncation the
+ * 2026-08-31 family bump was reverted for. Before Phase 47.1 the lock held two copies of
  * `@libp2p/interface` (3.2.5 and 3.3.0) and two of `@libp2p/crypto` (5.1.22 and 5.1.23), nested
  * under `packages/cloudflare`. This case reads the lock, not `node_modules`, so it states what
  * `npm ci` installs on every host.
