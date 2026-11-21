@@ -566,5 +566,11 @@ describe('NET-02 — two tabs on one machine', () => {
     expect(report.agreeing).toEqual([[], [], [], []])
     // ... and never as a failure, although C refused every shard it was offered.
     expect(report.failures).toEqual([])
+    // That C was offered a shard at all, so the line above is not vacuous: frames left tab A for
+    // C inside the job's egress window. C fetches nothing before its provenance check refuses,
+    // so a frame to C is a dispatch to C.
+    const sentTo = [...new Set(report.egress.entries.map((entry) => entry.to))]
+    process.stderr.write(`[A20] egress destinations ${sentTo.join(',')}\n`)
+    expect(sentTo, 'no frame left tab A for tab C, so no shard was offered to the refusing tab').toContain(c.peerId)
   }, 240_000)
 })

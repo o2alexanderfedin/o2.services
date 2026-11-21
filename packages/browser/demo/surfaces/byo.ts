@@ -118,6 +118,15 @@ const NO_AGREEMENT = 'no agreement'
  */
 const NETWORK_ATTESTED = 'network-attested — one node answered, and nothing compared its answer'
 
+/**
+ * COMPOSED — 47-GAPS A20. The Y10 absence copy says *no node declined a shard*, and for a job
+ * with a `network-attested` shard that is not known: `TabJobReport.failures` leaves out such a
+ * shard's earlier attempts, which may be refusals (`two-tabs.e2e.test.ts` drives one where a
+ * tab declined two). So the empty reading says what it does not cover instead.
+ */
+const NO_REFUSALS_LISTED =
+  'No refusals listed: a network-attested shard answered, and any node that declined it first is not reported here.'
+
 /** Whether shard `index` is `network-attested`, read off the report's own status vector. */
 function networkAttested(report: TabJobReport, index: number): boolean {
   return report.statuses[index] === 'network-attested'
@@ -515,7 +524,9 @@ export function format(state: ByoState): SurfaceRender {
   // words for a refusal than the fabric's, and it composes none.
   regions['byo/failures'] =
     report.failures.length === 0
-      ? absence('byo/failures', 'unavailable')
+      ? report.statuses.includes('network-attested')
+        ? NO_REFUSALS_LISTED
+        : absence('byo/failures', 'unavailable')
       : report.failures.map((failure) => `${failure.nodeId}: ${failure.reason}`).join('\n')
 
   // Y11 — section 5.1. `attestationLines` is imported for `egressLines`' reason: the CLI and

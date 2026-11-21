@@ -175,7 +175,10 @@ describe('A20 — a network-attested shard is rendered as such, never as a failu
       }
     }
     expect(regions['byo/agreeing']).not.toBe(NO_PLACEMENT)
-    expect(regions['byo/failures']).toBe(NO_REFUSALS)
+    // Not Y10's absence copy: it says no node declined a shard, and an earlier attempt at a
+    // network-attested shard may have been declined without appearing in `failures`.
+    expect(regions['byo/failures']).not.toBe(NO_REFUSALS)
+    expect(regions['byo/failures']).toContain('any node that declined it first is not reported here')
     expect(text.join('\n')).not.toContain('Every shard agreed')
     expect(text.join('\n')).toContain('Every shard answered: true (network-attested shards were not compared)')
   })
