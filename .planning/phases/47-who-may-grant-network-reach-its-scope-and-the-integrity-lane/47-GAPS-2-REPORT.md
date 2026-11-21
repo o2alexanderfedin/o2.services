@@ -179,6 +179,8 @@ hand. No later run left any.
 | browser (webkit) | the same | 0 | 7 passed |
 | e2e | `two-tabs`, `tab-refusals`, `background-tab`, `owner-domain-tabs` (they drive `runJob`) | 0 each | 6, 3, 3, 1 passed |
 | e2e | `app-endpoint-webrtc.e2e.test.ts` | 0 | 1 passed |
+| e2e | `demo-byo.e2e.test.ts` (reaches `runJob` through the form) and `funnel-live.e2e.test.ts` (local workerd only, no deployed service, read from its scope fence first) | 0 each | 17 and 2 passed |
+| browser, full lane (3 engines) | `npx vitest run --project browser`, at `36ed1c3f` | **1** | 1 failed / 7793 passed / 9 skipped (7803), 447 files, real 102.63 s, load 29 to 68 on 32 cores. `network-reach-composition.browser.test.ts` on chromium, `runs the identical declaring module as a public task`, `expected false to be true` at `outcome.ok`. Green alone on chromium twice (3/3 each). The spec reaches no line this batch changed (it uses no app endpoint and no `TabNameRecord`), and the cause of the one red was not measured |
 | cheap guards and `reachability`, `browser-node-contract`, `opt-in-only-sources` | various | 0 | after each fix |
 | `npx tsc --noEmit -p .` | | 0 | at each commit |
 | node, full, run 1 (at `1102ca85`) | `npx vitest run --project node` | 1 | 2 failed: `stored-value-guard` and `trust-anchors`, both naming the new helper. **Mine**, fixed in `fd05a88c` |
@@ -201,6 +203,13 @@ endpoints, the tab record, and test support.
   module through `runJob`. It was left open on the dispatch's instruction to keep `runJob`'s
   change minimal. The e2e case looks buildable: CAP-01 refuses a declaring module only against
   sovereign data. **Not tried.**
+- **A21 (new, open). The bring-your-own form cannot express a declaring record.** `recordOf`
+  (`demo/surfaces/byo.ts:279`) builds the `TabNameRecord` by hand from the form's inputs, and the
+  form has no reach inputs. A declaring record entered there loses both fields and is refused as
+  `bad-signature`. That refusal is fail-closed and by name. So A10's claim holds for a caller that
+  hands `runJob` the record, as every e2e harness does.
+- **A20 is a decision for the orchestrator.** Its fix lies inside this batch's files. 47-09's
+  disposition for its rows 13 to 16 ("never declares reach") is now false.
 - **The browser copy of the A5 counter is not run on the browser lane.** It is byte-identical
   to the node copy by `diff`, and that is its only support.
 - **`MEASURED_NODE_SPANS` for `app-endpoint.node.test.ts` is now stale.** The row says
