@@ -11,6 +11,8 @@ import {
 } from './capability.ts'
 import type { DelegationSigner } from './capability.ts'
 import type { Delegation } from './capability.ts'
+import { encodeCanonical } from './canonical/encode.ts'
+import type { CanonicalValue } from './canonical/encode.ts'
 
 /**
  * AUTH-03 — a task without a valid chain is refused, and the refusal names the link.
@@ -480,12 +482,88 @@ describe('CAP-02 - an operator grants reach through an ordinary delegation', () 
     expect(link.subject).toEqual({ moduleCid: MODULE })
   })
 
-  it('stores the canonical host list, de-duplicated and sorted, and the same set in another order verifies', () => {
+  it('stores the canonical host list, de-duplicated and sorted, and the same set in another order verifies its signature and is then refused as not canonical', () => {
     const link = reachLink({ hosts: ['b.example.com', 'a.example.com', 'b.example.com'] })
     expect(link.hosts).toEqual(['a.example.com', 'b.example.com'])
     // The control a "hash the list as given" payload would fail: the same set, reordered and
-    // duplicated in memory, is the same signed bytes.
-    expect(failureOf([{ ...link, hosts: ['b.example.com', 'a.example.com', 'a.example.com'] }])).toBe('ok')
+    // duplicated in memory, is the same signed bytes, so the signature verifies and the link is
+    // refused AFTER it, as `bad-reach-scope` (47-GAPS A9). If `payloadOf` hashed the list as
+    // given, this would read `bad-signature`, so the refusal's NAME is what this line checks.
+    expect(failureOf([{ ...link, hosts: ['b.example.com', 'a.example.com', 'a.example.com'] }])).toBe('bad-reach-scope')
+  })
+
+  it('[47-GAPS A9] refuses a malformed hosts, subject or abilities by name, and never throws', () => {
+    // Signed by hand, outside `delegate`, which refuses every scope below: the point is a link
+    // whose signature really verifies, so only verifyChain's own scope rule can refuse it. The
+    // value is `payloadOf`'s, field for field, and `subject` is written key by key as
+    // `subjectValue` writes it, so an unknown key is unsigned there as it is here.
+    const handSigned = (abilities: readonly string[], scope: { readonly hosts?: readonly string[]; readonly subject?: { readonly [k: string]: string } }): Delegation => {
+      const unsigned = { issuer: operator.pub, audience: node.pub, ownerId: operator.pub, abilities, expiresAt: LATER, ...scope }
+      const value: CanonicalValue = {
+        issuer: operator.pub,
+        audience: node.pub,
+        ownerId: operator.pub,
+        abilities: [...abilities].sort(),
+        expiresAt: LATER,
+        ...(scope.hosts === undefined ? {} : { hosts: [...new Set(scope.hosts)].sort() }),
+        ...(scope.subject === undefined
+          ? {}
+          : {
+              subject: {
+                ...('moduleCid' in scope.subject ? { moduleCid: scope.subject['moduleCid'] as string } : {}),
+                ...('publisher' in scope.subject ? { publisher: scope.subject['publisher'] as string } : {}),
+              },
+            }),
+      }
+      const encoded = encodeCanonical(value)
+      if (!encoded.ok) throw new Error('fixture not encodable')
+      return { ...unsigned, signature: toHex(ed25519.sign(encoded.bytes, operator.priv)) } as Delegation
+    }
+    const verdictOf = (link: unknown): string => {
+      const result = verifyChain([link as Delegation], reachOptions)
+      if (result.ok) return 'ok'
+      const failure = result.failure
+      if (failure.kind === 'malformed-link') return `malformed-link ${failure.field}`
+      if (failure.kind === 'bad-reach-scope') return `bad-reach-scope ${failure.field} ${failure.problem}`
+      return failure.kind
+    }
+    const good = reachLink()
+    // The control: hand signing reproduces `payloadOf`, so a canonical scope signed this way verifies.
+    expect(verdictOf(handSigned(['reach'], { hosts: ['api.example.com'], subject: { moduleCid: MODULE } }))).toBe('ok')
+
+    const rows: readonly (readonly [string, unknown, string])[] = [
+      // Cast from JSON. The first four threw a TypeError out of verifyChain before the fix.
+      ['subject null', { ...good, subject: null }, 'malformed-link subject'],
+      ['subject a string', { ...good, subject: MODULE }, 'malformed-link subject'],
+      ['hosts a number', { ...good, hosts: 7 }, 'malformed-link hosts'],
+      ['abilities a number', { ...good, abilities: 7 }, 'malformed-link abilities'],
+      ['subject a list', { ...good, subject: [MODULE] }, 'malformed-link subject'],
+      ['subject value a number', { ...good, subject: { moduleCid: 7 } }, 'malformed-link subject'],
+      ['hosts holding a number', { ...good, hosts: [7] }, 'malformed-link hosts'],
+      ['hosts a string', { ...good, hosts: 'api.example.com' }, 'malformed-link hosts'],
+      ['abilities a string', { ...good, abilities: 'reach' }, 'malformed-link abilities'],
+      // Signed, and no constructor would have signed them.
+      ['hosts a wildcard over one label', handSigned(['reach'], { hosts: ['*.com'] }), 'bad-reach-scope hosts not-canonical'],
+      ['hosts empty', handSigned(['reach'], { hosts: [] }), 'bad-reach-scope hosts not-canonical'],
+      ['hosts an invalid A-label', handSigned(['reach'], { hosts: ['xn--a.example'] }), 'bad-reach-scope hosts not-canonical'],
+      // Checked before the ability, so a scope on a link without reach is named as that, not as missing-ability.
+      ['hosts on an execute link', handSigned(['execute'], { hosts: ['api.example.com'] }), 'bad-reach-scope hosts without-reach'],
+      ['subject on an execute link', handSigned(['execute'], { subject: { moduleCid: MODULE } }), 'bad-reach-scope subject without-reach'],
+      ['subject with neither key', handSigned(['reach'], { subject: {} }), 'bad-reach-scope subject not-canonical'],
+      ['subject with an empty value', handSigned(['reach'], { subject: { publisher: '' } }), 'bad-reach-scope subject not-canonical'],
+      ['subject with both keys', handSigned(['reach'], { subject: { moduleCid: MODULE, publisher: operator.pub } }), 'bad-reach-scope subject not-canonical'],
+      ['subject with an unknown key', handSigned(['reach'], { subject: { module: MODULE } }), 'bad-reach-scope subject not-canonical'],
+    ]
+    const wrong = rows.flatMap(([name, link, expected]) => {
+      let got: string
+      try {
+        got = verdictOf(link)
+      } catch (error) {
+        got = `threw ${String(error)}`
+      }
+      return got === expected ? [] : [`${name}: got ${got}, expected ${expected}`]
+    })
+    expect(wrong).toEqual([])
   })
 
   it('refuses a link whose hosts or subject were altered, added or stripped after signing, as bad-signature', () => {

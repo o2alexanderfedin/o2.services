@@ -27,7 +27,7 @@
 import { ed25519 } from '@noble/curves/ed25519.js'
 import { NotEncodableError, encodeCanonical } from './canonical/encode.ts'
 import type { CanonicalValue } from './canonical/encode.ts'
-import { canonicalHostPatterns, describeHostListRefusal } from './reach-hosts.ts'
+import { canonicalHostPatterns, describeHostListRefusal, isCanonicalHostList } from './reach-hosts.ts'
 import type { HostListRefusal } from './reach-hosts.ts'
 
 const HEX = '0123456789abcdef'
@@ -356,6 +356,25 @@ export type ChainFailure =
   | { readonly kind: 'not-delegable'; readonly index: number }
   | { readonly kind: 'wrong-audience'; readonly expected: PublicKeyHex; readonly found: PublicKeyHex }
   | { readonly kind: 'too-deep'; readonly depth: number; readonly limit: number }
+  /**
+   * 47-GAPS A9. A link whose field has a type `payloadOf` cannot hash: `abilities` not a list of
+   * strings, `hosts` not a list of strings, or `subject` not a record of strings. A chain cast
+   * from JSON can carry any of these, and each one used to throw a `TypeError` out of
+   * {@link verifyChain}. Checked before the signature, because the payload cannot be built.
+   */
+  | { readonly kind: 'malformed-link'; readonly index: number; readonly field: 'abilities' | 'hosts' | 'subject' }
+  /**
+   * 47-GAPS A9. A link that verifies but whose reach scope no constructor would have signed:
+   * `hosts` not in canonical form, `subject` not exactly one of `moduleCid` or `publisher` with a
+   * non-empty string, or either field on a link without `'reach'`. Checked after the signature,
+   * so a scope altered after signing still reads as `bad-signature`.
+   */
+  | {
+      readonly kind: 'bad-reach-scope'
+      readonly index: number
+      readonly field: 'hosts' | 'subject'
+      readonly problem: 'not-canonical' | 'without-reach'
+    }
 
 /**
  * The most links a chain may carry. Its length comes off the wire, so it is an input.
@@ -408,6 +427,14 @@ export function describeFailure(failure: ChainFailure): string {
       return `chain ends at ${failure.found}, but this node is ${failure.expected}`
     case 'too-deep':
       return `chain carries ${failure.depth} links, more than the ${failure.limit} allowed`
+    case 'malformed-link':
+      return `link ${failure.index} has a ${failure.field} field of the wrong type, so it cannot be verified`
+    case 'bad-reach-scope':
+      return failure.problem === 'without-reach'
+        ? `link ${failure.index} carries ${failure.field} without the "reach" ability`
+        : failure.field === 'hosts'
+          ? `link ${failure.index} carries hosts that are not in canonical form`
+          : `link ${failure.index} carries a subject that is not exactly one of { moduleCid } or { publisher } with a non-empty string`
   }
 }
 
@@ -424,6 +451,44 @@ export interface VerifyOptions {
   readonly ability: Ability
   /** Injected so verification is deterministic in tests and has no clock port. */
   readonly now: number
+}
+
+function isListOfStrings(value: unknown): boolean {
+  return Array.isArray(value) && value.every((entry) => typeof entry === 'string')
+}
+
+/** The first field whose type `payloadOf` cannot hash, or `null`. Reads the link as `unknown`. */
+function malformedField(link: Delegation): 'abilities' | 'hosts' | 'subject' | null {
+  const fields: { readonly [k: string]: unknown } = link as unknown as { readonly [k: string]: unknown }
+  if (!isListOfStrings(fields['abilities'])) return 'abilities'
+  const hosts = fields['hosts']
+  if (hosts !== undefined && !isListOfStrings(hosts)) return 'hosts'
+  const subject = fields['subject']
+  if (subject === undefined) return null
+  if (subject === null || typeof subject !== 'object' || Array.isArray(subject)) return 'subject'
+  if (!Object.values(subject).every((value) => typeof value === 'string')) return 'subject'
+  return null
+}
+
+/** The reach-scope rule, on a link whose types {@link malformedField} has already passed. */
+function reachScopeRefusal(
+  link: Delegation,
+): { readonly field: 'hosts' | 'subject'; readonly problem: 'not-canonical' | 'without-reach' } | null {
+  const reach = link.abilities.includes('reach')
+  if (link.hosts !== undefined) {
+    if (!reach) return { field: 'hosts', problem: 'without-reach' }
+    if (!isCanonicalHostList(link.hosts)) return { field: 'hosts', problem: 'not-canonical' }
+  }
+  if (link.subject !== undefined) {
+    if (!reach) return { field: 'subject', problem: 'without-reach' }
+    const keys = Object.keys(link.subject)
+    const value = (link.subject as { readonly [k: string]: string })[keys[0] ?? '']
+    const oneKnownKey = keys.length === 1 && (keys[0] === 'moduleCid' || keys[0] === 'publisher')
+    if (!oneKnownKey || value === undefined || value.length === 0) {
+      return { field: 'subject', problem: 'not-canonical' }
+    }
+  }
+  return null
 }
 
 /**
@@ -467,6 +532,11 @@ export function verifyChain(chain: readonly Delegation[], options: VerifyOptions
       return fail({ kind: 'owner-mismatch', index: i, expected: options.ownerId, found: link.ownerId })
     }
 
+    // 47-GAPS A9, first half: the types `payloadOf` needs, so a malformed link is refused by
+    // name instead of throwing a `TypeError` out of a security check.
+    const malformed = malformedField(link)
+    if (malformed !== null) return fail({ kind: 'malformed-link', index: i, field: malformed })
+
     // Signature before anything derived from the contents is trusted.
     //
     // The payload is built above the `try` — `payloadOf` throws `NotEncodableError`
@@ -480,6 +550,13 @@ export function verifyChain(chain: readonly Delegation[], options: VerifyOptions
       valid = false
     }
     if (!valid) return fail({ kind: 'bad-signature', index: i, issuer: link.issuer })
+
+    // 47-GAPS A9, second half: the scope rule the parser and both signing arms apply. After the
+    // signature, so tampering still reads as `bad-signature`, and so `payloadOf`'s sort stays
+    // observable: a reordered host list verifies and is refused here, not there. Presence is NOT
+    // checked: a reach link with no hosts or no subject still verifies, as 47-13 needs.
+    const scope = reachScopeRefusal(link)
+    if (scope !== null) return fail({ kind: 'bad-reach-scope', index: i, ...scope })
 
     if (link.expiresAt <= options.now) {
       return fail({ kind: 'expired', index: i, expiresAt: link.expiresAt, now: options.now })
