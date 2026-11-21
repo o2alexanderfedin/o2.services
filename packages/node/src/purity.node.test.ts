@@ -411,8 +411,12 @@ const FAMILY_SCOPES: readonly string[] = [
 const FAMILY_WORD = ['stack', 'blitz'].join('')
 const [WC_SCOPE = '', SB_SCOPE = ''] = FAMILY_SCOPES
 
-/** Tracked files under `packages/` this guard reads as source. */
-const SOURCE_EXTENSION = /\.(?:ts|tsx|js|mjs|cjs)$/
+/**
+ * Tracked files under `packages/` this guard reads as source: `.ts`, `.tsx`, `.js`, `.jsx`
+ * and their `m`/`c` module forms. The `.mts` forms are not optional: two tracked `.d.mts`
+ * files exist, and a declaration file can import a package's types.
+ */
+const SOURCE_EXTENSION = /\.[cm]?[jt]sx?$/
 
 /** Whether a module specifier or a dependency name belongs to the family. */
 function inFamily(name: string): boolean {
@@ -568,6 +572,7 @@ describe('APP-02 - no StackBlitz code under packages/ (o2 #61)', () => {
     // asserted first — and this file must be in it, or "no path is exempt" is not true.
     expect(population.length).toBeGreaterThan(500)
     expect(population).toContain('packages/node/src/purity.node.test.ts')
+    expect(population).toContain('packages/demo/scripts/compile-kernel.d.mts')
 
     const findings: { paths: string[]; line: string }[] = []
     let references = 0
