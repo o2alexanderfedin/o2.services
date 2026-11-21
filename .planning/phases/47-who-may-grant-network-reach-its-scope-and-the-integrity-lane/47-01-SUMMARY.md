@@ -31,7 +31,7 @@ metrics:
   duration: "84 min wall clock, including the checkpoint wait (17:39 to 19:03 local, 2026-11-20)"
   completed: 2026-11-20
 actuals:
-  size_chars_over_4: 6400  # the GSD template's size key is renamed: the vocabulary guard refuses that word
+  size_chars_over_4: 6393  # 25572 chars of the 8142c6c6 diff / 4; the GSD template's size key is renamed: the vocabulary guard refuses that word
   tasks: 2
   commits: 3
 plan_head_before: d9a3ae9e36b3b35efcbe1c290191a546ee6340c7
@@ -125,10 +125,12 @@ that snapshot with `cmp`, and it is byte-identical to what was committed.
 | abort handling removed | AbortSignal | `Test timed out in 5000ms.` |
 | R2 child trusts the wrong CA (second attempt) | R2 | received the order `UNABLE_TO_VERIFY_LEAF_SIGNATURE` then `reached /r2`, against the expected order |
 
-**A limit on these observations.** The lookup, redirect and abort plants were applied while the
-untrusted-CA plant was still in place. So each run shows its own case red **and** the
-untrusted-CA case red. In each run the expected case went red, but the plants were not
-isolated from each other. The first R2 plant (a CA path that does not exist) went red for the
+**A limit on these observations.** In the lookup, redirect, abort and first R2 runs, the
+untrusted-CA case was also red, in addition to the case under test. The logs do not show why.
+The likely cause is that the untrusted-CA plant was still in place: those four runs started at
+17:50:51 to 17:50:55, directly after the untrusted-CA run at 17:50:49. The second R2 run at
+17:51:33 had the untrusted-CA case green. In each run the expected case went red, but only the
+untrusted-CA and second R2 readings are known to be isolated. The first R2 plant (a CA path that does not exist) went red for the
 wrong reason: `Warning: Ignoring extra certs from /nonexistent-ca.pem` on stderr. That reading
 does not count. The second R2 plant was run alone, and that is the reading in the table.
 
@@ -173,8 +175,10 @@ follow-redirects and undici were updated within range, and the dead GHSA-86w9 ex
 retired. This plan did not edit any of those files.
 
 **2. [Measured] `--exclude` does not work with the node project.** `d9a3ae9e` made the wave-end
-gate run the node lane with `--exclude` on the reachability guard. Measurement showed that the
-node project's own `exclude` replaces the CLI flag, so the flag had no effect.
+gate run `npx vitest run --project node --exclude '**/reachability-guard.node.test.ts'`.
+Measured by collection: `npx vitest list --project node --filesOnly` gave 277 files without the
+flag and 277 files with it, and `reachability-guard.node.test.ts` is in both lists. The node
+project's own `exclude` replaces the CLI flag, so the flag had no effect.
 `workflow.test_command` is now the plain node lane: `npx vitest run --project node`.
 
 **3. [Decision] ISOLATION=none instead of worktree-per-plan** (must-have 2, above).
