@@ -1200,7 +1200,14 @@ that straggler-dominated distributions have meaningless means.
   network-reach declaration, the scope of a grant, and the integrity lane for network-reaching
   handlers. The phase is in milestone v2.1. `phase.add` got the number (47) right, but it put
   the checklist line into the v2.0 list. That line was removed by hand, because v2.1 has no
-  checklist. The phase is not planned yet; start with `/gsd-discuss-phase 47`.
+  checklist. **Planned 2026-11-20 (written by hand):** 25 plans in 11 waves. The plan checker
+  ran three revision rounds and found 0 blockers and 1 warning. The warning: the reachability
+  guard is expected to stay red from wave 2 until 47-25 commits. The owner ruled that, for this
+  phase only, `workflow.test_command` runs the node lane without
+  `reachability-guard.node.test.ts`; restore the setting after the phase. The guard still runs
+  in 47-01, 47-25 and 47-23. `state.planned-phase` was run and its rewrite was reverted, because
+  it replaced this file's hand-written frontmatter and history (about 470 lines). Next step:
+  `/gsd-execute-phase 47`.
 
 - **Phase 42 added 2026-09-02** — *Keys at Rest, Not in the Clear.* Filed after an owner
   question about whether this platform could host infrastructure for people under a hostile
