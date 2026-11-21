@@ -788,6 +788,13 @@ describe('CAP-04 - a guest on a compute thread fetches by replay', () => {
     expect(built.length).toBe(1)
     expect(built[0]?.posted.length).toBe(3)
     expect(new Set(built[0]?.posted.map((r) => r.replay)).size).toBe(1)
+    // 47-GAPS A18: the module bytes go with the first post only. Each re-post references the
+    // Module the thread compiled, so it carries no bytes.
+    expect(built[0]?.posted.map((r) => [r.moduleBytes.byteLength, r.reuseModule])).toStrictEqual([
+      [MODULE_FETCHES_TWICE.byteLength, undefined],
+      [0, true],
+      [0, true],
+    ])
     // The final response retired the cache entry.
     expect(cachedReplayCount()).toBe(0)
   })

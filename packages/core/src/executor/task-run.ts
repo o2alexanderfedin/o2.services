@@ -59,6 +59,14 @@ export interface WorkerTaskRequest {
    * runs another task's Module.
    */
   readonly replay?: number
+  /**
+   * CAP-04, 47-GAPS A18: a re-post of a replay sequence, sent with empty `moduleBytes`. The
+   * thread compiled this task's Module on the first post and keeps it under `replay`, so the
+   * bytes are not posted again: for a 1.43 MB guest (47-15's Javy figure) each re-post cloned
+   * a module-sized buffer the thread never read. A thread that no longer holds the Module
+   * refuses the post by name rather than compiling the empty bytes.
+   */
+  readonly reuseModule?: true
 }
 
 /**
@@ -187,6 +195,15 @@ async function runReplay(
   try {
     const executor = executorFor(request, new MemoryBlockstore(), now)
     let module = replay === undefined ? undefined : compiledForReplay.get(replay)
+    if (module === undefined && request.reuseModule === true) {
+      return {
+        id: request.id,
+        ok: false,
+        reason:
+          `the compute thread no longer holds the compiled module for replay ${String(replay)}, ` +
+          'and a re-post carries no module bytes to compile it from again',
+      }
+    }
     if (module === undefined) {
       const prepared = await executor.prepare(request.moduleBytes)
       if (!prepared.ok) return { id: request.id, ok: false, reason: prepared.reason }

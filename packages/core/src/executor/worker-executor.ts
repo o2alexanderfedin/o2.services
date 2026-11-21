@@ -150,6 +150,9 @@ interface Pending {
  */
 let nextReplay = 0
 
+/** The `moduleBytes` of a re-post: empty, because the thread holds the compiled Module (47-GAPS A18). */
+const NO_MODULE_BYTES = new Uint8Array(0)
+
 /** A task that has a deadline running but no thread yet. */
 interface Queued {
   readonly id: number
@@ -340,7 +343,10 @@ export class WorkerExecutor implements Executor {
         return
       }
       try {
-        thread.post({ ...replaying.request, fetchLog: [...replaying.log] })
+        // 47-GAPS A18: the bytes went with the first post, and the thread keeps the Module it
+        // compiled from them under `replay`. A re-post references it instead of cloning the
+        // whole module again.
+        thread.post({ ...replaying.request, moduleBytes: NO_MODULE_BYTES, reuseModule: true, fetchLog: [...replaying.log] })
       } catch (cause) {
         this.#end(id, thread, `the task could not be posted again to its thread: ${
           cause instanceof Error ? cause.message : String(cause)

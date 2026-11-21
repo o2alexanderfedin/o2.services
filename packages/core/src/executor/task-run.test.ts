@@ -215,4 +215,25 @@ describe('runTask - CAP-04, one run of a replay sequence on the thread', () => {
     // A final response retires the sequence's compiled Module.
     expect(cachedReplayCount()).toBe(before)
   })
+
+  it('refuses by name a re-post whose Module this thread no longer holds (47-GAPS A18)', async () => {
+    // A re-post carries no module bytes. With no Module cached under its replay id there is
+    // nothing to run, and compiling the empty bytes would report a malformed module instead.
+    const before = cachedReplayCount()
+    const answered = await runTask({
+      ...SUCCEEDS,
+      moduleBytes: new Uint8Array(0),
+      fetchLog: [],
+      replay: 9_002,
+      reuseModule: true,
+    })
+    expect(answered).toStrictEqual({
+      id: 9,
+      ok: false,
+      reason:
+        'the compute thread no longer holds the compiled module for replay 9002, ' +
+        'and a re-post carries no module bytes to compile it from again',
+    })
+    expect(cachedReplayCount()).toBe(before)
+  })
 })
