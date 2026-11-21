@@ -64,6 +64,7 @@ manifest and coverage report, not by a quorum.
   and not explained. What survives unchanged is the conclusion — the relay is a signaling
   channel — but it survives on the 64 KiB reading rather than the 128 KiB one. Working:
   `.planning/consults/2026-08-24-cloudflare-as-a-fabric-node-measured.md` §15
+  **AMENDED 2026-11-21 (Phase 47.1)** — on `/o2/rpc/2.0.0` a message that the relay data limit cuts is refused as truncated, by name, and never delivered short; `/o2/rpc/1.0.0`, still offered until the hosted node is redeployed, keeps the old reading.
 - **WebRTC data path**: 16 KiB max message (hardcoded in js-libp2p); Chromium
   closes the channel above 256 KiB and does not reassemble Firefox's fragments.
   The browser mesh cannot carry bulk data — partials must stay small (§3.5) and
@@ -113,6 +114,30 @@ manifest and coverage report, not by a quorum.
 | Node.js | `24.x` LTS ("Krypton", currently `24.18.0`) | Server/backbone runtime | Active LTS. Node 26.5.0 is Current but not yet LTS (promotes Oct 2026). Node 24 has stable `WebAssembly`, `node:test`, and full Web Crypto — enough that no polyfills are needed for parity with the browser. |
 ### libp2p modules — the exact browser + Node set
 
+> **BUMPED AGAIN ON 2026-11-21, PHASE 47.1, AND HELD.** The manifests now pin `libp2p` 3.5.1,
+> `@libp2p/interface` 3.4.0, `@libp2p/crypto` 5.2.0, `@libp2p/utils` 7.4.5, `circuit-relay-v2`
+> 4.2.17, `identify` 4.1.18, `kad-dht` 16.4.9, `keychain` 6.1.10, `logger` 6.2.16, `peer-id`
+> 6.0.18, `ping` 3.1.17, `tcp` 11.0.32, `webrtc` 7.0.2 and `websockets` 10.1.25, moved as one
+> commit. `record` 4.0.15, `http` 2.0.6, `@chainsafe/libp2p-noise` 17.0.0,
+> `@chainsafe/libp2p-yamux` 8.0.1, `@ipshipyard/libp2p-auto-tls` 2.0.2 and
+> `@multiformats/multiaddr` 13.0.3 did not move (no newer release). `npm ls` reads one
+> `@libp2p/interface` (3.4.0, 30 references), one `@libp2p/crypto` (5.2.0, 14) and one
+> `@libp2p/utils` (7.4.5, 17), and `tsc` exits 0. The two duplicates `develop` carried under
+> `packages/cloudflare` are gone, and a NET-17 case in `transport-bounds.node.test.ts` reads
+> the lock to keep it so. **The red control, from Phase 47.1's research:** on the reverted
+> 2026-08-31 tree the old 8 MiB + 1 case was red 3 of 3, and the latest set was green 5 of 5 on
+> the old framing, same harness and host. **The gate, on the bumped tree:** the whole
+> `transport-bounds.node.test.ts` file, 5 runs of 5 at `EXIT=0`, 39 passed and 0 skipped in each,
+> so the heap case ran every time. The one-minute load was 10.71-12.15 across them (32 cores),
+> and `(user+sys)/real` was 0.40 in each. **The cause of the 2026-08-31 regression was never
+> bisected**, and this bump does not explain it. What changed is the protocol: the fabric rpc is
+> now length-prefixed on `/o2/rpc/2.0.0`, so the bound is this project's own whatever the
+> library version, and a cut message is refused as a named truncation, never delivered short.
+> The bump also moved `main-event` 1.0.4 -> 1.0.5, which fixes the listener defect
+> `peer-gate.node.test.ts` pinned. **The sentence "The versions in this table are the ones in
+> force" in the note below is superseded:** the manifests pin the set above. The rows keep their
+> old numbers for their role text, as that note already says.
+>
 > **BUMPED AND REVERTED ON 2026-08-31, THE SAME DAY. The versions in this table are the ones
 > in force; the list below is the set that was tried.** The family bump is held by a measured
 > regression, not by a doubt: `transport-bounds.node.test.ts`'s NET-08 case reddened on the
@@ -360,8 +385,8 @@ manifest and coverage report, not by a quorum.
 | Avoid | Why | Use Instead |
 |-------|-----|-------------|
 | `@chainsafe/libp2p-gossipsub@14.1.2` | **Looks current (published 2026-04-21) but depends on `@libp2p/interface ^2.0.0`** — it is a libp2p **v2** package. Gossipsub moved *into* the js-libp2p monorepo. | `@libp2p/gossipsub@16.0.5` |
-| `@libp2p/noise@1.0.1` | Published 2025-09, homepage points at `packages/connection-encrypter-noise` — **a directory that no longer exists on `main`.** An abandoned monorepo-absorption attempt. Never updated since. | `@chainsafe/libp2p-noise@17.0.0` (confirmed in libp2p's own integration tests) |
-| `@libp2p/yamux@8.0.1` | Same story — abandoned monorepo fork, no `stream-multiplexer-yamux` directory on `main`. | `@chainsafe/libp2p-yamux@8.0.1` |
+| `@libp2p/noise@1.0.1` | Published 2025-09, homepage points at `packages/connection-encrypter-noise` — **a directory that no longer exists on `main`.** An abandoned monorepo-absorption attempt. Never updated since. **AMENDED 2026-11-21 (Phase 47.1) — stale.** `@libp2p/noise` is now a live monorepo package, 17.0.7, published 2026-10-19, homepage `packages/connection-encrypter-noise`, and `@libp2p/webrtc@7` depends on it (`^17.0.7`), so it is in this tree transitively. This repository keeps `@chainsafe/libp2p-noise` in its own configs because moving the encrypter is a separate decision, not because the package is abandoned. | `@chainsafe/libp2p-noise@17.0.0` (confirmed in libp2p's own integration tests) |
+| `@libp2p/yamux@8.0.1` | Same story — abandoned monorepo fork, no `stream-multiplexer-yamux` directory on `main`. **AMENDED 2026-11-21 (Phase 47.1) — stale.** `@libp2p/yamux` is now a live monorepo package, 8.0.7, published 2026-10-19, homepage `packages/stream-multiplexer-yamux`. This repository keeps `@chainsafe/libp2p-yamux` in its own configs because moving the muxer is a separate decision. | `@chainsafe/libp2p-yamux@8.0.1` |
 | `@libp2p/mplex@12.0.27` | **Self-deprecated in its own source:** *"a simple stream multiplexer that has been deprecated. Please use `@chainsafe/libp2p-yamux` instead."* No backpressure — will deadlock under the load a compute fabric generates. (Helia still lists it in defaults for legacy interop; you do not need that.) | `@chainsafe/libp2p-yamux@8.0.1` |
 | `tsup@8.5.1` | **README opens with:** *"This project is not actively maintained anymore. Please consider using tsdown instead."* | `tsdown@0.22.14` |
 | `ipfs`, `ipfs-core`, `ipfs-http-client`, `js-ipfs` | All npm-deprecated: *"js-IPFS has been deprecated in favour of Helia."* Last touched 2023. | `helia@7.1.1` + `@helia/*` |
@@ -396,7 +421,7 @@ manifest and coverage report, not by a quorum.
 ## Version Compatibility
 | Package A | Compatible With | Notes |
 |-----------|-----------------|-------|
-| `libp2p@3.3.6` | `@libp2p/interface@^3.2.5` | Every `@libp2p/*` module must resolve to interface v3. A v2 module (e.g. `@chainsafe/libp2p-gossipsub@14`) will type-check-fail or fail at runtime with confusing symbol errors. |
+| `libp2p@3.3.6` | `@libp2p/interface@^3.2.5` | Every `@libp2p/*` module must resolve to interface v3. A v2 module (e.g. `@chainsafe/libp2p-gossipsub@14`) will type-check-fail or fail at runtime with confusing symbol errors. **AMENDED 2026-11-21 (Phase 47.1)** — superseded by `libp2p@3.5.1` with one `@libp2p/interface@3.4.0` across the whole install, measured by `npm ls @libp2p/interface --all` (30 references, one version). |
 | `libp2p@3.x` | `@multiformats/multiaddr@13.x` | Stated explicitly in the migration guide. Not optional. |
 | `libp2p@3.x` | `multiformats@^14.0.0` | Add an npm `overrides` pin to prevent a v13 from sneaking in transitively. |
 | `libp2p@3.x` | `uint8arrays@^6.1.1`, `uint8arraylist@^3.0.2` | v5/v2 respectively will produce type mismatches at stream boundaries. |
