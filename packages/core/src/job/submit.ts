@@ -2701,6 +2701,11 @@ export interface SubmitOptions {
    * A resume of a job the checkpoint says is finished dispatches nothing, which is a
    * measured no-op rather than a special case: every partition is carried, so there is
    * nothing left for the loop to place.
+   *
+   * **Except for a module that declares network reach (CAP-05).** Such a job writes no
+   * checkpoint, so a handle for its module and inputs came from a run that did not declare
+   * reach. The handle is still read and refused by name if it is bad, but nothing is
+   * carried: every shard runs again and reports its own `network-attested` result.
    */
   readonly resumeFrom?: readonly CID[]
 }
@@ -3536,6 +3541,13 @@ export async function submitJob(
         failures: [],
       }
 
+      // CAP-05: a network-attested answer is stored too, so its `resultCid` resolves like any
+      // other — and only stored. It is never checkpointed (the block below), so a resume
+      // never reports it as agreed.
+      if (settled.status === 'network-attested') {
+        const out = await canonicalCid(settled.output)
+        if (out.ok) await blockstore.put(out.bytes)
+      }
       // Persist an agreed result so it is retrievable by CID like any other block.
       if (settled.status === 'agreed') {
         const out = await canonicalCid(settled.output)
