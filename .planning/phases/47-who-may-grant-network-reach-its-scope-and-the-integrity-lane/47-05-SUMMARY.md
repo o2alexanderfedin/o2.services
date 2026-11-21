@@ -215,7 +215,7 @@ per-task fetch pair as the one exception.
 - FOUND `packages/core/src/executor/guest-fetch.ts`
 - FOUND `packages/core/src/executor/guest-fetch.perf.test.ts`
 - FOUND commits `7a7d4648`, `b400f815` and `c275a4a7` as ancestors of HEAD
-- `grep -c "fetchSessions" wasm.ts` gives 3 (needed at least 2). `grep -c "export class FetchSessions"
+- `grep -c "fetchSessions" wasm.ts` gives 5 (needed at least 2). `grep -c "export class FetchSessions"
   guest-fetch.ts` gives 1. `grep -c "MAX_FETCHES_PER_TASK" index.ts` gives 1.
   `grep -c "Measured 2026-" guest-fetch.ts` gives 1.
 - `npx tsc --noEmit -p .` exit 0. The node verify (wasm, mutation-guard, reachability-guard)
