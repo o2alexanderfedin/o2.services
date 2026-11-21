@@ -1,5 +1,11 @@
-import { MemoryBlockstore } from '@o2/core'
+import { MemoryBlockstore, WorkerExecutor } from '@o2/core'
+import type { FetchStep, GuestFetchRequest } from '@o2/core'
 import { describe, expect, it } from 'vitest'
+// Off the barrel until their first production caller (47-05), so read from source, as
+// `wasm-probes.ts` reads the core fixtures.
+import { MODULE_FETCHES_ONCE } from '../../core/src/executor/fixtures.ts'
+import { FetchSessions } from '../../core/src/executor/guest-fetch.ts'
+import { domThread } from './dom-thread.ts'
 import { browserWorkerExecutor } from './worker-executor.ts'
 import { PROBE_EMITS_TEN, PROBE_NEVER_RETURNS } from './wasm-probes.ts'
 // Vite's `?worker` suffix bundles the module and its imports into a real Worker.
@@ -327,4 +333,56 @@ describe('BROW-04 / SCHED-06 — a runaway guest is killed by the deadline, not 
       executor.terminate()
     }
   }, 60_000)
+})
+
+describe('CAP-04 - replay in a real Worker', () => {
+  it('answers a native guest’s fetch through the page’s session, by replay, without cross-origin isolation', async () => {
+    // Nothing in the mechanism needs SharedArrayBuffer or Atomics.wait: the Worker answers
+    // `needs-fetch`, this page asks the session and posts again. So it runs on a page that
+    // is not cross-origin isolated, which is what GitHub Pages serves.
+    expect(globalThis.crossOriginIsolated).toBe(false)
+
+    const { store, moduleCid, inputCid } = await seeded(MODULE_FETCHES_ONCE)
+    const task = { moduleCid, inputCid, partitionIndex: 0, partitionCount: 1 }
+    const asked: GuestFetchRequest[] = []
+    const body = new TextEncoder().encode('from the page')
+    const sessions = new FetchSessions()
+    sessions.open(task, {
+      fetch: async (request): Promise<FetchStep> => {
+        asked.push(request)
+        return { kind: 'response', response: { status: 200, headers: { 'content-type': 'text/plain' }, body } }
+      },
+    })
+    let posts = 0
+    const executor = new WorkerExecutor({
+      nodeId: 'tab',
+      blockstore: store,
+      // A real dedicated Worker running `task-executor.worker.ts`, behind the same adapter
+      // `browserWorkerExecutor` uses, with its posts counted.
+      createThread: () => {
+        const thread = domThread(() => new TaskExecutorWorker())
+        return {
+          ...thread,
+          post: (request) => {
+            posts += 1
+            thread.post(request)
+          },
+        }
+      },
+      fetchSessions: sessions,
+      // Generous, because this case is not about the deadline (see the header).
+      deadlineMs: 60_000,
+    })
+    try {
+      const outcome = await executor.execute(task)
+      expect(outcome.ok, outcome.ok ? '' : outcome.reason).toBe(true)
+      if (!outcome.ok) return
+      expect(outcome.output).toStrictEqual({ status: 200, headers: { 'content-type': 'text/plain' }, body })
+      expect(asked.map((r) => r.url)).toStrictEqual(['https://reach.o2.test/one'])
+      // One post that unwound at the fetch, one that ran over the logged response.
+      expect(posts).toBe(2)
+    } finally {
+      executor.terminate()
+    }
+  }, 120_000)
 })
