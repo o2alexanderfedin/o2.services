@@ -532,9 +532,9 @@ async function readFramed(
           `inbound message from ${from} declares ${String(declared)} bytes, over the ${max}-byte bound — stream aborted`,
         )
       } else if (
-        name === 'StreamBufferError' ||
-        // The 7.3.0 form of the same overflow. Removed with the family bump (47.1-04).
-        (name === 'Error' && (cause as Error).message.startsWith('Read buffer overflow'))
+        // 2026-11-21 (47.1-04): 7.3.0's plain-`Error` "Read buffer overflow" arm is gone. On
+        // @libp2p/utils 7.4.5 the overflow is a `StreamBufferError` and the stream aborts itself.
+        name === 'StreamBufferError'
       ) {
         refusal = new InboundTooLarge(
           `inbound message from ${from} overflowed the ${max + prefixMax}-byte read buffer — stream aborted`,

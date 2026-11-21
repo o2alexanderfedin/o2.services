@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs'
 import { loadavg } from 'node:os'
 import { setFlagsFromString } from 'node:v8'
 import { runInNewContext } from 'node:vm'
@@ -1586,4 +1587,37 @@ describe('47.1-GAPS G1 — send rejects with an Error, never with a stream event
       rpc.close()
     }
   }, 60_000)
+})
+
+/**
+ * NET-17 — the gate above runs on one js-libp2p family, not on two copies of its vocabulary.
+ *
+ * The 2026-08-31 bump failed because some members asked for a newer `@libp2p/interface` than
+ * the manifests pinned, and npm nested a second copy beside them. The cases in this file then
+ * measured a tree with two `Stream` types in it. Before Phase 47.1 the lock held two copies of
+ * `@libp2p/interface` (3.2.5 and 3.3.0) and two of `@libp2p/crypto` (5.1.22 and 5.1.23), nested
+ * under `packages/cloudflare`. This case reads the lock, not `node_modules`, so it states what
+ * `npm ci` installs on every host.
+ */
+describe('NET-17 — the gate runs on one js-libp2p family', () => {
+  it('resolves one @libp2p/interface and one @libp2p/crypto, at 5.2.0 or later, across the whole install', () => {
+    const lock = JSON.parse(
+      readFileSync(new URL('../../../package-lock.json', import.meta.url), 'utf8'),
+    ) as { packages: Record<string, { version?: string }> }
+    const versionsOf = (name: string): string[] => {
+      const found = new Set<string>()
+      for (const [key, entry] of Object.entries(lock.packages)) {
+        if (key.endsWith(`node_modules/${name}`) && entry.version !== undefined) {
+          found.add(entry.version)
+        }
+      }
+      return [...found].sort()
+    }
+    const iface = versionsOf('@libp2p/interface')
+    const crypto = versionsOf('@libp2p/crypto')
+    expect(iface).toHaveLength(1)
+    expect(crypto).toHaveLength(1)
+    const [major = 0, minor = 0, patch = 0] = (crypto[0] ?? '0.0.0').split('.').map(Number)
+    expect(major * 1e6 + minor * 1e3 + patch).toBeGreaterThanOrEqual(5 * 1e6 + 2 * 1e3)
+  })
 })
