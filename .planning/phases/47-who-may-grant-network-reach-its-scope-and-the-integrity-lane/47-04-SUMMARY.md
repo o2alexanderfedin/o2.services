@@ -15,11 +15,11 @@ affects:
   - "47-09 (review of every status === 'agreed' site outside submit.ts)"
   - "47-21 (re-observation of the O3 `complete:` entry whose find this plan updated; the NA1 plant on the loop break)"
 actuals:
-  size_chars_over_4: 8602
+  size_chars_over_4: 12065  # added lines over aa9c2342..62d44c1c, this SUMMARY's first version included
   tasks: 2
-  commits: 4
+  commits: 7  # git rev-list --count aa9c2342..62d44c1c; this file's follow-up docs commit is not counted
 plan_head_before: aa9c234247b61c5213611b210dfcfa829083dd2a
-plan_head_after: fededf37a73cb9ebb1f7b1421069f79ba4896be0
+plan_head_after: 62d44c1c97e6f3c7009f843242c1b34eea18a0d4
 tech-stack:
   added: []
   patterns:
@@ -39,6 +39,7 @@ decisions:
   - "A network-reaching job carries no checkpointed shard forward. The resume handle is still read and refused by name, but its carried map is emptied, because any handle for this module and these inputs came from a run that did not declare reach"
   - "A network-attested shard counts toward the job's gross and useful fuel, exec-ms, host-call and memory figures: its one run bought the answer"
   - "mergeVerifications: the first network-attested answer stands; earlier failures are unioned in attempt order and earlier gross figures summed"
+  - "A network-attested output block is put in the requestor's store, so its resultCid resolves, but it is never checkpointed"
 requirements-completed: []
 duration: 11min
 completed: 2026-11-21
@@ -53,8 +54,8 @@ CAP-05 is not marked complete here. This plan delivers the requestor half of suc
 ## Performance
 
 - Started 2026-11-21T04:43:32Z. Finished 2026-11-21T04:54Z (about 11 min).
-- Tasks: 2 of 2. Commits: 4 task commits.
-- Full node lane after both tasks: **274 passed, 5 skipped of 279 files; 4049 passed, 45 skipped of 4094 tests**; `real 109.32`, `user 1810.00`, `sys 533.21`. That is 10 tests more than the 4039 at HEAD, which are the 10 new cases.
+- Tasks: 2 of 2. Commits: 6 task commits and 1 docs commit, measured as `aa9c2342..62d44c1c`.
+- Full node lane after both tasks: **274 passed, 5 skipped of 279 files; 4049 passed, 45 skipped of 4094 tests**; `real 109.32`, `user 1810.00`, `sys 533.21`. That is 10 tests more than the 4039 at HEAD, which are the 10 new cases. This lane ran before `30096fcc` and `62d44c1c`. After them, the three verify-list files were re-run: 344 passed, `EXIT=0`. The full lane was not run again.
 
 ## Task commits
 
@@ -64,6 +65,9 @@ CAP-05 is not marked complete here. This plan delivers the requestor half of suc
 | 1 | `6249bf87` | verify.ts arm and function; submit.ts branch; O3 ledger find; compile-forced edit |
 | 2 (RED) | `d4742111` | seven Task 2 cases. Against `6249bf87` only the resume case was red: `expected 'carried-from-checkpoint' not to be 'carried-from-checkpoint'`. The other six were already green, because Task 1 had built their behaviour |
 | 2 | `fededf37` | a network-reaching job carries nothing forward from a resume handle |
+| docs | `dbb5ec7e` | the first version of this SUMMARY |
+| 2 follow-up (RED) | `30096fcc` | the Task 1 case asserts `store.has(resultCid)`. Observed red: `expected false to be true` |
+| 2 follow-up | `62d44c1c` | the output block is stored, and the `resumeFrom` docblock now names the exception |
 
 The message of `fededf37` says the reap-branch comment lands in it. That comment actually landed in `6249bf87`. Only the text of the message is wrong.
 
@@ -103,7 +107,7 @@ Neither `tsc` nor the plan's grep found any other site. `bin/agent.ts`, `bin/ben
 | 1800 | `mergeVerifications` loop | Unreachable for the new arm: the two early returns above it handle every `network-attested` input |
 | 3483 | loop agreed exit (W2) | Unchanged. The new branch at 3474 runs first |
 | 3509 | `wanted` | Bypassed: `networkReaching ? 1 : …` |
-| 3540 | checkpoint block | Unchanged on purpose: no handle for a network-attested shard |
+| 3540 | checkpoint block | Unchanged on purpose: no handle for a network-attested shard. A new block before it puts the network-attested output, so the CID resolves (`62d44c1c`) |
 | 3560 | receipt | Unchanged on purpose: `noAgreementToAttest('network-attested')` |
 | 3596 | `degraded` (M45) | Unchanged. The new arm takes `placementDegraded`, which is false for a placement asking for 1 |
 | 3605 | `winnerCid` | Unchanged on purpose: `null`, so nothing is ever compared against it |
@@ -117,7 +121,8 @@ Neither `tsc` nor the plan's grep found any other site. `bin/agent.ts`, `bin/ben
 3. **[Rule 1] The fuel and time tallies include the new arm.** Before this fix, an all-network-attested job reported zero gross and useful fuel and a `verificationMultiplier` of 0.
 4. **[Rule 2] Explicit `uncompared` arm in `compareOutstanding`.** Without it the new arm has a `resultCid` and would be compared by CID. Today the arm cannot reach that code (no copy, `winnerCid` is null), so the branch keeps it that way.
 5. **Plan wording.** The plan says seven ledger entries target `submit.ts`. There are **28** (M18, M39b, M43-45, W1-W5, D1, D1b, D2, D3, O1-O6, K1-K7, M79). The finds were checked after every edit, and all 28 occur exactly once.
-6. **Fixture finding, not a code defect.** `capClock`-style clocks (`t += ms` before the wait, like the CHURN-02 `fixtureClock`) move time to the deadline even when the dispatch wins the race. A completion is then read as `stale-completion`. The late-answer case uses an `afterWaitClock` instead (time moves when the wait ends), so its lease history reads `granted, expired, granted, completed`. The production loop ignores `leases.complete`'s return value on the agreed exit, and the new exit does the same.
+6. **[Rule 1] A network-attested output was not stored.** Found after the first SUMMARY, on review. The block put sat inside the `status === 'agreed'` guard that also writes the checkpoint. A declaring job therefore returned `complete: true` with `resultCid`s that resolved to nothing in the requestor's store. Fixed on new lines outside that guard (`62d44c1c`). The checkpoint case still reads zero handles.
+7. **Fixture finding, not a code defect.** `capClock`-style clocks (`t += ms` before the wait, like the CHURN-02 `fixtureClock`) move time to the deadline even when the dispatch wins the race. A completion is then read as `stale-completion`. The late-answer case uses an `afterWaitClock` instead (time moves when the wait ends), so its lease history reads `granted, expired, granted, completed`. The production loop ignores `leases.complete`'s return value on the agreed exit, and the new exit does the same.
 
 ## Not met, and what is not isolated
 
@@ -136,7 +141,9 @@ None. No new network endpoint, auth path or file access. T-47-10: the class come
 
 ## Self-Check: PASSED
 
-- All six modified files are present. Commits `21ad3fff`, `6249bf87`, `d4742111` and `fededf37` are ancestors of HEAD.
-- `grep -c "'network-attested'" packages/core/src/job/verify.ts` is at least 1. `grep -c executeNetworkAttested packages/core/src/job/submit.ts` is at least 1.
-- `npx tsc --noEmit -p .` printed `TSC=0`. The Task 2 verify command printed `EXIT=0` (314 tests). The Task 1 verify command printed `EXIT=0` (337 tests), and printed `EXIT=0` again after its commit (tracer gate).
-- STATE.md, ROADMAP.md, REQUIREMENTS.md and config.json were not touched.
+These readings were taken at `62d44c1c`:
+- `[ -f ]` reads FOUND for all six modified files. `git merge-base --is-ancestor` reads FOUND for `21ad3fff`, `6249bf87`, `d4742111`, `fededf37`, `dbb5ec7e`, `30096fcc` and `62d44c1c`.
+- `grep -c "'network-attested'" packages/core/src/job/verify.ts` reads 3. `grep -c executeNetworkAttested packages/core/src/job/submit.ts` reads 2.
+- `npx tsc --noEmit -p .` printed `TSC=0`. The Task 2 verify command printed `EXIT=0` (314 tests). The Task 1 verify command printed `EXIT=0` (344 tests). Earlier, at `6249bf87`, the Task 1 verify command printed `EXIT=0` again after its commit (tracer gate).
+- All 28 submit.ts ledger finds occur exactly once (`finds.mts`).
+- `git diff --name-only aa9c2342..HEAD` over STATE.md, ROADMAP.md, REQUIREMENTS.md and config.json lists 0 files.
