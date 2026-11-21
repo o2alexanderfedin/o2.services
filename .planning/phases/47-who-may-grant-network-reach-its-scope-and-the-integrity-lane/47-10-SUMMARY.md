@@ -6,7 +6,7 @@ status: complete
 tags: [cap-04, guest-fetch, trap-and-replay, worker-executor, compute-thread]
 requires:
   - "47-05: guest-fetch.ts (buildFetchImports, fetchRunVerdict, parseGuestFetchRequest, FetchSessions) and the inline replay loop in wasm.ts"
-  - "47-01: the installed tree. The precondition printed true. This is the main tree, not a linked worktree (git-dir equals git-common-dir). The plan ran under 47-01's main-tree fallback, as the only writer"
+  - "47-01: the installed tree. The precondition printed true. This is the main tree, not a linked worktree (git-dir equals git-common-dir). The plan ran under 47-01's main-tree fallback, with no other plan of its wave running"
 provides:
   - "WasmExecutor.prepare (compile + memory cap) and WasmExecutor.runOnce (one run, decided from host state); execute keeps the inline loop around them"
   - "answerFetch exported from wasm.ts (off the barrel), shared by the inline loop and WorkerExecutor"
@@ -74,8 +74,13 @@ Module once and keeps it in a small cache. The deadline is armed once per task.*
   **RED, watched by plant:** with the first post's `fetchLog: []` removed, the tracer case
   failed with `Import #4 "o2" "fetch": function import requires a callable` (1 failed /
   17 passed). Restored by its inverse, `cmp` 0.
-  **Tracer gate:** I re-ran the verify on the committed tree as part of Task 2's runs:
-  EXIT 0, 287/287, with wasm.test.ts added.
+  **Tracer gate:** the verify passed just before the commit (EXIT 0, 280/280 with
+  wasm.test.ts added), on a tree that differed from the commit only in index state. The
+  first run after the commit already had Task 2's uncommitted specs in the tree. It gave
+  EXIT 1, with the two tracer cases green and three new Task 2 cases red (two spy reads
+  taken after `mockRestore`, and one baseline in the cache-count case). Those were
+  defects in the new specs, fixed before Task 2's commit. So no run was taken on exactly
+  the committed Task 1 tree after the commit.
 - **Task 2, `65761630`.** Five behaviour cases, one extra deadline case, and the
   task-run divergence case:
   - `MODULE_FETCHES_TWICE`: `WebAssembly.compile` once and `instantiate` three times, three
@@ -106,7 +111,10 @@ Module once and keeps it in a small cache. The deadline is armed once per task.*
 
 Task 2 and Task 3 had no RED of their own, because the code landed in Task 1. Each plant
 was restored by its surgical inverse and checked with `cmp` against a snapshot taken just
-before the plant. Every `cmp` gave 0. The command was `npx vitest run --project node`
+before the plant. Every `cmp` gave 0. **I was not strictly the only writer in the tree:** an
+untracked `47-GAPS.md` appeared in the phase dir at 23:00:29 local, just before my first
+edit. It is not mine and I did not touch it. No plant target was outside my own files, every
+`cmp` gave 0, and every `git show --stat` showed only my files. The command was `npx vitest run --project node`
 over worker-executor.test.ts and task-run.test.ts (33 tests). P8 used the browser command.
 
 | id | plant | result |
@@ -116,9 +124,14 @@ over worker-executor.test.ts and task-run.test.ts (33 tests). P8 used the browse
 | P3b | `execMs: discardedMs + response.execMs` to `response.execMs` | EXIT 1, 1 failed: the summed-time case |
 | P4 | one log shared by every task (on `globalThis`) | EXIT 1, 3 failed, the concurrency probe among them |
 | P5 | eviction loop disabled (`while (false && ...)`) | EXIT 1, 1 failed: the cache-bound case |
-| P6 | the re-post guard after the await disabled | EXIT 1, 1 failed: the 300 ms deadline case (the late answer re-posted) |
+| P6 | the re-post guard after the await disabled | EXIT 1, 1 failed: the 300 ms deadline case, `expected 2 to be 1` on `thread.posted.length` (the late answer re-posted) |
 | P7 | guest-fetch.ts `!bytesEqual` to `false && ...` | EXIT 1, 1 failed: the task-run divergence case |
 | P8 | task-run.ts: the replay path disabled in `runTask` | browser EXIT 1, 3 failed, one per engine, each with its own text that `o2.fetch` is not callable. This also shows that the Worker runs the edited source |
+
+**P6 is caught by one microtask hop.** `settled('...', () => true)` returns without
+yielding, so the `posted.length` check runs one hop after `await answered`. That is enough
+for the unguarded re-post to land, and P6 shows it does. A guard that re-posted later than
+that hop would not be caught. I recorded this and did not change the spec.
 
 **Two readings were not isolated.** P1 was a deletion, and its scripted inverse could not
 find an empty string. P1 therefore stayed planted while the first P2 and P3 readings were
@@ -156,6 +169,17 @@ task-run.ts. The file header rules that out, and M16 would not guard the copy. S
 became one class method, and M16's `find` line keeps its 10-space indent byte for byte
 (mutation-guard green). The edit does not touch `ports.ts`, `Executor` or `ExecutionOutcome`.
 
+**This changes the call edges that the plan's action and key_link describe.** `task-run.ts`
+does not import `buildFetchImports`. `runTask` calls `WasmExecutor.runOnce`, and `runOnce`
+calls `buildFetchImports` inside wasm.ts, an edge 47-05 already had. `worker-executor.ts`
+imports `parseGuestFetchRequest` and `describeGuestFetchRefusal` directly. It does not
+import `encodeGuestFetchResponse`: it encodes through `answerFetch`, and `answerFetch`
+calls the codec inside wasm.ts. 47-11's objective (lines 78-80) describes 47-10's callers
+as "`runTask` builds the fetch imports; `WorkerExecutor` parses and encodes". That is right
+about which functions get reached, but not about which files import them. 47-11 reads its
+register rows off the guard run, not off that sentence, so I found no acceptance grep or
+row in 47-11 that this makes false. I did not edit 47-11.
+
 **2. [Rule 3] task-run.test.ts was edited in Task 1.** It is a Task 2 file. The new
 response arm makes `if (!response.ok) return; response.hostCalls` a type error, so the
 narrowing became `response.ok !== true`. Without that change, Task 1's `tsc` would not pass.
@@ -181,6 +205,9 @@ watched by plant, not observed first.
   on the in-process thread, which runs the same `runTask` across `structuredClone`, and on
   the fact that `worker-thread.ts` and `task-executor.worker-thread.ts` pass responses
   through unchanged. I read them, and they were not changed.
+- **Not measured: each re-post clones the whole `moduleBytes` again.** It goes to a thread
+  that already holds the compiled Module and does not read the bytes on a cache hit. For a
+  large guest (47-15's Javy figure) this is a cost of k extra module-sized clones per task.
 - **While a fetch is pending, its thread is idle but held.** It counts against
   `maxThreads` for the whole network wait. This is required, because the compiled Module
   lives there. It also means slow fetches can fill the pool.
@@ -207,6 +234,11 @@ watched by plant, not observed first.
     user 1822.36, sys 526.29, ratio 20.0. The red file was `speculation-agents.node.test.ts`
     (`no duplicate was dispatched ... ran 415ms against a threshold of 276ms`). It is on the
     brief's list of load-sensitive specs. Alone: EXIT 0, 6/6, real 9.09, ratio 4.12.
+  - `quorum-agents` is **not** on the brief's list of load-sensitive specs.
+    `speculation-agents` is on the list. 47-05's SUMMARY records the same pattern before
+    this plan: spawned-agent specs red in the lane and green alone. **No lane was taken at
+    `f05fa8d7` (HEAD before this plan).** A lane there is the reading that would settle
+    whether these reds are older than this plan.
   - Neither red file is attributed to this plan by measurement. Both are spawned-agent
     specs that are sensitive to timing under lane load, and both passed alone. Without a
     session, the code path differs from HEAD only in refactors that keep behaviour, and
