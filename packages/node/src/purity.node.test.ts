@@ -469,6 +469,28 @@ function familyReferencesIn(label: string, source: string): string[] {
     .map(({ line, specifier }) => `${label}:${line} imports ${specifier}`)
 }
 
+/** The four maps through which a manifest can bring a package in. */
+const DEPENDENCY_MAPS = ['dependencies', 'devDependencies', 'peerDependencies', 'optionalDependencies'] as const
+
+/** The family dependencies one parsed manifest declares, rendered `<manifest> <map> <name>`. */
+function familyDependenciesIn(label: string, manifest: unknown): string[] {
+  const found: string[] = []
+  if (typeof manifest !== 'object' || manifest === null) return found
+  for (const map of DEPENDENCY_MAPS) {
+    const entries = (manifest as Record<string, unknown>)[map]
+    if (typeof entries !== 'object' || entries === null) continue
+    for (const [name, range] of Object.entries(entries)) {
+      if (inFamily(name)) {
+        found.push(`${label} ${map} ${name}`)
+      } else if (typeof range === 'string' && inFamily(range.replace(/^npm:/, ''))) {
+        // An alias installs the family under an innocent name; the target is in the value.
+        found.push(`${label} ${map} ${name} (resolves to ${range})`)
+      }
+    }
+  }
+  return found
+}
+
 describe('APP-02 - no StackBlitz code under packages/ (o2 #61)', () => {
   it('flags a static import, a dynamic import and a require, each with its line', () => {
     const source = [
@@ -561,6 +583,60 @@ describe('APP-02 - no StackBlitz code under packages/ (o2 #61)', () => {
     // Files read is not imports read, and the verdict is computed from the imports.
     expect(references, 'read the tree but extracted almost no imports').toBeGreaterThan(1000)
     expect(blocking('purity/app-02/source', findings, SCOPE)).toEqual([])
+  })
+
+  it('flags a family name in each dependency map, naming the manifest and the map', () => {
+    const planted = {
+      dependencies: { [`${WC_SCOPE}api`]: '^1.0.0', '@o2/core': '*' },
+      devDependencies: { [`${SB_SCOPE}sdk`]: '^1.0.0' },
+      peerDependencies: { [`${FAMILY_WORD}-thing`]: '*' },
+      optionalDependencies: { [`${WC_SCOPE}api`]: '*' },
+    }
+    expect(familyDependenciesIn('planted/package.json', planted)).toEqual([
+      `planted/package.json dependencies ${WC_SCOPE}api`,
+      `planted/package.json devDependencies ${SB_SCOPE}sdk`,
+      `planted/package.json peerDependencies ${FAMILY_WORD}-thing`,
+      `planted/package.json optionalDependencies ${WC_SCOPE}api`,
+    ])
+  })
+
+  it('flags an npm alias whose name is innocent and whose target is in the family', () => {
+    // `"sandbox": "npm:<family>@1"` installs the family under another name, so a scan of
+    // keys alone would pass it.
+    const planted = { dependencies: { sandbox: `npm:${WC_SCOPE}api@^1.0.0` } }
+    expect(familyDependenciesIn('planted/package.json', planted)).toEqual([
+      `planted/package.json dependencies sandbox (resolves to npm:${WC_SCOPE}api@^1.0.0)`,
+    ])
+  })
+
+  it('reports nothing for a manifest with no family dependency', () => {
+    const clean = { name: '@o2/x', dependencies: { '@o2/core': '*' }, devDependencies: { vitest: '4.1.10' } }
+    expect(familyDependenciesIn('planted/package.json', clean)).toEqual([])
+  })
+
+  it('finds no family dependency in the root manifest or any packages/*/package.json', () => {
+    const manifests = [...trackedPaths(ROOT)].filter(
+      (path) => path === 'package.json' || /^packages\/[^/]+\/package\.json$/.test(path),
+    )
+    // Counted a second way, by git's own pathspec, so a filter that dropped a manifest
+    // would show as a mismatch rather than as a clean verdict over fewer files.
+    const listed = execFileSync('git', ['ls-files', '-z', '--', 'package.json', ':(glob)packages/*/package.json'], {
+      cwd: ROOT,
+      encoding: 'utf8',
+    })
+      .split('\0')
+      .filter((path) => path.length > 0)
+    expect(manifests.length).toBe(listed.length)
+    expect(manifests).toContain('package.json')
+    expect(manifests.length).toBeGreaterThan(5)
+
+    const findings = manifests.flatMap((path) =>
+      familyDependenciesIn(path, JSON.parse(readFileSync(join(ROOT, path), 'utf8')) as unknown).map((line) => ({
+        paths: [path],
+        line,
+      })),
+    )
+    expect(blocking('purity/app-02/manifest', findings, SCOPE)).toEqual([])
   })
 })
 
