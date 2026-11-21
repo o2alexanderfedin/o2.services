@@ -709,14 +709,14 @@ const REGISTER: readonly StoreEntry[] = [
   {
     file: 'packages/core/src/job/submit.ts',
     media: [],
-    persists: 2,
+    persists: 3,
     named: 0,
     secretShaped: 0,
     holds: [
       {
         value: 'canonical-encoded shard descriptors and partial results',
         kind: 'not-a-secret',
-        why: 'job structure and outputs; the sovereign path additionally records their CIDs so egress can refuse them',
+        why: 'job structure and outputs; the sovereign path additionally records their CIDs so egress can refuse them. The third write (2026-11-21, 47-04 `62d44c1c`) stores a network-attested shard output so its resultCid resolves. It is the same kind of value, and it is never checkpointed',
       },
     ],
   },
@@ -1132,7 +1132,13 @@ const STORE_CEILING = 52
 // in `hosted-enrolment.ts`'s `flush`: one `put` for the aggregate issuance row and one for the
 // asking user key's. They move together with `STORE_CEILING` because this is a store arriving
 // and not a reader — see that block for why a rate limit that forgets on eviction is not one.
-const PERSIST_SITE_CEILING = 75
+// **75 -> 76 on 2026-11-21 (Phase 47, plan 47-04 `62d44c1c`).** The site is
+// `packages/core/src/job/submit.ts`'s `blockstore.put` for a network-attested shard output.
+// Without it a `complete: true` job returned result CIDs that resolved to nothing. It is the
+// same kind of value as the file's two existing writes (partial results, not a secret) and is
+// never checkpointed. `STORE_CEILING` does not move, because no new store arrived: this is a
+// third write into the same requestor blockstore.
+const PERSIST_SITE_CEILING = 76
 
 /** The register, rendered the same way the walk is, so one `toEqual` compares both. */
 function declared(): readonly string[] {
