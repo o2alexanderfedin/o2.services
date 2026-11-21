@@ -2860,7 +2860,20 @@ describe('WIRE-02 — every unreachable export is named by a register, in both d
 // Closing condition, checkable: none is scheduled for either. `publish-check.ts` leaves if the
 // signer becomes a production entry point; `memory-limits.ts` if the lift driver ever
 // declares a maximum itself and imports it.
-const ORPHAN_MODULE_CEILING = 38
+//
+// 2026-11-21 (Phase 47, 47-GAPS A4): 38 -> 39, raised by exactly one and named.
+// `packages/node/src/browser-lane-peers.ts` starts real `FabricNode`s for the browser lane, so
+// a spec running inside one tab has a remote peer to send to `BrowserNode.openAppEndpoint`. Its
+// one importer is `vitest.config.ts`, by a non-literal `import()` inside the browser project's
+// `commands`, and its one caller is `app-endpoint.browser.test.ts`; neither is production. It
+// is test support in the category of `e2e-browser-launch.ts` and `capability-fixture.ts`, both
+// already on this list. The first run over this tree named it, verbatim: *"39 production
+// modules have no production importer, against a ceiling of 38 ... packages/node/src/
+// browser-lane-peers.ts"*.
+//
+// Closing condition, checkable: none is scheduled. The entry leaves only if a browser-lane
+// peer comes from somewhere other than this module.
+const ORPHAN_MODULE_CEILING = 39
 
 /**
  * A production module that reaches **no barrel at all**, named by path.

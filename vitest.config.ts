@@ -2501,6 +2501,31 @@ const UNIT_ONLY = process.env['O2_UNIT_ONLY'] === '1'
 const PERF_GATE = process.env['O2_PERF'] === '1'
 
 /**
+ * 47-GAPS A4 — real `FabricNode`s a browser-lane spec can reach, as Vitest browser commands.
+ *
+ * A browser-lane spec runs inside one tab, and a tab cannot listen, so a case that needs a
+ * remote peer sending to `BrowserNode.openAppEndpoint` had nothing to send from. A command
+ * runs in this Node process, so the peers start here (`packages/node/src/browser-lane-peers.ts`)
+ * and the tab dials their `/ws` address on loopback.
+ *
+ * **Loaded by path at call time, never imported by this file.** A static import would pull
+ * `fabric-node.ts` and libp2p into every project's config load. The URL is non-literal, so the
+ * config bundler leaves the `import()` alone and Node loads the `.ts` file the way it runs
+ * `bin/agent.ts`. Only `app-endpoint.browser.test.ts` calls these.
+ */
+const lanePeers = (): Promise<typeof import('./packages/node/src/browser-lane-peers.ts')> =>
+  import(/* @vite-ignore */ new URL('./packages/node/src/browser-lane-peers.ts', import.meta.url).href)
+
+const BROWSER_LANE_COMMANDS = {
+  laneStartPeer: async (_context: unknown, spec: Parameters<Awaited<ReturnType<typeof lanePeers>>['startLanePeer']>[0]) =>
+    (await lanePeers()).startLanePeer(spec),
+  laneAppRequest: async (_context: unknown, request: Parameters<Awaited<ReturnType<typeof lanePeers>>['laneAppRequest']>[0]) =>
+    (await lanePeers()).laneAppRequest(request),
+  laneConnectedTo: async (_context: unknown, id: string, to: string) => (await lanePeers()).laneConnectedTo(id, to),
+  laneStopPeers: async (_context: unknown, ids: readonly string[]) => (await lanePeers()).stopLanePeers(ids),
+}
+
+/**
  * DET-07 — the identical suite runs under every target.
  *
  * The kernel has no platform imports, so the same test files run unchanged in
@@ -2705,6 +2730,8 @@ export default defineConfig({
              * destroy the only instrument that can see it.
              */
             instances: [{ browser: 'chromium' }, { browser: 'firefox' }, { browser: 'webkit' }],
+            // 47-GAPS A4. See `BROWSER_LANE_COMMANDS`.
+            commands: BROWSER_LANE_COMMANDS,
           },
         },
       },
