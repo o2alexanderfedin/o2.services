@@ -87,8 +87,9 @@ export async function startLanePeer(spec: LanePeerRole): Promise<LanePeer> {
       blockstoreDir: dir,
       // TCP for a peer that enrols against this one, `/ws` for the tab.
       listen: ['/ip4/127.0.0.1/tcp/0', '/ip4/127.0.0.1/tcp/0/ws'],
-      // DET-03: nothing here executes a module. The subject is who reaches a tab's app endpoint.
-      trustAnchors: 'runs-unsigned-artifacts',
+      // DET-03: an empty anchor set, so this peer would refuse every artifact. Nothing here
+      // executes a module; the subject is who reaches a tab's app endpoint.
+      trustAnchors: [],
       ...extra,
     })
   } catch (cause) {

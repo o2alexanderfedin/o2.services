@@ -908,6 +908,20 @@ const REGISTER: readonly StoreEntry[] = [
     ],
   },
   {
+    file: 'packages/node/src/browser-lane-peers.ts',
+    media: ['filesystem'],
+    persists: 0,
+    named: 0,
+    secretShaped: 0,
+    holds: [
+      {
+        value: 'nothing it writes itself — it makes and removes the temporary directory each browser-lane peer runs in',
+        kind: 'not-a-secret',
+        why: 'test support for 47-GAPS A4: `mkdtemp` and `rm` are its only filesystem calls, and what lands inside the directory is written by `FabricNode`, which this register already describes. Its importers are `vitest.config.ts` and one browser spec, never production',
+      },
+    ],
+  },
+  {
     file: 'packages/node/src/certificate-cache.ts',
     media: [],
     persists: 1,
@@ -1126,8 +1140,16 @@ const REGISTER: readonly StoreEntry[] = [
  * What it holds is numbers, plus one public key per row *in the key name*, and the register
  * entry states what that key is and is not. Closing condition, checkable: none — a provider that
  * throttles keeps a history, so this is a permanent member.
+ *
+ * **52 -> 53 on 2026-11-21 (Phase 47, 47-GAPS A4), a reader-shaped entry, and
+ * {@link PERSIST_SITE_CEILING} is unmoved at the same commit**, which is the pairing the 50 -> 51
+ * paragraph above accepts. `packages/node/src/browser-lane-peers.ts` starts real `FabricNode`s
+ * for the browser lane in a temporary directory of its own, so the walk finds it reaching the
+ * filesystem; its only calls are `mkdtemp` and `rm`, and it declares `persists: 0`. The full
+ * node lane named it, verbatim: *"+ packages/node/src/browser-lane-peers.ts media=[filesystem]
+ * persists=0 named=0 secret=0"*. Closing condition, checkable: none; it is test support.
  */
-const STORE_CEILING = 52
+const STORE_CEILING = 53
 // **73 -> 75 on 2026-09-09, and the two sites are the pair named in the block above.** Both are
 // in `hosted-enrolment.ts`'s `flush`: one `put` for the aggregate issuance row and one for the
 // asking user key's. They move together with `STORE_CEILING` because this is a store arriving
