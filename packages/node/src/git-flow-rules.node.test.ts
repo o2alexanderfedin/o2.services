@@ -1,5 +1,6 @@
-import { execFileSync } from 'node:child_process'
-import { existsSync, readFileSync, statSync } from 'node:fs'
+import { execFileSync, spawnSync } from 'node:child_process'
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
@@ -202,5 +203,127 @@ describe('merge direction — the rule the missing hook could not apply', () => 
     // A branch merging another branch is ordinary work and is not this rule's subject.
     expect(decides(['check-merge', 'feature/a', 'feature/b'])).toBe(true)
     expect(decides(['check-merge', 'fix/a', 'develop'])).toBe(true)
+  })
+})
+
+/**
+ * 47-GAPS A16 (o2 #65): with no `node_modules/.bin/vitest` the hook refuses the commit and names
+ * the fix. Before this it printed a skip notice and exited 0, so on 2026-11-20 five commits went
+ * in with no guard run at all.
+ *
+ * **A copy of the hook, run against a fake root**, because this checkout's own `node_modules`
+ * must not be touched. The fake root is a real repository on a `feature/` branch with one commit
+ * and one staged file, so the hook gets past its branch rules and its empty-index exit, and the
+ * only thing that differs between the three cases is the runner and the skip flag. A refusal
+ * read from an exit code alone would also be produced by an unborn branch, which `git init`
+ * leaves; the text is read too.
+ */
+describe('47-GAPS A16 (#65) - the pre-commit hook refuses a commit whose guards have no runner', () => {
+  const HOOK = fileURLToPath(new URL('../../../.githooks/pre-commit', import.meta.url))
+  const GUARD_SCRIPT = fileURLToPath(new URL('../../../scripts/cheap-guards.sh', import.meta.url))
+
+  /** The parent's environment with every git and guard variable removed. */
+  function cleanEnv(extra: Readonly<Record<string, string>> = {}): NodeJS.ProcessEnv {
+    const env: NodeJS.ProcessEnv = {}
+    for (const [key, value] of Object.entries(process.env)) {
+      if (key.startsWith('GIT_') || key.startsWith('O2_')) continue
+      env[key] = value
+    }
+    return { ...env, ...extra }
+  }
+
+  function fakeRoot(withRunner: boolean): string {
+    const root = mkdtempSync(join(tmpdir(), 'o2-a16-hook-'))
+    // `core.hooksPath` points at the fake root's own, empty hook directory, so the seed commit
+    // below runs no hook from this checkout or from a global setting.
+    const git = (...args: string[]): void => {
+      execFileSync('git', ['-c', `core.hooksPath=${join(root, '.git', 'hooks')}`, ...args], {
+        cwd: root,
+        env: cleanEnv(),
+        stdio: 'pipe',
+      })
+    }
+    git('init', '-q', '-b', 'feature/a16-fake-root')
+    git('config', 'user.email', 'a16@o2.test')
+    git('config', 'user.name', 'a16')
+    mkdirSync(join(root, '.githooks'))
+    copyFileSync(HOOK, join(root, '.githooks', 'pre-commit'))
+    copyFileSync(RULES, join(root, '.githooks', 'git-flow-rules.sh'))
+    mkdirSync(join(root, 'scripts'))
+    copyFileSync(GUARD_SCRIPT, join(root, 'scripts', 'cheap-guards.sh'))
+    if (withRunner) {
+      // A stub runner that says it ran: the control reads that line, so a pass cannot come
+      // from the hook stopping before the guards.
+      mkdirSync(join(root, 'node_modules', '.bin'), { recursive: true })
+      const stub = join(root, 'node_modules', '.bin', 'vitest')
+      writeFileSync(stub, '#!/bin/bash\necho "stub vitest $*"\nexit 0\n')
+      chmodSync(stub, 0o755)
+    }
+    writeFileSync(join(root, 'seed.txt'), 'seed\n')
+    git('add', 'seed.txt')
+    git('commit', '-q', '-m', 'seed')
+    writeFileSync(join(root, 'staged.txt'), 'staged\n')
+    git('add', 'staged.txt')
+    return root
+  }
+
+  function runHook(root: string, extra: Readonly<Record<string, string>> = {}): { status: number | null; text: string } {
+    const run = spawnSync('bash', [join(root, '.githooks', 'pre-commit')], {
+      cwd: root,
+      env: cleanEnv(extra),
+      encoding: 'utf8',
+    })
+    return { status: run.status, text: `${run.stdout}${run.stderr}` }
+  }
+
+  function withRoot(withRunner: boolean, body: (root: string) => void): void {
+    const root = fakeRoot(withRunner)
+    try {
+      body(root)
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  }
+
+  it('refuses with no node_modules, naming npm ci and O2_SKIP_GUARDS=1', () => {
+    withRoot(false, (root) => {
+      expect(existsSync(join(root, 'node_modules'))).toBe(false)
+      const { status, text } = runHook(root)
+      expect(status, text).toBe(1)
+      expect(text).toContain('node_modules/.bin/vitest')
+      expect(text).toContain('commit is refused')
+      expect(text).toContain('npm ci')
+      expect(text).toContain('O2_SKIP_GUARDS=1')
+      expect(text).not.toContain('cheap guards passed')
+    })
+  })
+
+  it('still lets a stated O2_SKIP_GUARDS=1 through, so the refusal is about the runner', () => {
+    withRoot(false, (root) => {
+      const { status, text } = runHook(root, { O2_SKIP_GUARDS: '1' })
+      expect(status, text).toBe(0)
+      expect(text).toContain('O2_SKIP_GUARDS=1')
+    })
+  })
+
+  it('runs the guards when the runner is there, so the refusal above is not the branch rules', () => {
+    withRoot(true, (root) => {
+      const { status, text } = runHook(root)
+      expect(status, text).toBe(0)
+      expect(text).toContain('stub vitest run --project node')
+      expect(text).toContain('cheap guards passed')
+    })
+  })
+
+  it('refuses in cheap-guards.sh too, which CI calls without the hook', () => {
+    withRoot(false, (root) => {
+      const run = spawnSync('bash', [join(root, 'scripts', 'cheap-guards.sh')], {
+        cwd: root,
+        env: cleanEnv(),
+        encoding: 'utf8',
+      })
+      expect(run.status, `${run.stdout}${run.stderr}`).toBe(1)
+      expect(run.stderr).toContain('npm ci')
+    })
   })
 })
