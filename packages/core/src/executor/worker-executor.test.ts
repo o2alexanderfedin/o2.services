@@ -3,11 +3,11 @@ import { MemoryBlockstore } from '../blockstore/memory.ts'
 import { encodeCanonical } from '../canonical/encode.ts'
 import type { ComputeThread, Task } from '../ports.ts'
 import { hostCoreCount } from './core-count.ts'
-import { MODULE_FETCHES_ONCE } from './fixtures.ts'
+import { MODULE_FETCHES_ONCE, MODULE_FETCHES_TWICE } from './fixtures.ts'
 import { FetchSessions } from './guest-fetch.ts'
 import type { FetchSession, FetchStep, GuestFetchRequest, GuestFetchResponse } from './guest-fetch.ts'
 import { DEFAULT_TASK_DEADLINE_MS, WorkerExecutor } from './worker-executor.ts'
-import { runTask } from './task-run.ts'
+import { cachedReplayCount, MAX_CACHED_REPLAYS, runTask } from './task-run.ts'
 import type { WorkerTaskRequest, WorkerTaskResponse } from './task-run.ts'
 
 /**
@@ -744,5 +744,244 @@ describe('CAP-04 - a guest on a compute thread fetches by replay', () => {
       expect(thread.posted.length).toBe(1)
       expect(thread.posted[0]?.fetchLog).toBeUndefined()
     }
+  })
+
+  it('compiles once on the thread that runs the replays, and instantiates once per run', async () => {
+    const { blockstore, task } = await seededGuest(MODULE_FETCHES_TWICE)
+    const built: ReturnType<typeof inProcessThread>[] = []
+    const sessions = new FetchSessions()
+    const { session, asked } = recordingSession((request) => ({ kind: 'response', response: responseOf(request.url) }))
+    sessions.open(task, session)
+    const executor = new WorkerExecutor({
+      nodeId: 'tab',
+      blockstore,
+      maxThreads: 4,
+      createThread: () => {
+        const thread = inProcessThread()
+        built.push(thread)
+        return thread
+      },
+      fetchSessions: sessions,
+    })
+    const compile = vi.spyOn(WebAssembly, 'compile')
+    const instantiate = vi.spyOn(WebAssembly, 'instantiate')
+    let outcome
+    let compiles = 0
+    let instantiates = 0
+    try {
+      outcome = await executor.execute(task)
+      // Read before the restore, which clears what the spies recorded.
+      compiles = compile.mock.calls.length
+      instantiates = instantiate.mock.calls.length
+    } finally {
+      compile.mockRestore()
+      instantiate.mockRestore()
+    }
+    expect(outcome.ok, outcome.ok ? '' : outcome.reason).toBe(true)
+    if (!outcome.ok) return
+    expect(outcome.output).toStrictEqual(responseOf('https://reach.o2.test/two'))
+    expect(asked.map((r) => r.url)).toStrictEqual(['https://reach.o2.test/one', 'https://reach.o2.test/two'])
+    // Three runs - unwound at /one, unwound at /two, complete - from one compiled Module,
+    // every post on the one thread that compiled it. A replay that recompiled reads 3 here.
+    expect(compiles).toBe(1)
+    expect(instantiates).toBe(3)
+    expect(built.length).toBe(1)
+    expect(built[0]?.posted.length).toBe(3)
+    expect(new Set(built[0]?.posted.map((r) => r.replay)).size).toBe(1)
+    // The final response retired the cache entry.
+    expect(cachedReplayCount()).toBe(0)
+  })
+
+  it('bounds the whole task by one deadline, armed once, when the session is slower than the bound', async () => {
+    const { blockstore, task } = await seededGuest(MODULE_FETCHES_ONCE)
+    const thread = inProcessThread()
+    const sessions = new FetchSessions()
+    let answered: Promise<void> = Promise.resolve()
+    sessions.open(task, {
+      fetch: () => {
+        const step = new Promise<FetchStep>((resolve) => {
+          setTimeout(() => resolve({ kind: 'response', response: responseOf('late') }), 300)
+        })
+        answered = step.then(() => {})
+        return step
+      },
+    })
+    const executor = new WorkerExecutor({
+      nodeId: 'tab',
+      blockstore,
+      deadlineMs: 200,
+      createThread: () => thread,
+      fetchSessions: sessions,
+    })
+    const timers = vi.spyOn(globalThis, 'setTimeout')
+    let outcome
+    let armed = 0
+    try {
+      outcome = await executor.execute(task)
+      // Read before the restore, which clears what the spy recorded.
+      armed = timers.mock.calls.filter(([, ms]) => ms === 200).length
+    } finally {
+      timers.mockRestore()
+    }
+    expect(outcome).toStrictEqual({ ok: false, reason: 'execution exceeded 200ms on tab' })
+    // Armed once for the task: the one 200 ms timer, beside the session's own 300 ms one.
+    expect(armed).toBe(1)
+    expect(thread.kills).toBe(1)
+    expect(executor.threadCount).toBe(0)
+    // The late answer, once it lands, posts nothing: the task is gone.
+    await answered
+    await settled('the late answer to be dropped', () => true)
+    expect(thread.posted.length).toBe(1)
+  })
+
+  it('keeps the one deadline across re-posts, so two fetches that each fit cannot outlive it together', async () => {
+    // 120 ms per fetch against a 200 ms bound: each wait fits on its own and the two do not.
+    // A deadline re-armed per post would restart at the first answer and let the task finish.
+    const { blockstore, task } = await seededGuest(MODULE_FETCHES_TWICE)
+    const thread = inProcessThread()
+    const sessions = new FetchSessions()
+    sessions.open(
+      task,
+      recordingSession(
+        () =>
+          new Promise<FetchStep>((resolve) => {
+            setTimeout(() => resolve({ kind: 'response', response: responseOf('slow') }), 120)
+          }),
+      ).session,
+    )
+    const executor = new WorkerExecutor({
+      nodeId: 'tab',
+      blockstore,
+      deadlineMs: 200,
+      createThread: () => thread,
+      fetchSessions: sessions,
+    })
+    const timers = vi.spyOn(globalThis, 'setTimeout')
+    let outcome
+    let armed = 0
+    try {
+      outcome = await executor.execute(task)
+      armed = timers.mock.calls.filter(([, ms]) => ms === 200).length
+    } finally {
+      timers.mockRestore()
+    }
+    expect(outcome).toStrictEqual({ ok: false, reason: 'execution exceeded 200ms on tab' })
+    expect(armed).toBe(1)
+    expect(thread.kills).toBe(1)
+  })
+
+  it('reports the sum of the guest time of every run, and leaves the session’s wait out', async () => {
+    const { blockstore, task } = await seededGuest(MODULE_FETCHES_ONCE)
+    // Two runs, two readings each: 3 ms for the discarded run, 7 for the final one.
+    const readings = [10, 13, 50, 57]
+    const thread = inProcessThread(() => readings.shift() ?? Number.NaN)
+    const sessions = new FetchSessions()
+    sessions.open(
+      task,
+      recordingSession(
+        () =>
+          new Promise<FetchStep>((resolve) => {
+            setTimeout(() => resolve({ kind: 'response', response: responseOf('one') }), 20)
+          }),
+      ).session,
+    )
+    const executor = new WorkerExecutor({ nodeId: 'tab', blockstore, createThread: () => thread, fetchSessions: sessions })
+    const outcome = await executor.execute(task)
+    expect(outcome.ok, outcome.ok ? '' : outcome.reason).toBe(true)
+    if (!outcome.ok) return
+    const reported = thread.answered.map((r) => (r.ok === false ? Number.NaN : r.execMs))
+    expect(reported).toStrictEqual([3, 7])
+    expect(outcome.execMs).toBe(3 + 7)
+    expect(readings).toStrictEqual([])
+  })
+
+  it('[probe CAP-04/concurrency] gives two tasks fetching at once on two threads only their own session’s responses', async () => {
+    const blockstore = new MemoryBlockstore()
+    const moduleCid = await blockstore.put(MODULE_FETCHES_TWICE)
+    const inputCid = await blockstore.put(new Uint8Array([0xa0]) as Uint8Array<ArrayBuffer>)
+    const taskA: Task = { moduleCid, inputCid, partitionIndex: 0, partitionCount: 2 }
+    const taskB: Task = { moduleCid, inputCid, partitionIndex: 1, partitionCount: 2 }
+    const built: ReturnType<typeof inProcessThread>[] = []
+    const sessions = new FetchSessions()
+
+    // Each session answers only when the test says so, and counts its fetches in flight.
+    function heldSession(tag: string) {
+      const held: (() => void)[] = []
+      const state = { inFlight: 0, maxInFlight: 0, asked: 0, held }
+      const session: FetchSession = {
+        fetch: (request) => {
+          state.asked += 1
+          state.inFlight += 1
+          state.maxInFlight = Math.max(state.maxInFlight, state.inFlight)
+          return new Promise<FetchStep>((resolve) => {
+            held.push(() => {
+              state.inFlight -= 1
+              resolve({ kind: 'response', response: responseOf(`${tag} ${request.url}`) })
+            })
+          })
+        },
+      }
+      return { session, state }
+    }
+    const a = heldSession('A')
+    const b = heldSession('B')
+    sessions.open(taskA, a.session)
+    sessions.open(taskB, b.session)
+    const executor = new WorkerExecutor({
+      nodeId: 'tab',
+      blockstore,
+      maxThreads: 2,
+      createThread: () => {
+        const thread = inProcessThread()
+        built.push(thread)
+        return thread
+      },
+      fetchSessions: sessions,
+    })
+
+    const outcomes = Promise.all([executor.execute(taskA), executor.execute(taskB)])
+    // Both tasks hold a fetch at once, each on its own thread; then B is answered first.
+    for (const step of [1, 2]) {
+      await until(`both sessions asked ${step}`, () => a.state.asked === step && b.state.asked === step)
+      b.state.held.shift()?.()
+      a.state.held.shift()?.()
+    }
+    const [outA, outB] = await outcomes
+
+    expect(outA.ok && outA.output).toStrictEqual(responseOf('A https://reach.o2.test/two'))
+    expect(outB.ok && outB.output).toStrictEqual(responseOf('B https://reach.o2.test/two'))
+    expect(built.length).toBe(2)
+    // Within one task, at most one fetch was pending at a time.
+    expect(a.state.maxInFlight).toBe(1)
+    expect(b.state.maxInFlight).toBe(1)
+  })
+
+  it('ends a task its session refuses, gives the thread back, and the thread’s Module cache stays bounded', async () => {
+    const { blockstore, task: first } = await seededGuest(MODULE_FETCHES_ONCE)
+    const thread = inProcessThread()
+    const sessions = new FetchSessions()
+    const executor = new WorkerExecutor({
+      nodeId: 'tab',
+      blockstore,
+      maxThreads: 1,
+      createThread: () => thread,
+      fetchSessions: sessions,
+    })
+    const refused: FetchSession = { fetch: async () => ({ kind: 'refused', reason: 'not granted' }) }
+    // Each refusal ends its task on this side, so the thread never posts a final run for it
+    // and its compiled Module stays cached until eviction takes the oldest.
+    for (let k = 0; k < MAX_CACHED_REPLAYS + 2; k++) {
+      const task: Task = { ...first, partitionIndex: k }
+      sessions.open(task, refused)
+      expect(await executor.execute(task)).toStrictEqual({ ok: false, reason: 'refused-by-node: not granted' })
+      // Earlier cases in this file can leave entries too (a task killed mid-replay), so the
+      // reading is the bound, not a count of this case's own entries.
+      expect(cachedReplayCount()).toBeLessThanOrEqual(MAX_CACHED_REPLAYS)
+    }
+    expect(cachedReplayCount()).toBe(MAX_CACHED_REPLAYS)
+    // One thread throughout: each refusal handed it back rather than leaking it.
+    expect(executor.threadCount).toBe(1)
+    expect(thread.kills).toBe(0)
+    expect(thread.posted.length).toBe(MAX_CACHED_REPLAYS + 2)
   })
 })

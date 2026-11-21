@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import { encodeCanonical } from '../canonical/encode.ts'
-import { MODULE_METERED, MODULE_WRITES_PARTITION, moduleEchoWithMemory } from './fixtures.ts'
-import { runTask, runTaskAndPost } from './task-run.ts'
+import { fetchRequestBytes, MODULE_FETCHES_ONCE, MODULE_METERED, MODULE_WRITES_PARTITION, moduleEchoWithMemory } from './fixtures.ts'
+import { encodeGuestFetchResponse } from './guest-fetch.ts'
+import { cachedReplayCount, runTask, runTaskAndPost } from './task-run.ts'
 import type { WorkerTaskRequest, WorkerTaskResponse } from './task-run.ts'
 
 /**
@@ -190,5 +191,28 @@ describe('runTask — the thread holds a declared maximum to the cap', () => {
     const refused = await runTask({ ...SUCCEEDS, moduleBytes: MODULE_METERED, maxMemoryPages: 2 })
     expect(refused.ok).toBe(false)
     if (!refused.ok) expect(refused.reason).toMatch(/^memory-over-cap: .*cap of 2 pages/)
+  })
+})
+
+describe('runTask - CAP-04, one run of a replay sequence on the thread', () => {
+  it('refuses a fetch log whose request 0 differs by one byte, naming not-replay-stable', async () => {
+    const logged = fetchRequestBytes('https://reach.o2.test/one')
+    const differing = logged.slice()
+    differing[differing.length - 2] = (differing[differing.length - 2] ?? 0) ^ 0x01
+    const response = encodeGuestFetchResponse({ status: 200, headers: {}, body: new Uint8Array(0) })
+    const before = cachedReplayCount()
+    const answered = await runTask({
+      ...SUCCEEDS,
+      moduleBytes: MODULE_FETCHES_ONCE,
+      fetchLog: [{ request: differing, response }],
+      replay: 9_001,
+    })
+    expect(answered).toStrictEqual({
+      id: 9,
+      ok: false,
+      reason: 'not-replay-stable: on replay the guest sent a different request 0 than it sent before',
+    })
+    // A final response retires the sequence's compiled Module.
+    expect(cachedReplayCount()).toBe(before)
   })
 })
