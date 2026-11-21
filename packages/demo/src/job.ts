@@ -230,6 +230,9 @@ export function readPartial(output: CanonicalValue): ShardPartial {
  */
 export function answerOf(results: readonly ShardResult[]): Uint8Array | null {
   for (const shard of results) {
+    // CAP-05: a `network-attested` shard is skipped too. Nothing compared it, so it is not a
+    // verified answer. Its one in-tree caller, `main.ts#runColouring`, runs under
+    // KERNEL_RECORD, which declares no network reach, so none reaches it there.
     if (shard.verification.status !== 'agreed') continue
     const partial = partialOf(shard.verification.output)
     if (partial !== null && partial.status === 'found') return partial.bits

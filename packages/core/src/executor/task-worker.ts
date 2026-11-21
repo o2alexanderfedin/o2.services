@@ -66,6 +66,8 @@ export async function runJobInWorker(request: WorkerRequest): Promise<WorkerResp
     return {
       ok: true,
       complete: result.job.complete,
+      // CAP-05: never `network-attested` here. The spec above carries no `moduleRecord`, and
+      // `submitJob` reads that class only off a record that declares network reach.
       partitions: result.job.shards.map((s) =>
         s.verification.status === 'agreed' ? partitionOf(s.verification.output) : -1,
       ),
