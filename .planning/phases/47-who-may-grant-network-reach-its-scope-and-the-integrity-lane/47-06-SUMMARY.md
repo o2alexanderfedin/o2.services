@@ -68,18 +68,20 @@ One `describe('APP-02 - no StackBlitz code under packages/ (o2 #61)')` block wit
 
 - `npx vitest run --project node packages/node/src/purity.node.test.ts packages/node/src/vocabulary.node.test.ts`: EXIT=0, 74 passed.
 - `--reporter=verbose` prints the title `APP-02 - no StackBlitz code under packages/ (o2 #61)` on each case.
-- `npx tsc --noEmit -p .`: exit 0.
+- `npx tsc --noEmit -p .`: exit 0, read at `af29f8dd`.
 - All three commits went through `.githooks/pre-commit`. The cheap guards passed (418, 422, 422 tests). `git show --stat` listed only `packages/node/src/purity.node.test.ts` each time.
 
 ## Full node lane readings
 
-**Not green. All three runs gave EXIT=1 with one red each. Each red passes when run alone.** Runs 1 and 2 were taken after `37fd5b9a`. Run 3 was taken after the final code commit `af29f8dd` and is the reading of record.
+**Not green. All three runs gave EXIT=1 with one red each. Both red specs pass when run alone.** Runs 1 and 2 were taken after `37fd5b9a`. Run 3 was taken after the final code commit `af29f8dd` and is the reading of record.
 
 | Run | After | EXIT | Result | real / user / sys | Red spec | Alone |
 |-----|-------|------|--------|-------------------|----------|-------|
 | 1 | 37fd5b9a | 1 | 1 failed, 4090 passed, 45 skipped | 117.71 / 1816.74 / 530.01 s | `speculation-agents.node.test.ts` CHURN-02 criterion 3: "no duplicate was dispatched", the frozen public dispatch ran 429 ms against a 280 ms threshold | EXIT=0, 6/6 passed (real 8.74 s) |
 | 2 | 37fd5b9a | 1 | 1 failed, 4090 passed, 45 skipped | 117.53 / 1817.29 / 518.65 s | `fs-blockstore.node.test.ts` AUTH-01 "does not count the identity, provider or certificate files as blocks": test timed out at 5000 ms | EXIT=0, 6/6 passed |
-| **3 (final)** | **af29f8dd** | **1** | **1 failed, 4089 passed, 46 skipped (273 passed, 5 skipped of 279 files)** | **121.59 / 1828.39 / 527.33 s** | `speculation-agents.node.test.ts` CHURN-02 criterion 3 again: "no duplicate was dispatched", completed-before-judgement 11 against MIN_SAMPLES 3 | same spec as run 1, which passed alone |
+| **3 (final)** | **af29f8dd** | **1** | **1 failed, 4089 passed, 46 skipped (273 passed, 5 skipped of 279 files)** | **121.59 / 1828.39 / 527.33 s** | `speculation-agents.node.test.ts` CHURN-02 criterion 3 again: "no duplicate was dispatched", completed-before-judgement 11 against MIN_SAMPLES 3 | re-run alone at `af29f8dd`: EXIT=0, 6/6 passed |
+
+Run 3 also has one more skipped case and one fewer passed case than run 1. The per-file diff of the two logs shows one file only: `late-combine.node.test.ts` went from `2 tests | 1 skipped` to `2 tests | 2 skipped`. That file has a skip gated on measured load (`ctx.skip()` at `:1262`), so the change is a load reading, not a lost case.
 
 `(user+sys)/real` is about 19.4 to 19.9 in every run. The changes in this plan are to one test file that no other file imports. The reds are in two different specs and have timing signatures (a straggler threshold and a 5 s test timeout). 47-05's SUMMARY records the same `speculation-agents` red in the lane and a pass when run alone, and `.planning/debug/three-tracked-defects-78-79-59.resolved.md` records #79, "straggler bound is absolute wall-clock, no load gate". Thus I attribute the reds to load. That is an inference: I did not run the lane at `e5292eda` in the same conditions, so "not caused by this plan" is not proved.
 
@@ -114,7 +116,8 @@ There is no `test(47-06)` RED commit followed by a `feat(47-06)` GREEN commit. T
 
 ## Not met / not reached
 
-- **Not reached by the source scan:** a module specifier built at runtime (`import(name)` with a variable), `new URL('…', import.meta.url)`, a `new Worker('…')` path, and files that are not JS or TS source (`.json`, `.html`, `.wasm`, `.vue`, `.svelte`). A comment that does not begin its line is scanned as code, which can give a false red but not a silent pass.
+- **Not reached by the source scan:** a module specifier built at runtime (`import(name)` with a variable), `new URL('…', import.meta.url)`, a `new Worker('…')` path, and files that are not JS or TS source. The tracked unscanned files under `packages/` at HEAD are 15 `.wat`, 15 `.wasm`, 10 `.json` (the manifests, which the manifest scan reads), 4 `.html`, 3 `.jsonc`, 1 `.css` and 1 `.gitignore`. An `.html` file could hold a `<script type="module">` import, and that is not reached.
+- **Silent passes caused by comment blanking.** `codeOf` blanks every line that begins with `*`. So `export` or `import` on one line followed by `* from '…'` or `* as ns from '…'` on the next line is not flagged. This is a silent pass, not only a false red. A JSDoc type import such as `/** @type {import('…').X} */` in a `.js` or `.mjs` file is not reached either, because it is in a comment. A comment that does not begin its line is scanned as code, which can give a false red.
 - **Not reached by the manifest scan:** nested `package.json` files deeper than `packages/<pkg>/` (there are none at HEAD), `overrides`, `bundleDependencies`, and `package-lock.json`.
 - **The planted reds here are this plan's own working-tree checks.** The mutation-ledger plant for APP-02 belongs to 47-22 and is not done.
 - APP-02 is not marked complete in REQUIREMENTS.md by this plan (the brief does not allow it).
