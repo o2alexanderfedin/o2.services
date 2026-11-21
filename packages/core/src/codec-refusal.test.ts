@@ -4,7 +4,8 @@ import { describe, expect, it } from 'vitest'
 import { NotEncodableError } from './canonical/encode.ts'
 import { delegate, toHex, verifyChain } from './capability.ts'
 import type { PublicKeyHex } from './capability.ts'
-import { publishCapabilities, verifyCapabilityRecord } from './discovery.ts'
+import { checkCapabilityRecord, discoverExecutors, publishCapabilities, verifyCapabilityRecord } from './discovery.ts'
+import type { CapabilityRecord } from './discovery.ts'
 import { EnrollmentAuthority, requestEnrollment, verifyCertificate } from './enrollment.ts'
 import type { NodeCertificate } from './enrollment.ts'
 import { SignedNameResolver, signName, signNameDelegation } from './naming.ts'
@@ -43,6 +44,12 @@ import { SignedNameResolver, signName, signNameDelegation } from './naming.ts'
  * encoder's own kind and path, and the helper is `expectNamedRefusal`. Half 2 is unchanged: the
  * refusal must not be `bad-signature`. The certificate, capability-record and challenge cases
  * below still read the throw, because B4 named only those two functions.
+ *
+ * **Amended again 2026-11-21 (47-GAPS B5, orchestrator ruling: the same as B4).**
+ * `verifyCertificate` returns a `not-encodable` refusal, and `checkCapabilityRecord` names one
+ * where `verifyCapabilityRecord` answers `false` without throwing; `discoverExecutors` excludes
+ * such a node as `unreadable-capability-record`, never as `invalid-capability-record`. Only the
+ * challenge cases still read a throw: `enrol` is outside both rulings (47-GAPS B6).
  *
  * The non-finite float is the natural probe rather than a contrived one: DAG-CBOR's
  * specification says NaN and the infinities "must not be accepted", and `expiresAt:
@@ -141,11 +148,9 @@ describe('a certificate that will not encode is not a certificate with a bad sig
     // the signature is the real one the authority produced.
     const forever = await certificate({ expiresAt: Number.POSITIVE_INFINITY })
 
-    expectNotEncodable(
-      outcomeOf(() => verifyCertificate(forever, anchors, NOW)),
-      'certificate',
-      'expiresAt',
-    )
+    // 47-GAPS B5: refused by name, never thrown. Before B5 this case read the throw
+    // (`expectNotEncodable`, `certificate not encodable`).
+    expectNamedRefusal(outcomeOf(() => verifyCertificate(forever, anchors, NOW)), 'expiresAt')
   })
 
   it('still calls a real forgery bad-signature', async () => {
@@ -251,11 +256,16 @@ describe('a capability record that will not encode is not a record that failed t
     })
     const record = { ...signed, expiresAt: Number.POSITIVE_INFINITY }
 
-    expectNotEncodable(
-      outcomeOf(() => verifyCapabilityRecord(record, NOW)),
-      'capability record',
-      'expiresAt',
-    )
+    // 47-GAPS B5: the boolean answers `false` and never throws, and the verdict names the
+    // codec and the field. Before B5 this case read the throw (`expectNotEncodable`).
+    expect(outcomeOf(() => verifyCapabilityRecord(record, NOW))).toStrictEqual({ kind: 'returned', value: false })
+    const verdict = outcomeOf(() => checkCapabilityRecord(record, NOW))
+    expect(verdict.kind).toBe('returned')
+    if (verdict.kind !== 'returned' || verdict.value.ok) return
+    expect(verdict.value.failure).toStrictEqual({
+      kind: 'not-encodable',
+      error: { kind: 'non-finite-float', path: 'expiresAt', value: 'Infinity' },
+    })
   })
 
   it('still answers false for a real forgery, and true for an untouched record', () => {
@@ -407,5 +417,160 @@ describe('47-GAPS B4 - a verifier refuses what the codec will not encode, by nam
       expect(got, row.label).toBe(`not-encodable/0/${row.codec}`)
     }
     expect(verifyChain([link], options).ok).toBe(true)
+  })
+})
+
+/**
+ * 47-GAPS B5: B4's ruling applied to the two remaining verifiers of peer-sent records. Measured
+ * 2026-11-21 before the fix: each unencodable row threw `NotEncodableError` out of
+ * `verifyCertificate` or `verifyCapabilityRecord`, and each non-list row threw `TypeError`
+ * (`certificate.relayIds is not iterable`, `record.features is not iterable`, `Cannot read
+ * properties of null`). After it, every row is returned and named, and no row reads as a forgery.
+ */
+describe('47-GAPS B5 - verifyCertificate and the capability record refuse by name, and never throw', () => {
+  const anchors = new Set([provider.pub])
+  async function issued(x509: boolean): Promise<NodeCertificate> {
+    const auth = new EnrollmentAuthority({
+      providerPrivateKey: provider.priv,
+      maxIssuedPerWindow: 'issues-without-an-aggregate-budget',
+      issuance: 'remembers-only-within-this-process',
+      ...(x509 ? { x509: 'issues-the-x509-form' as const } : {}),
+    })
+    const result = auth.enrol(await requestEnrollment(node.priv, owner.priv, { discoverability: 'seed', relayIds: [] }), NOW)
+    if (!result.ok) throw new Error('fixture did not enrol')
+    return result.certificate
+  }
+  const certificateVerdict = (certificate: unknown): string => {
+    const outcome = outcomeOf(() => verifyCertificate(certificate as never, anchors, NOW))
+    if (outcome.kind === 'threw') return `threw ${String(outcome.error)}`
+    if (outcome.value.ok) return 'ok'
+    const { failure } = outcome.value
+    if (failure.kind === 'not-encodable') return `not-encodable/${failure.error.kind}`
+    if (failure.kind === 'malformed-certificate') return `malformed-certificate/${failure.field}`
+    return failure.kind
+  }
+
+  it('verifyCertificate: an unencodable field is not-encodable, a non-list relayIds is malformed', async () => {
+    const plain = await issued(false)
+    const rows: readonly { readonly label: string; readonly certificate: unknown; readonly want: string }[] = [
+      { label: 'issuedAt NaN', certificate: { ...plain, issuedAt: Number.NaN }, want: 'not-encodable/non-finite-float' },
+      { label: 'expiresAt undefined', certificate: { ...plain, expiresAt: undefined }, want: 'not-encodable/codec-rejected' },
+      { label: 'operatorId undefined', certificate: { ...plain, operatorId: undefined }, want: 'not-encodable/codec-rejected' },
+      { label: 'relayIds [NaN]', certificate: { ...plain, relayIds: [Number.NaN] }, want: 'not-encodable/non-finite-float' },
+      {
+        label: 'nextKeyCommitment NaN',
+        certificate: { ...plain, nextKeyCommitment: Number.NaN },
+        want: 'not-encodable/non-finite-float',
+      },
+      { label: 'relayIds null', certificate: { ...plain, relayIds: null }, want: 'malformed-certificate/relayIds' },
+      { label: 'relayIds a string', certificate: { ...plain, relayIds: 'ab' }, want: 'malformed-certificate/relayIds' },
+      { label: 'null', certificate: null, want: 'malformed-certificate/certificate' },
+    ]
+    for (const row of rows) expect(certificateVerdict(row.certificate), row.label).toBe(row.want)
+    expect(certificateVerdict(plain)).toBe('ok')
+    // The X.509 arm reads `relayIds` before the envelope signature, so the type check must
+    // come before it; with the form present the other rows fall to `x509-mismatch` or
+    // `not-encodable`, and none throws.
+    const withForm = await issued(true)
+    expect(certificateVerdict(withForm)).toBe('ok')
+    expect(certificateVerdict({ ...withForm, relayIds: null }), 'x509, relayIds null').toBe('malformed-certificate/relayIds')
+    expect(certificateVerdict({ ...withForm, nextKeyCommitment: Number.NaN }), 'x509, commitment NaN').toBe(
+      'not-encodable/non-finite-float',
+    )
+    for (const field of ['expiresAt', 'issuedAt', 'operatorId'] as const) {
+      expect(certificateVerdict({ ...withForm, [field]: undefined }), `x509, ${field} undefined`).not.toMatch(/^threw/)
+    }
+  })
+
+  const capabilityVerdict = (record: unknown): string => {
+    const outcome = outcomeOf(() => checkCapabilityRecord(record as never, NOW))
+    if (outcome.kind === 'threw') return `threw ${String(outcome.error)}`
+    if (outcome.value.ok) return 'ok'
+    const { failure } = outcome.value
+    if (failure.kind === 'not-encodable') return `not-encodable/${failure.error.kind}`
+    if (failure.kind === 'malformed-record') return `malformed-record/${failure.field}`
+    return failure.kind
+  }
+  const record = publishCapabilities(node.priv, {
+    features: ['simd128'],
+    sovereignFor: [],
+    issuedAt: NOW - 1_000,
+    expiresAt: NOW + 1_000,
+    extensions: [],
+  })
+
+  it('checkCapabilityRecord: names each refusal, and verifyCapabilityRecord answers false without throwing', () => {
+    const rows: readonly { readonly label: string; readonly record: unknown; readonly want: string }[] = [
+      { label: 'issuedAt NaN', record: { ...record, issuedAt: Number.NaN }, want: 'not-encodable/non-finite-float' },
+      { label: 'nodeKey undefined', record: { ...record, nodeKey: undefined }, want: 'not-encodable/codec-rejected' },
+      { label: 'features [NaN]', record: { ...record, features: [Number.NaN] }, want: 'not-encodable/non-finite-float' },
+      {
+        label: 'extension value NaN',
+        record: { ...record, extensions: [{ id: 'x', critical: false, value: Number.NaN }] },
+        want: 'not-encodable/non-finite-float',
+      },
+      {
+        label: 'extension value undefined',
+        record: { ...record, extensions: [{ id: 'x', critical: false, value: undefined }] },
+        want: 'not-encodable/codec-rejected',
+      },
+      { label: 'features null', record: { ...record, features: null }, want: 'malformed-record/features' },
+      { label: 'sovereignFor null', record: { ...record, sovereignFor: null }, want: 'malformed-record/sovereignFor' },
+      { label: 'extensions null', record: { ...record, extensions: null }, want: 'malformed-record/extensions' },
+      { label: 'extensions [null]', record: { ...record, extensions: [null] }, want: 'malformed-record/extensions' },
+      { label: 'null', record: null, want: 'malformed-record/record' },
+      // The arms that were `false` before B5 keep their meaning, now with a name.
+      { label: 'not yet valid', record: { ...record, issuedAt: NOW + 1 }, want: 'not-yet-valid' },
+      { label: 'expired', record: { ...record, expiresAt: NOW }, want: 'expired' },
+      { label: 'forged', record: { ...record, features: ['simd128', 'threads'] }, want: 'bad-signature' },
+      {
+        label: 'repeated extension id',
+        record: {
+          ...record,
+          extensions: [
+            { id: 'x', critical: false, value: 1 },
+            { id: 'x', critical: false, value: 2 },
+          ],
+        },
+        want: 'duplicate-extension',
+      },
+    ]
+    for (const row of rows) {
+      expect(capabilityVerdict(row.record), row.label).toBe(row.want)
+      expect(outcomeOf(() => verifyCapabilityRecord(row.record as never, NOW)), row.label).toStrictEqual({
+        kind: 'returned',
+        value: false,
+      })
+    }
+    expect(capabilityVerdict(record)).toBe('ok')
+    expect(verifyCapabilityRecord(record, NOW)).toBe(true)
+  })
+
+  it('discoverExecutors excludes an unencodable record as unreadable, naming the codec, and never as invalid', async () => {
+    const certificate = await issued(false)
+    const index = (capabilities: CapabilityRecord) => ({
+      providers: async () => [node.pub],
+      recordsFor: async () => ({ certificate, capabilities }),
+    })
+    const query = { inputCid: FIXED_CID }
+    const options = { trustedIssuers: anchors, now: NOW }
+
+    const unreadable = await discoverExecutors(query, index({ ...record, expiresAt: Number.POSITIVE_INFINITY }), options)
+    expect(unreadable.executors).toEqual([])
+    expect(unreadable.excluded.map((one) => one.reason)).toStrictEqual([
+      {
+        kind: 'unreadable-capability-record',
+        nodeKey: node.pub,
+        failure: { kind: 'not-encodable', error: { kind: 'non-finite-float', path: 'expiresAt', value: 'Infinity' } },
+      },
+    ])
+    expect(unreadable.excluded[0]?.detail).toContain('canonical encoder (non-finite-float at expiresAt: Infinity)')
+    expect(unreadable.excluded[0]?.detail).toContain('not its signer')
+
+    // The control: a forged record is still `invalid-capability-record`, and a good one qualifies.
+    const forged = await discoverExecutors(query, index({ ...record, features: ['simd128', 'threads'] }), options)
+    expect(forged.excluded.map((one) => one.reason.kind)).toStrictEqual(['invalid-capability-record'])
+    const good = await discoverExecutors(query, index(record), options)
+    expect(good.executors.map((one) => one.nodeKey)).toStrictEqual([node.pub])
   })
 })

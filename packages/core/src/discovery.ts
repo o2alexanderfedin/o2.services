@@ -83,10 +83,10 @@
 import { ed25519 } from '@noble/curves/ed25519.js'
 import type { CID } from 'multiformats/cid'
 import { NotEncodableError, encodeCanonical } from './canonical/encode.ts'
-import type { CanonicalValue } from './canonical/encode.ts'
+import type { CanonicalValue, EncodeError } from './canonical/encode.ts'
 import { fromHex, toHex } from './capability.ts'
 import type { PublicKeyHex } from './capability.ts'
-import { verifyCertificate } from './enrollment.ts'
+import { describeNotEncodable, verifyCertificate } from './enrollment.ts'
 import type { CertificateFailure, NodeCertificate } from './enrollment.ts'
 import type { Blockstore } from './ports.ts'
 
@@ -273,7 +273,21 @@ type CapabilityPayload =
   | { readonly ok: true; readonly bytes: Uint8Array<ArrayBuffer> }
   | { readonly ok: false; readonly duplicate: string }
 
+/** {@link CapabilityPayload}, or the encoder's refusal, returned so a verifier can name it (47-GAPS B5). */
+type EncodedCapabilityPayload = CapabilityPayload | { readonly ok: false; readonly notEncodable: EncodeError }
+
+/**
+ * The payload for signing: throws {@link NotEncodableError} on a record the encoder refuses,
+ * because the signer built it. {@link checkCapabilityRecord} reads {@link encodedCapabilityPayload}
+ * instead, and refuses such a record by name (47-GAPS B5).
+ */
 function capabilityPayload(record: Omit<CapabilityRecord, 'signature'>): CapabilityPayload {
+  const payload = encodedCapabilityPayload(record)
+  if ('notEncodable' in payload) throw new NotEncodableError('capability record', payload.notEncodable)
+  return payload
+}
+
+function encodedCapabilityPayload(record: Omit<CapabilityRecord, 'signature'>): EncodedCapabilityPayload {
   const extensions = orderExtensions(record.extensions)
   if (!extensions.ok) return extensions
   const value: CanonicalValue = {
@@ -302,7 +316,7 @@ function capabilityPayload(record: Omit<CapabilityRecord, 'signature'>): Capabil
         }),
   }
   const encoded = encodeCanonical(value)
-  if (!encoded.ok) throw new NotEncodableError('capability record', encoded.error)
+  if (!encoded.ok) return { ok: false, notEncodable: encoded.error }
   return { ok: true, bytes: encoded.bytes }
 }
 
@@ -330,12 +344,52 @@ export function publishCapabilities(
   return { ...unsigned, signature: toHex(ed25519.sign(payload.bytes, nodePrivateKey)) }
 }
 
-/** Verify a capability record against its own node key. Offline, like everything here. */
-export function verifyCapabilityRecord(record: CapabilityRecord, now: number): boolean {
-  if (record.issuedAt > now || record.expiresAt <= now) return false
-  // Above the `try` — `capabilityPayload` throws `NotEncodableError` by design, and
-  // a record this package cannot encode is not a record that failed to verify.
-  const payload = capabilityPayload(record)
+/**
+ * Why a capability record does not verify — 47-GAPS B5. `verifyCapabilityRecord` answers
+ * `false` for every arm; {@link checkCapabilityRecord} says which one.
+ */
+export type CapabilityRecordFailure =
+  /** Not a record, or a list field that is not a list: the payload cannot be built. */
+  | { readonly kind: 'malformed-record'; readonly field: 'record' | 'features' | 'sovereignFor' | 'extensions' }
+  | { readonly kind: 'not-yet-valid' }
+  | { readonly kind: 'expired' }
+  /**
+   * A field the canonical encoder refuses, such as a non-finite `expiresAt`. Its signature
+   * cannot be checked, so it is refused by name before the signature, never as a bad one.
+   */
+  | { readonly kind: 'not-encodable'; readonly error: EncodeError }
+  | { readonly kind: 'duplicate-extension'; readonly id: string }
+  | { readonly kind: 'bad-signature' }
+
+export type CapabilityRecordVerdict =
+  | { readonly ok: true }
+  | { readonly ok: false; readonly failure: CapabilityRecordFailure }
+
+/**
+ * {@link verifyCapabilityRecord}, with the reason — 47-GAPS B5, owner ruling 2026-11-21:
+ * a record cast from JSON is refused by name and never thrown on. The type checks run first,
+ * then the dates, then the encodability check just above the signature, as A19 and B4 order
+ * them for `verifyChain` and `accept`. Exported for the specs and for
+ * {@link discoverExecutors}; off the barrel, where the boolean stays the API.
+ */
+export function checkCapabilityRecord(record: CapabilityRecord, now: number): CapabilityRecordVerdict {
+  const refuse = (failure: CapabilityRecordFailure): CapabilityRecordVerdict => ({ ok: false, failure })
+  if (typeof record !== 'object' || record === null || Array.isArray(record)) {
+    return refuse({ kind: 'malformed-record', field: 'record' })
+  }
+  for (const field of ['features', 'sovereignFor', 'extensions'] as const) {
+    if (!Array.isArray(record[field])) return refuse({ kind: 'malformed-record', field })
+  }
+  // An extension that is not a record cannot be ordered or encoded. Named under
+  // `extensions`, the field it arrived in.
+  for (const one of record.extensions) {
+    if (typeof one !== 'object' || one === null || Array.isArray(one)) {
+      return refuse({ kind: 'malformed-record', field: 'extensions' })
+    }
+  }
+  if (record.issuedAt > now) return refuse({ kind: 'not-yet-valid' })
+  if (record.expiresAt <= now) return refuse({ kind: 'expired' })
+  const payload = encodedCapabilityPayload(record)
   // A repeated extension id is a malformed record, so it is a verdict here — `false` —
   // and not the throw `publishCapabilities` raises for the same condition. Same
   // condition, two parties, two honest attributions: a signer that tries to build one is
@@ -349,12 +403,25 @@ export function verifyCapabilityRecord(record: CapabilityRecord, now: number): b
   // `parseResponse`. The behaviour is right for all of those; the transport story was
   // not, and a comment asserting a fact about every call site is a claim with an expiry
   // date.
-  if (!payload.ok) return false
+  if ('notEncodable' in payload) return refuse({ kind: 'not-encodable', error: payload.notEncodable })
+  if (!payload.ok) return refuse({ kind: 'duplicate-extension', id: payload.duplicate })
+  let valid = false
   try {
-    return ed25519.verify(fromHex(record.signature), payload.bytes, fromHex(record.nodeKey))
+    valid = ed25519.verify(fromHex(record.signature), payload.bytes, fromHex(record.nodeKey))
   } catch {
-    return false
+    valid = false
   }
+  return valid ? { ok: true } : refuse({ kind: 'bad-signature' })
+}
+
+/**
+ * Verify a capability record against its own node key. Offline, like everything here.
+ *
+ * Never throws (47-GAPS B5): a record the encoder refuses, or one cast from JSON with a
+ * field of the wrong type, is `false`. {@link checkCapabilityRecord} names which.
+ */
+export function verifyCapabilityRecord(record: CapabilityRecord, now: number): boolean {
+  return checkCapabilityRecord(record, now).ok
 }
 
 /**
@@ -477,6 +544,16 @@ export type ExclusionReason =
     }
   | { readonly kind: 'invalid-capability-record'; readonly nodeKey: PublicKeyHex }
   /**
+   * 47-GAPS B5. The capability record cannot be checked at all: it does not encode, or a list
+   * field is not a list. Separate from `invalid-capability-record`, which says the peer sent a
+   * record whose signature or dates do not hold; here nothing was checked, so nobody is accused.
+   */
+  | {
+      readonly kind: 'unreadable-capability-record'
+      readonly nodeKey: PublicKeyHex
+      readonly failure: Extract<CapabilityRecordFailure, { readonly kind: 'malformed-record' | 'not-encodable' }>
+    }
+  /**
    * The record verified and **this reader is the one that cannot use it** — the arm that
    * exists so that a forward-compatibility limit is never reported as a signature fault.
    *
@@ -564,6 +641,10 @@ function describe(reason: ExclusionReason): string {
       return `${reason.nodeKey} has an unusable certificate (${reason.failure.kind})`
     case 'invalid-capability-record':
       return `${reason.nodeKey} has an unusable capability record`
+    case 'unreadable-capability-record':
+      return reason.failure.kind === 'not-encodable'
+        ? `${reason.nodeKey}: ${describeNotEncodable('capability record', reason.failure.error)}`
+        : `${reason.nodeKey} has a capability record whose ${reason.failure.field} field is of the wrong type, so it cannot be verified`
     case 'critical-extension-not-understood':
       return (
         `this build does not understand ${reason.extensionIds.join(', ')}, which ` +
@@ -653,8 +734,14 @@ export async function discoverExecutors(
       continue
     }
 
-    if (!verifyCapabilityRecord(capabilities, now)) {
-      exclude({ kind: 'invalid-capability-record', nodeKey })
+    const checked = checkCapabilityRecord(capabilities, now)
+    if (!checked.ok) {
+      const { failure } = checked
+      exclude(
+        failure.kind === 'not-encodable' || failure.kind === 'malformed-record'
+          ? { kind: 'unreadable-capability-record', nodeKey, failure }
+          : { kind: 'invalid-capability-record', nodeKey },
+      )
       continue
     }
 
