@@ -338,12 +338,64 @@ export const MUTATIONS: readonly Mutation[] = [
       "relay's cut on `/o2/rpc/2.0.0` is still refused and never delivered, but nothing " +
       'reads that it happened, which is the old id\'s silence in a new place. Planted ' +
       '2026-11-21 (the handler line deleted): the 63 KiB and the 64 KiB relayed cases both ' +
-      'went red with "timed out waiting for a to refuse the cut echo as truncated".',
+      'went red with "timed out waiting for a to refuse the cut echo as truncated". ' +
+      'Planted again the same day by 47.1-02: the five direct truncation cases in ' +
+      '`transport-bounds.node.test.ts` (short body, half prefix, empty stream, sender reset, ' +
+      'read deadline) all went red with `refusedTruncated` at 0.',
     file: 'packages/libp2p/src/libp2p-transport.ts',
     find: '            else if (cause instanceof InboundTruncated) transport.#refusedTruncated += 1\n',
     replace: '',
-    caughtBy: ['packages/node/src/relayed-budget.node.test.ts'],
+    caughtBy: ['packages/node/src/relayed-budget.node.test.ts', 'packages/node/src/transport-bounds.node.test.ts'],
     signature: 'refuses the 63 KiB echo as truncated when the relay cuts it, and delivers nothing short',
+    signatureSource: 'test-title',
+  },
+  {
+    id: 'NF2',
+    why:
+      'NET-16 / D-02: the mapping of the library\'s oversized-declaration error to this ' +
+      "project's `InboundTooLarge`. The bound and its name are ours, not the library's. " +
+      'Planted 2026-11-21 by Phase 47.1 (the arm deleted, so the error falls through to the ' +
+      'truncation arm): the before-body case at a 256 KiB cap went red with the truncation ' +
+      'counter at 1 and `refusedInbound` at 0, which is the proof that the name comes from ' +
+      'the mapping. The log case and the shipped-default case went red too.',
+    file: 'packages/libp2p/src/libp2p-transport.ts',
+    find:
+      "      } else if (name === 'InvalidDataLengthError') {\n" +
+      '        refusal = new InboundTooLarge(\n' +
+      '          `inbound message from ${from} declares ${String(declared)} bytes, over the ${max}-byte bound — stream aborted`,\n' +
+      '        )\n',
+    replace: '',
+    caughtBy: ['packages/node/src/transport-bounds.node.test.ts'],
+    signature: 'refuses a declared length one over the bound before reading its body',
+    signatureSource: 'test-title',
+  },
+  {
+    id: 'NF3',
+    why:
+      'NET-16 / D-02: `maxDataLength` is what refuses a declared length after the prefix and ' +
+      'before the body. M3b loosens it; this deletes it, so the library default applies. ' +
+      'Planted 2026-11-21 by Phase 47.1: the before-body case went red with every counter at ' +
+      '0, because the reader waited for a body that was never sent. The log case and the ' +
+      'shipped-default case went red too.',
+    file: 'packages/libp2p/src/libp2p-transport.ts',
+    find: '        maxDataLength: max,\n',
+    replace: '',
+    caughtBy: ['packages/node/src/transport-bounds.node.test.ts'],
+    signature: 'refuses a declared length one over the bound before reading its body',
+    signatureSource: 'test-title',
+  },
+  {
+    id: 'NF4',
+    why:
+      'NET-16 / T-47.1-04: the read deadline on a framed read. Without the signal a peer that ' +
+      'opens a frame and never finishes it holds its share of the budget for as long as it ' +
+      'likes. Planted 2026-11-21 by Phase 47.1: only the deadline case went red, with ' +
+      '`refusedTruncated` still 0 after 5 s against a 1 s deadline.',
+    file: 'packages/libp2p/src/libp2p-transport.ts',
+    find: 'frame = await lp.read({ signal })',
+    replace: 'frame = await lp.read()',
+    caughtBy: ['packages/node/src/transport-bounds.node.test.ts'],
+    signature: 'refuses a frame not finished within the read deadline, as truncated',
     signatureSource: 'test-title',
   },
   {

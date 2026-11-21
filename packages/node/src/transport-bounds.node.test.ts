@@ -277,6 +277,171 @@ describe('NET-16 — the fabric rpc is length-prefixed on /o2/rpc/2.0.0', () => 
   }, 60_000)
 })
 
+/** The four refusal counters of `p`'s transport, read together so a red names the arm. */
+function refusals(p: Peer): Record<string, number> {
+  const t = p.transport
+  return {
+    refusedInbound: t.refusedInbound,
+    refusedOverBudget: t.refusedOverBudget,
+    refusedTruncated: t.refusedTruncated,
+    refusedTrailing: t.refusedTrailing,
+  }
+}
+
+/** `varintPrefix(declared)` followed by `bodyBytes` bytes of {@link frame}, as one buffer. */
+function rawFrame(declared: number, bodyBytes: number): Uint8Array<ArrayBuffer> {
+  const prefix = varintPrefix(declared)
+  const bytes = new Uint8Array(prefix.byteLength + bodyBytes)
+  bytes.set(prefix, 0)
+  bytes.set(frame(bodyBytes), prefix.byteLength)
+  return bytes
+}
+
+/**
+ * NET-16 (D-02, D-03) — what a hostile peer can write on `/o2/rpc/2.0.0`, written raw.
+ *
+ * `Transport.send` only ever produces a whole frame, so every case here opens the stream
+ * itself and writes the bytes a peer could write. The first case pins the test-local
+ * {@link varintPrefix} to the library's own encoding; without it every raw case below could
+ * be measuring the helper.
+ */
+describe('NET-16 — /o2/rpc/2.0.0 refuses by name what it cannot deliver whole', () => {
+  it('delivers a frame written raw with a varint prefix, byte-identical', async () => {
+    const [sender, receiver] = await Promise.all([peer(), peer()])
+    const to = await dial(sender, receiver)
+
+    const stream = await openRaw(sender, to, O2_RPC_PROTOCOL)
+    await writeOpen(stream, rawFrame(1000, 1000))
+    await stream.close()
+
+    expect(await settles(() => receiver.received.length === 1, 10_000)).toBe(true)
+    expect(receiver.received).toEqual([frame(1000)])
+    expect(refusals(receiver)).toEqual({
+      refusedInbound: 0,
+      refusedOverBudget: 0,
+      refusedTruncated: 0,
+      refusedTrailing: 0,
+    })
+  }, 60_000)
+
+  /**
+   * SC1: refused after the prefix, before any body exists to read, and by this project's
+   * name. Only the prefix is written and the write side is left open, so a reader that
+   * waited for the body would wait, and the 2 s settle reads that as red.
+   *
+   * The cap is 256 KiB, not 64 KiB: 47.1-01 measured that at 64 KiB and 128 KiB an
+   * oversized frame sent whole overflows the read buffer before the prefix is decoded, so a
+   * plant on the declared-length arm stays green there. Nothing but the prefix is sent here,
+   * so the overflow cannot fire; the larger cap keeps the plants comparable with the log
+   * case above, whose refusal text this one asserts too.
+   */
+  it('refuses a declared length one over the bound before reading its body', async () => {
+    const cap = 256 * 1024
+    const receiverErrors = new ErrorCapture()
+    const [sender, receiver] = await Promise.all([
+      peer(),
+      peer({ maxMessageBytes: cap }, receiverErrors),
+    ])
+    const to = await dial(sender, receiver)
+
+    const stream = await openRaw(sender, to, O2_RPC_PROTOCOL)
+    await writeOpen(stream, varintPrefix(cap + 1))
+
+    await settles(() => receiver.transport.refusedInbound === 1, 2_000)
+    expect(refusals(receiver)).toEqual({
+      refusedInbound: 1,
+      refusedOverBudget: 0,
+      refusedTruncated: 0,
+      refusedTrailing: 0,
+    })
+    expect(receiver.received).toEqual([])
+    expect(
+      await settles(() => receiverErrors.errors.some((e) => e.name === 'InboundTooLarge'), 2_000),
+    ).toBe(true)
+    const named = receiverErrors.errors.filter((e) => e.name === 'InboundTooLarge')
+    expect(named).toHaveLength(1)
+    expect(named[0]!.message).toContain(sender.transport.localId)
+    expect(named[0]!.message).toContain(`declares ${cap + 1} bytes, over the ${cap}-byte bound`)
+  }, 60_000)
+
+  /**
+   * SC2 on a direct connection: each way a frame can end early is counted as a truncation,
+   * is never delivered, and costs the connection nothing. The follow-up `send` is the
+   * positive control on the same receiver, and `received` holding exactly it is the proof
+   * that the short frame was not delivered.
+   */
+  async function expectTruncation(
+    write: (stream: Stream) => Promise<void>,
+    options: Libp2pTransportOptions = {},
+  ): Promise<number> {
+    const [sender, receiver] = await Promise.all([peer(), peer(options)])
+    const to = await dial(sender, receiver)
+
+    const at = Date.now()
+    const stream = await openRaw(sender, to, O2_RPC_PROTOCOL)
+    await write(stream)
+    await settles(() => receiver.transport.refusedTruncated === 1, 5_000)
+    const elapsed = Date.now() - at
+    expect(refusals(receiver)).toEqual({
+      refusedInbound: 0,
+      refusedOverBudget: 0,
+      refusedTruncated: 1,
+      refusedTrailing: 0,
+    })
+
+    const small = frame(1_024)
+    await sender.transport.send(to, small)
+    expect(await settles(() => receiver.received.length === 1, 10_000)).toBe(true)
+    expect(receiver.received).toEqual([small])
+    expect(receiver.transport.refusedTruncated).toBe(1)
+    return elapsed
+  }
+
+  it('refuses a body shorter than its prefix declared, as truncated', async () => {
+    await expectTruncation(async (stream) => {
+      await writeOpen(stream, rawFrame(1000, 500))
+      await stream.close()
+    })
+  }, 60_000)
+
+  it('refuses a stream that ends inside its length prefix, as truncated', async () => {
+    await expectTruncation(async (stream) => {
+      await writeOpen(stream, Uint8Array.from([0x80]))
+      await stream.close()
+    })
+  }, 60_000)
+
+  it('refuses an empty stream, as truncated', async () => {
+    await expectTruncation(async (stream) => {
+      await stream.close()
+    })
+  }, 60_000)
+
+  it('refuses a frame its sender reset part-way, as truncated', async () => {
+    await expectTruncation(async (stream) => {
+      await writeOpen(stream, rawFrame(1000, 500))
+      // Let the 500 bytes reach the reader before the reset, so the reset lands inside a
+      // frame the handler is already reading rather than on a stream it never saw.
+      await new Promise((r) => setTimeout(r, 250))
+      stream.abort(new Error('the sender gave up part-way'))
+    })
+  }, 60_000)
+
+  /**
+   * The read deadline (T-47.1-04): a frame left unfinished with the write side open is
+   * refused when the receiver's `sendTimeoutMs` runs out, and not before it.
+   */
+  it('refuses a frame not finished within the read deadline, as truncated', async () => {
+    const elapsed = await expectTruncation(
+      async (stream) => {
+        await writeOpen(stream, rawFrame(1000, 500))
+      },
+      { sendTimeoutMs: 1_000 },
+    )
+    expect(elapsed).toBeGreaterThanOrEqual(900)
+  }, 60_000)
+})
+
 describe('the port precondition rpc.ts’s reply correlation rests on', () => {
   /**
    * `Transport` (core/ports.ts) requires `from` and `to` to be one namespace spelled
