@@ -1848,6 +1848,11 @@ export class FabricNode {
     string,
     { rpc: RpcEndpoint | null; transport: Libp2pTransport | null; refusedAwaitingVerdict: number }
   >()
+  /**
+   * The libp2p datastore this node created in its own directory, or `null` when it has none or
+   * was handed one. {@link stop} closes it last (47-GAPS A14): see `FsDatastore.close`.
+   */
+  readonly #ownDatastore: FsDatastore | null
 
   private constructor(parts: {
     libp2p: Libp2p
@@ -1877,6 +1882,7 @@ export class FabricNode {
     sovereignCids: SovereignCids | 'forgets-sovereignty-between-jobs'
     startLedger: StartOutcomeLedger
     admissionLog: readonly AdmissionDecision[]
+    ownDatastore: FsDatastore | null
   }) {
     this.libp2p = parts.libp2p
     this.transport = parts.transport
@@ -1905,6 +1911,7 @@ export class FabricNode {
     this.#relayFailures = parts.relayFailures
     this.#sovereignCids = parts.sovereignCids
     this.#startLedger = parts.startLedger
+    this.#ownDatastore = parts.ownDatastore
   }
 
   /**
@@ -2222,11 +2229,11 @@ export class FabricNode {
     // Bound to a name rather than spread inline because W4's certificate cache writes into
     // **this same store**: two constructions would be two stores over one directory, and
     // the second would be the one nothing could read.
-    const libp2pDatastore: Datastore | undefined =
-      options.datastore ??
-      (options.blockstoreDir === undefined
-        ? undefined
-        : new FsDatastore(nodePathJoin(options.blockstoreDir, '.datastore')))
+    const ownDatastore: FsDatastore | null =
+      options.datastore !== undefined || options.blockstoreDir === undefined
+        ? null
+        : new FsDatastore(nodePathJoin(options.blockstoreDir, '.datastore'))
+    const libp2pDatastore: Datastore | undefined = options.datastore ?? ownDatastore ?? undefined
 
     // AUTH-07 criterion 3 — the DEK the keychain writes its stored private keys under.
     //
@@ -3177,6 +3184,7 @@ export class FabricNode {
       sovereignCids,
       startLedger,
       admissionLog,
+      ownDatastore,
     })
 
     // Unconditional, and that is the point: there is no construction path through
@@ -3815,5 +3823,8 @@ export class FabricNode {
     this.#verifier.stop()
     await this.transport.stop()
     await this.libp2p.stop()
+    // 47-GAPS A14: last, so nothing this node runs can still need it, and before `stop()`
+    // resolves, so a caller that removes the directory next races no write from this node.
+    this.#ownDatastore?.close()
   }
 }
