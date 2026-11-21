@@ -170,6 +170,7 @@ import {
   RecordPublisher,
   LIBP2P_MAX_CONNECTIONS,
   LIBP2P_MAX_INCOMING_PENDING_CONNECTIONS,
+  AppProtocolRefusedError,
   Libp2pTransport,
   O2_KAD_PROTOCOL,
   O2_RECORD_NAMESPACE,
@@ -1768,6 +1769,13 @@ export class FabricNode {
    * who it turned away.
    */
   readonly #admissionLog: readonly AdmissionDecision[]
+  /**
+   * APP-01 - the app endpoints this node has open, by protocol id.
+   *
+   * A protocol id is entered here before its transport starts, so a second call for the same
+   * id is refused even while the first is still registering. {@link stop} closes every one.
+   */
+  readonly #apps = new Map<string, { rpc: RpcEndpoint | null; transport: Libp2pTransport | null }>()
 
   private constructor(parts: {
     libp2p: Libp2p
@@ -3646,8 +3654,55 @@ export class FabricNode {
     return connection.remotePeer.toString()
   }
 
+  /**
+   * APP-01 (o2 #60) - an RPC endpoint on an app's own protocol id, beside the fabric's.
+   *
+   * `node.rpc.serve(...)` replaces the endpoint's only handler, and the fabric serves exec,
+   * block fetch and enrolment on that handler, so an app that served there stopped the node
+   * serving the fabric. This opens a second endpoint instead, over the same libp2p node and
+   * its connections, with the same bounds and the same egress tap:
+   *
+   * - **the same bounds**: a second `Libp2pTransport` started with the fabric transport's own
+   *   `limits` object and `maxMessageBytes`, so the two protocols count their streams toward
+   *   one peer together and an oversized app message is refused by the fabric's bound;
+   * - **the same tap**: the endpoint is built over `this.egress.tap(...)`, so every app frame
+   *   is recorded in this node's one manifest and scanned against the same sovereign payloads.
+   *
+   * Any id starting with `/o2/` is refused with {@link AppProtocolRefusedError} before anything
+   * is registered, and so is a second endpoint on an id this node already holds. The returned
+   * endpoint is never `this.rpc`. {@link stop} closes it.
+   */
+  async openAppEndpoint(protocol: string, options: { readonly timeoutMs?: number } = {}): Promise<RpcEndpoint> {
+    if (protocol.startsWith('/o2/')) throw new AppProtocolRefusedError(protocol, 'reserved-for-the-fabric')
+    if (this.#apps.has(protocol)) throw new AppProtocolRefusedError(protocol, 'already-open')
+    const entry: { rpc: RpcEndpoint | null; transport: Libp2pTransport | null } = { rpc: null, transport: null }
+    this.#apps.set(protocol, entry)
+    try {
+      const transport = await Libp2pTransport.start(this.libp2p, {
+        protocol,
+        limits: this.transport.limits,
+        maxMessageBytes: this.transport.maxMessageBytes,
+      })
+      entry.transport = transport
+      const admitted = transport
+      const rpc = new RpcEndpoint(this.egress.tap(admitted), options)
+      entry.rpc = rpc
+      return rpc
+    } catch (cause) {
+      this.#apps.delete(protocol)
+      await entry.transport?.stop().catch(() => {})
+      throw cause
+    }
+  }
+
   async stop(): Promise<void> {
     this.rpc.close()
+    // APP-01: app endpoints close with the fabric's, and their transports stop before the
+    // fabric transport below, so the last transport to leave the shared limits is the fabric's.
+    const apps = [...this.#apps.values()]
+    this.#apps.clear()
+    for (const app of apps) app.rpc?.close()
+    await Promise.all(apps.map((app) => app.transport?.stop().catch(() => {})))
     // Before the transport, and not optional: a task in flight holds a live thread,
     // and a thread nobody killed keeps the process alive after everything else has
     // been shut down. `terminate()` is idempotent, and it resolves anything pending

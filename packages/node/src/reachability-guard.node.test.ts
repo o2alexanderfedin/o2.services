@@ -1559,8 +1559,28 @@ interface OpenFinding {
  * exemption: a `global-object-hop` entry is hidden by an edge this graph cannot trace, not by
  * work nobody has done. It comes down if and when the walk learns the `window.o2` assignment,
  * at which point all of them do.
+ *
+ * ## RAISED 121 -> 122 on 2026-11-20 (APP-01, Phase 47, plan 47-03) - one row
+ *
+ * `libp2p/AppProtocolRefusedError`, named in `OPEN_FINDINGS`. 47-03 put two callable symbols on
+ * `@o2/libp2p`'s barrel in the same commit as this raise, and the guard's first run over that
+ * tree named exactly one of them: `expected [ 'libp2p/AppProtocolRefusedError' ] to deeply
+ * equal []`, with the reported set at 122 against this bound at 121. Raised by exactly the one
+ * row added.
+ *
+ * **`PeerLimits` arrived in the same change and did NOT move this number**, which is the check
+ * on the raise. `Libp2pTransport.start` constructs one (`new PeerLimits`, the default when no
+ * `limits` option is passed), and `FabricNode.start` calls `Libp2pTransport.start`, so it is
+ * reached from an entry point.
+ *
+ * **A first draft moved `EgressGuard.send`'s body into a private method so `EgressGuard.tap`
+ * could share it, and the guard named `net/EgressRefusal` as newly reached.** The walk names no
+ * `#private` method, so the refusal's construction was attributed to the class, which is
+ * reached. `EgressRefusal` is disposed under `DEFERRED_IN_SOURCE` for a reason that did not
+ * change, so the draft was the defect and not the disposition: `tap` repeats `send`'s four lines
+ * instead, and says why at the method.
  */
-const UNREACHABLE_CEILING = 121
+const UNREACHABLE_CEILING = 122
 
 const OPEN_FINDINGS: readonly OpenFinding[] = [
   {
@@ -1688,6 +1708,22 @@ const OPEN_FINDINGS: readonly OpenFinding[] = [
       + 'part with a trap in it and a spec should be able to read it without a network '
       + 'stack: `traffic-split.test.ts` feeds it the `<relay>/p2p-circuit/webrtc/p2p/<self>` '
       + 'form directly.',
+  },
+  {
+    key: 'libp2p/AppProtocolRefusedError',
+    declaredIn: 'packages/libp2p/src/libp2p-transport.ts',
+    callers: 'unreachable-only',
+    reason:
+      'APP-01 (o2 #60), Phase 47 plan 47-03 - the refusal an app endpoint raises for a protocol '
+      + 'id starting with `/o2/`, or for an id the node already has an app endpoint on. Only '
+      + '`FabricNode.openAppEndpoint` constructs it (and, from 47-03 Task 2, '
+      + '`BrowserNode.openAppEndpoint`, which calls the same constructor), and nothing reachable '
+      + 'from the entry points calls that method: it is new public node API whose first consumer '
+      + 'is outside this repository, o2alexanderfedin/photo-compression#19. On the barrel because '
+      + 'that consumer must catch it by class. Read behaviourally by '
+      + '`packages/node/src/app-endpoint.node.test.ts`, which asserts the class and the refused id '
+      + 'for `/o2/rpc/1.0.0` and `/o2/anything` and for a second open of one id. Closes when an '
+      + 'entry point opens an app endpoint.',
   },
   {
     key: 'libp2p/RelayServiceLog',

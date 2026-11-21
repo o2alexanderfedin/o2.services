@@ -382,6 +382,52 @@ export class EgressGuard implements Transport {
     await this.#inner.send(to, message)
   }
 
+  /**
+   * APP-01 (o2 #60) - this guard's tap over a second transport on the same node.
+   *
+   * An app endpoint is a second `Libp2pTransport` beside the fabric's, and its frames leave
+   * the same node. They are recorded by THIS guard: the decorator's `send` scans with
+   * {@link violationIn} against the same guarded payloads, records into the same entries
+   * through the same recorder, records before it refuses exactly as {@link send} does and for
+   * the reason given there, and forwards to `inner`. `onMessage`, `peers` and `localId` are
+   * `inner`'s.
+   *
+   * **One manifest per node, which is why this is a method and not a second guard.** A second
+   * `EgressGuard` over the app transport would keep a second manifest that nothing reads, and
+   * a second watch list that no sovereign registration reaches, so an app frame carrying a
+   * guarded payload would leave unscanned.
+   *
+   * **What the sharing costs, stated so a reader of a job's manifest is not misled.**
+   * `sliceManifest` windows this guard's entries by index, so an app frame recorded while a
+   * job is running lands in that job's slice and is attributed to it. Nothing in production
+   * reads `entries[].to` past the totals, so the effect is attribution, not a leak: every app
+   * frame is still recorded and still scanned.
+   *
+   * **Why the four lines of {@link send} are repeated here rather than shared.** Moving them
+   * into a private method would put the refusal's construction inside a member the
+   * reachability walk cannot name, so it would attribute that construction to the class and
+   * read `EgressRefusal` as reached, which `reachability-dispositions.ts` records it is not.
+   */
+  tap(inner: Transport): Transport {
+    return {
+      get localId(): string {
+        return inner.localId
+      },
+      get peers(): readonly string[] {
+        return inner.peers
+      },
+      onMessage: (handler) => inner.onMessage(handler),
+      send: async (to, message) => {
+        const violation = this.violationIn(message)
+        this.#record(to, message.byteLength, violation)
+        if (violation !== null) {
+          throw new EgressRefusal({ to, violation, bytes: message.byteLength })
+        }
+        await inner.send(to, message)
+      },
+    }
+  }
+
   onMessage(handler: (from: string, message: Uint8Array<ArrayBuffer>) => void): () => void {
     return this.#inner.onMessage(handler)
   }

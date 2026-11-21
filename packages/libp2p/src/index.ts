@@ -12,8 +12,14 @@
  * stay in the platform packages, because those genuinely differ.
  */
 
-export { DEFAULT_SEND_TIMEOUT_MS, Libp2pTransport, O2_RPC_PROTOCOL } from './libp2p-transport.ts'
-export type { Libp2pTransportOptions } from './libp2p-transport.ts'
+export {
+  AppProtocolRefusedError,
+  DEFAULT_SEND_TIMEOUT_MS,
+  Libp2pTransport,
+  O2_RPC_PROTOCOL,
+  PeerLimits,
+} from './libp2p-transport.ts'
+export type { AppProtocolRefusal, Libp2pTransportOptions } from './libp2p-transport.ts'
 
 // AUTH-03 — the capability chain audience, derived from an identity both ends hold.
 // No type is introduced: the return is `@o2/core`'s own `PublicKeyHex`.

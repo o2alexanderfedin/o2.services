@@ -103,6 +103,40 @@ function isControlPath(connection: Connection): boolean {
 /** The fabric's own protocol id, versioned so a later wire change is negotiable. */
 export const O2_RPC_PROTOCOL = '/o2/rpc/1.0.0'
 
+/**
+ * APP-01 (o2 #60) - why a node would not open an app endpoint on a protocol id.
+ *
+ * `'reserved-for-the-fabric'`: the id starts with `/o2/`. That prefix is the fabric's, and an
+ * app endpoint registered on `/o2/rpc/1.0.0` would replace the handler the node serves exec,
+ * block fetch and enrolment on, which is the defect #60 reports. `'already-open'`: this node
+ * already holds an app endpoint on that id. Two endpoints over one protocol would each see the
+ * other's frames and collide on request ids, so the second is refused rather than shared.
+ */
+export type AppProtocolRefusal = 'reserved-for-the-fabric' | 'already-open'
+
+/**
+ * APP-01 - the refusal `openAppEndpoint` raises, carrying the id it refused.
+ *
+ * Raised before anything is registered with libp2p, so a refused id leaves the node exactly
+ * as it was. Declared here, beside {@link O2_RPC_PROTOCOL}, because the prefix it protects is
+ * this file's, and both node factories raise the same class.
+ */
+export class AppProtocolRefusedError extends Error {
+  readonly protocol: string
+  readonly reason: AppProtocolRefusal
+
+  constructor(protocol: string, reason: AppProtocolRefusal) {
+    super(
+      reason === 'reserved-for-the-fabric'
+        ? `app protocol ${protocol} refused: ids starting with /o2/ belong to the fabric`
+        : `app protocol ${protocol} refused: this node already has an app endpoint on it`,
+    )
+    this.name = 'AppProtocolRefusedError'
+    this.protocol = protocol
+    this.reason = reason
+  }
+}
+
 /** Default time a single message transfer may take before it is abandoned. */
 export const DEFAULT_SEND_TIMEOUT_MS = 20_000
 
@@ -110,6 +144,24 @@ type Handler = (from: string, message: Uint8Array<ArrayBuffer>) => void
 
 export interface Libp2pTransportOptions {
   readonly sendTimeoutMs?: number
+  /**
+   * APP-01 - the protocol id this transport registers, dials and deregisters.
+   *
+   * Defaults to {@link O2_RPC_PROTOCOL}, so every caller that passes nothing gets the fabric's
+   * protocol exactly as before. An app endpoint passes its own id and a shared {@link limits};
+   * the refusal of `/o2/` ids is the node factory's, raised before this transport starts.
+   */
+  readonly protocol?: string
+  /**
+   * APP-01 - the per-peer state this transport counts against.
+   *
+   * Defaults to a fresh {@link PeerLimits}. A second transport on the same libp2p node is
+   * started with the first one's object (read through {@link Libp2pTransport.limits}), so the
+   * two count their streams toward one peer together. Two independent gates of eight would
+   * together exceed the muxer's pre-listener ceiling of ten, which aborts the whole connection;
+   * see the note at `MAX_CONCURRENT_STREAMS_PER_PEER`.
+   */
+  readonly limits?: PeerLimits
   /**
    * Concurrent inbound streams permitted per connection.
    *
@@ -160,15 +212,53 @@ export interface Libp2pTransportOptions {
 }
 
 /** One waiter parked behind a destination's gate. */
-interface Waiter {
+export interface Waiter {
   readonly resolve: () => void
   readonly reject: (error: Error) => void
+  /**
+   * The transport that parked it. A gate's queue is shared by every transport over one
+   * {@link PeerLimits}, and a transport that stops rejects its own waiters and nobody else's.
+   */
+  readonly owner: object
 }
 
 /** Per-destination send state: streams in flight, plus everyone waiting for one. */
-interface Gate {
+export interface Gate {
   active: number
   readonly queue: Waiter[]
+}
+
+/**
+ * APP-01 - the per-peer state one libp2p node's transports share.
+ *
+ * Before APP-01 these three maps were fields of `Libp2pTransport`, which was right while a
+ * node ran one transport. An app endpoint is a second transport on the same libp2p node and
+ * the same connections, and the bounds these maps carry are bounds on a CONNECTION's peer, not
+ * on a protocol: the stream gate exists because the remote muxer aborts the whole connection
+ * past its early-stream ceiling, and the inbound backlog exists because one peer's unfinished
+ * reads are one peer's memory whichever protocol they arrived on. So the state is one object
+ * per libp2p node, and every transport on that node is started with it.
+ *
+ * Only the state moved. The checks that read it stay in `Libp2pTransport`, with the bound
+ * values each transport was started with; both transports a node opens are started with the
+ * same values, so a shared map is never read against two different ceilings.
+ *
+ * The maps are exposed for the transports in this file. Nothing outside it should write them.
+ */
+export class PeerLimits {
+  /** Live gates. An entry exists only while a destination has streams or waiters. */
+  readonly gates: Map<string, Gate> = new Map()
+  /** The instrument. Retained per destination; see `Libp2pTransport.peakStreamsTo`. */
+  readonly peakStreams: Map<string, number> = new Map()
+  /** Bytes each peer is holding across its unfinished reads. Zero entries are dropped. */
+  readonly inboundBacklog: Map<string, number> = new Map()
+  /** Transports started over this object and not yet stopped. */
+  attached = 0
+
+  /** High-water mark of concurrently-open outbound streams toward `to`, over every transport. */
+  peakStreamsTo(to: string): number {
+    return this.peakStreams.get(to) ?? 0
+  }
 }
 
 /**
@@ -279,12 +369,13 @@ export class Libp2pTransport implements Transport {
   readonly #maxBacklogBytes: number
   readonly #maxStreamsPerPeer: number
   readonly #maxQueuedSends: number
-  /** Live gates. An entry exists only while a destination has streams or waiters. */
-  readonly #gates = new Map<string, Gate>()
-  /** The instrument. Retained per destination — see {@link peakStreamsTo}. */
-  readonly #peakStreams = new Map<string, number>()
-  /** Bytes each peer is holding across its unfinished reads. Zero entries are dropped. */
-  readonly #inboundBacklog = new Map<string, number>()
+  /** APP-01 - the protocol id this transport speaks. See `Libp2pTransportOptions.protocol`. */
+  readonly #protocol: string
+  /**
+   * The gates, the peak instrument and the inbound backlog, possibly shared with another
+   * transport on the same libp2p node. See {@link PeerLimits}.
+   */
+  readonly #limits: PeerLimits
   #refusedInbound = 0
   #refusedOverBudget = 0
   #stopped = false
@@ -295,8 +386,12 @@ export class Libp2pTransport implements Transport {
     maxMessageBytes: number,
     maxStreamsPerPeer: number,
     maxQueuedSends: number,
+    protocol: string,
+    limits: PeerLimits,
   ) {
     this.#libp2p = libp2p
+    this.#protocol = protocol
+    this.#limits = limits
     this.#sendTimeoutMs = sendTimeoutMs
     this.#maxMessageBytes = maxMessageBytes
     // Derived rather than declared, so shrinking the per-message cap shrinks the
@@ -318,10 +413,12 @@ export class Libp2pTransport implements Transport {
       options.maxMessageBytes ?? MAX_INBOUND_MESSAGE_BYTES,
       options.maxConcurrentStreamsPerPeer ?? MAX_CONCURRENT_STREAMS_PER_PEER,
       options.maxQueuedSendsPerPeer ?? MAX_QUEUED_SENDS_PER_PEER,
+      options.protocol ?? O2_RPC_PROTOCOL,
+      options.limits ?? new PeerLimits(),
     )
 
     await libp2p.handle(
-      O2_RPC_PROTOCOL,
+      transport.#protocol,
       async (stream, connection) => {
         const from = connection.remotePeer.toString()
         try {
@@ -370,6 +467,9 @@ export class Libp2pTransport implements Transport {
         runOnLimitedConnection: true,
       },
     )
+    // Counted only once registration succeeded, so a refused `handle` leaves no attachment
+    // behind for `stop` to undo.
+    transport.#limits.attached += 1
 
     return transport
   }
@@ -419,7 +519,7 @@ export class Libp2pTransport implements Transport {
     await this.#acquire(to, signal)
 
     try {
-      const stream = await this.#libp2p.dialProtocol(peerIdFromString(to), O2_RPC_PROTOCOL, {
+      const stream = await this.#libp2p.dialProtocol(peerIdFromString(to), this.#protocol, {
         signal,
         runOnLimitedConnection: true,
       })
@@ -457,7 +557,28 @@ export class Libp2pTransport implements Transport {
    * cost accepted for an instrument, not an oversight.
    */
   peakStreamsTo(to: string): number {
-    return this.#peakStreams.get(to) ?? 0
+    return this.#limits.peakStreamsTo(to)
+  }
+
+  /**
+   * APP-01 - the per-peer state this transport counts against.
+   *
+   * Read by a node factory to start a second transport on the same libp2p node with the
+   * same object, so the two share one stream gate and one inbound backlog per peer. Since
+   * that sharing, {@link peakStreamsTo} reads streams over every transport on the object.
+   */
+  get limits(): PeerLimits {
+    return this.#limits
+  }
+
+  /**
+   * NET-08 - the per-message inbound cap this transport was started with.
+   *
+   * Read by a node factory so an app transport on the same node applies the fabric's own
+   * bound rather than a second default that could drift from it.
+   */
+  get maxMessageBytes(): number {
+    return this.#maxMessageBytes
   }
 
   onMessage(handler: Handler): () => void {
@@ -538,24 +659,39 @@ export class Libp2pTransport implements Transport {
     if (this.#stopped) return
     this.#stopped = true
     this.#handlers.clear()
+    const limits = this.#limits
+    limits.attached -= 1
     // A send parked behind the gate would otherwise hang until its own timeout,
     // which is a shutdown that looks like a stall. It rejects with the same error
     // `send` raises when called after `stop` — not with `SendRefused`, because a
     // shutdown is not this node's admission bound refusing.
-    for (const gate of this.#gates.values()) {
-      for (const waiter of gate.queue.splice(0)) waiter.reject(new Error('transport stopped'))
+    //
+    // APP-01: only this transport's own waiters. The queue is shared with every other
+    // transport over `limits`, and stopping an app endpoint must not reject the fabric's
+    // queued sends.
+    for (const gate of limits.gates.values()) {
+      const own = gate.queue.filter((waiter) => waiter.owner === this)
+      for (const waiter of own) {
+        gate.queue.splice(gate.queue.indexOf(waiter), 1)
+        waiter.reject(new Error('transport stopped'))
+      }
     }
-    this.#gates.clear()
-    // Unlike `#peakStreams`, which is keyed on destinations this node chose to dial
-    // and is deliberately retained as an instrument, this map is keyed on peer ids an
-    // attacker mints. Retaining it would be a second, quieter unbounded growth.
-    this.#inboundBacklog.clear()
-    await this.#libp2p.unhandle(O2_RPC_PROTOCOL)
+    // The shared maps are cleared by the last transport to leave, and left alone while
+    // another is still counting against them: its in-flight sends and reads give their
+    // own slots and bytes back as they finish.
+    if (limits.attached <= 0) {
+      limits.gates.clear()
+      // Unlike `peakStreams`, which is keyed on destinations this node chose to dial
+      // and is deliberately retained as an instrument, this map is keyed on peer ids an
+      // attacker mints. Retaining it would be a second, quieter unbounded growth.
+      limits.inboundBacklog.clear()
+    }
+    await this.#libp2p.unhandle(this.#protocol)
   }
 
   /** This peer's claim on the accumulation budget, for the lifetime of one read. */
   #budgetFor(peer: string): Budget {
-    const backlog = this.#inboundBacklog
+    const backlog = this.#limits.inboundBacklog
     const ceiling = this.#maxBacklogBytes
     let held = 0
     return {
@@ -592,10 +728,11 @@ export class Libp2pTransport implements Transport {
    * from a slow peer.
    */
   async #acquire(to: string, signal: AbortSignal): Promise<void> {
-    let gate = this.#gates.get(to)
+    const gates = this.#limits.gates
+    let gate = gates.get(to)
     if (gate === undefined) {
       gate = { active: 0, queue: [] }
-      this.#gates.set(to, gate)
+      gates.set(to, gate)
     }
 
     if (gate.active < this.#maxStreamsPerPeer) {
@@ -640,6 +777,7 @@ export class Libp2pTransport implements Transport {
           signal.removeEventListener('abort', onAbort)
           reject(error)
         },
+        owner: this,
       }
       queue.push(waiter)
     })
@@ -647,7 +785,8 @@ export class Libp2pTransport implements Transport {
 
   /** Give the slot back — to the next waiter if there is one, otherwise to the pool. */
   #release(to: string): void {
-    const gate = this.#gates.get(to)
+    const gates = this.#limits.gates
+    const gate = gates.get(to)
     if (gate === undefined) return
     const next = gate.queue.shift()
     if (next !== undefined) {
@@ -660,11 +799,12 @@ export class Libp2pTransport implements Transport {
       return
     }
     gate.active -= 1
-    if (gate.active <= 0) this.#gates.delete(to)
+    if (gate.active <= 0) gates.delete(to)
   }
 
   #recordPeak(to: string, active: number): void {
-    const seen = this.#peakStreams.get(to) ?? 0
-    if (active > seen) this.#peakStreams.set(to, active)
+    const peaks = this.#limits.peakStreams
+    const seen = peaks.get(to) ?? 0
+    if (active > seen) peaks.set(to, active)
   }
 }
