@@ -1,17 +1,18 @@
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { encodeCanonical } from '@o2/core'
+import { DEFAULT_CERTIFICATE_LIFETIME_MS, encodeCanonical } from '@o2/core'
 import type { CanonicalValue } from '@o2/core'
 import {
   AppProtocolRefusedError,
   MAX_CONCURRENT_STREAMS_PER_PEER,
   MAX_INBOUND_MESSAGE_BYTES,
+  MAX_INBOUND_MESSAGES_IN_FLIGHT_PER_PEER,
   SEED_BYTES,
 } from '@o2/libp2p'
 import type { PeerVerdict } from '@o2/libp2p'
 import { RpcFailure, encodeRequest, parseResponse } from '@o2/net'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 // Test-only relative import, the same one `execution-deadline.node.test.ts` takes.
 import { MODULE_ECHOES_INPUT } from '../../core/src/executor/fixtures.ts'
 import { FabricNode } from './fabric-node.ts'
@@ -61,6 +62,8 @@ beforeEach(async () => {
 
 afterEach(async () => {
   await Promise.all(running.splice(0).map((node) => node.stop().catch(() => {})))
+  // After the nodes stop, so none of them reads a clock that jumps back under it (A6's case).
+  vi.restoreAllMocks()
   await rm(workdir, { recursive: true, force: true })
 })
 
@@ -284,5 +287,97 @@ describe('APP-01 - an app endpoint beside the fabric (o2 #60)', () => {
       Array.from({ length: burst }, () => 'offer'),
     )
     expect(shared.peakStreamsTo(a.peerId)).toBe(MAX_CONCURRENT_STREAMS_PER_PEER)
+  }, 60_000)
+
+  it('[47-GAPS A5] drops an app message past the bytes a sender may hold for a pending verdict, and counts it by name', async () => {
+    // An issuer nobody holds: A pins it, so A computes a verdict on every sender.
+    const a = await startNode('a', { trustedIssuers: ['a1'.repeat(32)], maxMessageBytes: 16 * 1024, rpcTimeoutMs: 30_000 })
+    const b = await startNode('b')
+    // B never answers A's records request, so A's verdict on B stays pending for A's whole
+    // RPC budget. That is the peer the bound exists for. Replaced before the dial, because A
+    // asks at `peer:connect`.
+    b.rpc.serve(() => new Promise(() => {}))
+
+    const served = await a.openAppEndpoint(APP)
+    let handled = 0
+    served.serve(async (_from, body) => {
+      handled += 1
+      return body
+    })
+    const asking = await b.openAppEndpoint(APP, { timeoutMs: 2_000 })
+    await b.dial(a.multiaddrs[0]!)
+
+    // The bound is the app transport's backlog budget: its per-message cap times the in-flight
+    // count. Each frame carries a body 200 bytes under a quarter of it, so four fit and the
+    // fifth and sixth do not, whatever the frame's own few bytes of overhead are.
+    const bound = a.transport.maxMessageBytes * MAX_INBOUND_MESSAGES_IN_FLIGHT_PER_PEER
+    const each = bound / 4 - 200
+    const frame = encodeCanonical({ k: 'req', id: 6, body: { blob: new Uint8Array(each) } })
+    if (!frame.ok) throw new Error('request frame does not encode')
+    expect(frame.bytes.byteLength * 4).toBeLessThanOrEqual(bound)
+    expect(frame.bytes.byteLength * 5).toBeGreaterThan(bound)
+    expect(a.appRefusedAwaitingVerdict(APP)).toBe(0)
+    expect(a.appRefusedAwaitingVerdict('/spic/not-open/1.0.0')).toBeUndefined()
+
+    // One after another, not in a burst: a burst could trip the transport's own backlog budget
+    // on unfinished reads, which is a different bound of the same size.
+    const failures: Promise<unknown>[] = []
+    for (let i = 0; i < 6; i++) {
+      failures.push(failureOf(asking.request(a.peerId, { blob: new Uint8Array(each) })))
+      await new Promise((r) => setTimeout(r, 150))
+    }
+    await until(() => (a.appRefusedAwaitingVerdict(APP) ?? 0) >= 2, 10_000, "A's count of messages past the wait bound")
+    await new Promise((r) => setTimeout(r, 300))
+    expect(a.appRefusedAwaitingVerdict(APP)).toBe(2)
+    // Read while the wait is real: A has still not settled a verdict on B, so the four held
+    // messages are held and not refused, and nothing was delivered.
+    expect(a.verdictFor(b.peerId)).toBeUndefined()
+    expect(handled).toBe(0)
+    for (const failure of await Promise.all(failures)) expect(failure).toBeInstanceOf(RpcFailure)
+  }, 60_000)
+
+  it('[47-GAPS A6] refuses the next app message from a peer whose certificate lapsed after it was admitted', async () => {
+    // FabricNode takes no clock and no certificate lifetime (`fabric-node.ts` records why), and
+    // its verifier binds `Date.now` when it is built. So the clock is moved here, under every
+    // node, before any of them starts.
+    const realNow = Date.now.bind(Date)
+    let skewMs = 0
+    vi.spyOn(Date, 'now').mockImplementation(() => realNow() + skewMs)
+
+    const provider = await startNode('provider', { issuesCertificates: 'issues-without-an-aggregate-budget' })
+    const a = await startNode('a', { trustedIssuers: [provider.issuerKey as string] })
+    const c = await startNode('c', {
+      enrollment: { userPrivateKey: USER_SEED, providerAddr: provider.multiaddrs[0]! },
+    })
+    expect(c.certificate).not.toBeNull()
+
+    const served = await a.openAppEndpoint(APP)
+    let handled = 0
+    served.serve(async (_from, body) => {
+      handled += 1
+      return body
+    })
+    const fromC = await c.openAppEndpoint(APP, { timeoutMs: 3_000 })
+    await c.dial(a.multiaddrs[0]!)
+
+    // Admitted first: C's certificate chains to the issuer A pins.
+    expect(await fromC.request(a.peerId, { n: 1 })).toEqual({ n: 1 })
+    expect(handled).toBe(1)
+    expect(a.verdictFor(c.peerId)?.ok).toBe(true)
+
+    // The provider leaves, so C cannot renew, and the clock passes C's certificate's expiry.
+    await provider.stop()
+    skewMs = DEFAULT_CERTIFICATE_LIFETIME_MS + 60_000
+    expect((c.certificate as { readonly expiresAt: number }).expiresAt).toBeLessThan(Date.now())
+
+    // The same peer, on the same connection, is now refused: dropped, so C learns by timeout.
+    const refused = await failureOf(fromC.request(a.peerId, { n: 2 }))
+    expect(refused).toBeInstanceOf(RpcFailure)
+    expect((refused as RpcFailure).detail.kind).toBe('timeout')
+    expect(handled).toBe(1)
+    const verdict = a.verdictFor(c.peerId)
+    expect(verdict?.ok).toBe(false)
+    expect(verdict !== undefined && !verdict.ok ? verdict.failure.kind : null).toBe('expired')
+    expect(a.transport.peers).toContain(c.peerId)
   }, 60_000)
 })

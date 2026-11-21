@@ -1385,8 +1385,9 @@ export interface RelayDialFailure {
  * verdict is counted nowhere, and a peer that never answers its records request keeps its
  * verdict pending for a whole RPC budget. Each peer may therefore hold at most `maxHeldBytes`
  * here, which the caller sizes as the transport's own backlog budget (its per-message cap
- * times `MAX_INBOUND_MESSAGES_IN_FLIGHT_PER_PEER`); a message past it is dropped. The bound is
- * in bytes and not in messages on purpose: a count of four, tried first, dropped a burst of
+ * times `MAX_INBOUND_MESSAGES_IN_FLIGHT_PER_PEER`); a message past it is dropped, and
+ * `onRefused` is told, because the sender learns only by its own timeout and a refused sender
+ * sees exactly that too (47-GAPS A5). The bound is in bytes and not in messages on purpose: a count of four, tried first, dropped a burst of
  * small requests on a node that pins nobody, whose verdicts settle a microtask later but
  * whose messages can arrive several to a tick. Outbound is untouched: `send`, `peers` and
  * `localId` are `inner`'s.
@@ -1398,6 +1399,7 @@ function admittedOnly(
   inner: Transport,
   admits: (peer: string) => Promise<boolean>,
   maxHeldBytes: number,
+  onRefused: () => void,
 ): Transport {
   return {
     get localId(): string {
@@ -1417,7 +1419,10 @@ function admittedOnly(
       return inner.onMessage((from, message) => {
         const bytes = message.byteLength
         const held = waiting.get(from) ?? 0
-        if (held + bytes > maxHeldBytes) return
+        if (held + bytes > maxHeldBytes) {
+          onRefused()
+          return
+        }
         waiting.set(from, held + bytes)
         void admits(from).then(
           (ok) => {
@@ -1744,7 +1749,10 @@ export class BrowserNode {
    * A protocol id is entered here before its transport starts, so a second call for the same
    * id is refused even while the first is still registering. {@link stop} closes every one.
    */
-  readonly #apps = new Map<string, { rpc: RpcEndpoint | null; transport: Libp2pTransport | null }>()
+  readonly #apps = new Map<
+    string,
+    { rpc: RpcEndpoint | null; transport: Libp2pTransport | null; refusedAwaitingVerdict: number }
+  >()
 
   readonly #relayFailures: readonly RelayDialFailure[]
 
@@ -3348,7 +3356,11 @@ export class BrowserNode {
   async openAppEndpoint(protocol: string, options: { readonly timeoutMs?: number } = {}): Promise<RpcEndpoint> {
     if (protocol.startsWith('/o2/')) throw new AppProtocolRefusedError(protocol, 'reserved-for-the-fabric')
     if (this.#apps.has(protocol)) throw new AppProtocolRefusedError(protocol, 'already-open')
-    const entry: { rpc: RpcEndpoint | null; transport: Libp2pTransport | null } = { rpc: null, transport: null }
+    const entry: { rpc: RpcEndpoint | null; transport: Libp2pTransport | null; refusedAwaitingVerdict: number } = {
+      rpc: null,
+      transport: null,
+      refusedAwaitingVerdict: 0,
+    }
     this.#apps.set(protocol, entry)
     try {
       const transport = await Libp2pTransport.start(this.libp2p, {
@@ -3361,6 +3373,9 @@ export class BrowserNode {
         transport,
         (peer) => this.#verifier.admitsInbound(peer),
         transport.maxMessageBytes * MAX_INBOUND_MESSAGES_IN_FLIGHT_PER_PEER,
+        () => {
+          entry.refusedAwaitingVerdict += 1
+        },
       )
       const rpc = new RpcEndpoint(this.egress.tap(admitted), options)
       entry.rpc = rpc
@@ -3370,6 +3385,20 @@ export class BrowserNode {
       await entry.transport?.stop().catch(() => {})
       throw cause
     }
+  }
+
+  /**
+   * 47-GAPS A5 - app messages on `protocol` this node dropped because their sender already
+   * held its whole wait bound (the transport's backlog budget) for a verdict still pending.
+   *
+   * Kept because nothing else names the drop: the sender learns only by its own timeout, and
+   * a sender the verifier refuses sees that same timeout. The transport's own refusals are
+   * `Libp2pTransport.refusedInbound` and `refusedOverBudget`; this is the third, and it is
+   * per endpoint. `undefined` when this node has no app endpoint open on `protocol`.
+   * `fabric-node.ts` carries the same method.
+   */
+  appRefusedAwaitingVerdict(protocol: string): number | undefined {
+    return this.#apps.get(protocol)?.refusedAwaitingVerdict
   }
 
   /**
