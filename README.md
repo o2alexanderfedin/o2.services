@@ -174,7 +174,7 @@ closing the milestone did not take it. No invitation has been sent to the tester
 cohort; that is unspent. See `.planning/milestones/v2.0-SHIPPED.md`.
 
 Requirements ledger, counted from `.planning/REQUIREMENTS.md`'s own checkboxes:
-**123 closed, 13 open.**
+**123 closed, 19 open.**
 
 v1.1 ("Wire What Was Built", shipped 2026-08-18 at 15 of 15 phases) was measured
 against how many of v1.0's capabilities were built but never called by a runnable

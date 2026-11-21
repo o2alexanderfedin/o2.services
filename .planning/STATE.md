@@ -471,11 +471,11 @@ last_activity: >-
   conversation -- his ruling was "as soon as we implement this, we continue discussing the next
   step". Full node lane read directly, EXIT=0, 271 files / 3925 cases.
 progress:
-  total_phases: 1
+  total_phases: 2
   completed_phases: 1
-  total_plans: 6
+  total_plans: 31
   completed_plans: 6
-  percent: 100
+  percent: 50
 ---
 
 <!--
@@ -1207,7 +1207,16 @@ that straggler-dominated distributions have meaningless means.
   `reachability-guard.node.test.ts`; restore the setting after the phase. The guard still runs
   in 47-01, 47-25 and 47-23. `state.planned-phase` was run and its rewrite was reverted, because
   it replaced this file's hand-written frontmatter and history (about 470 lines). Next step:
-  `/gsd-execute-phase 47`.
+  `/gsd-execute-phase 47`. **Corrected 2026-11-21:** `--exclude` cannot implement the
+  owner's ruling. 47-01 measured this: the `node` project's own `exclude` replaces the CLI flag,
+  so the list held 277 files with the flag and 277 without. `test_command` is now the plain node
+  lane. Each plan now keeps the reachability guard green in its own commits, because the
+  pre-commit hook runs that guard on every commit. Two failures that depended on the date
+  were fixed on 2026-11-21, on the owner's instruction "fix what needs to be fixed":
+  `requirements-ledger`'s 8 stale promises were re-read and re-recorded (none ticked), and the
+  node-forge audit exemption was retired by a dependency fix. Phase 47's planning commits went in
+  without the hook's guards, because `node_modules` was absent. Their ledger defects are now
+  fixed: the `Pending` statuses, `total_phases`, and README's open count of 19.
 
 - **Phase 42 added 2026-09-02** — *Keys at Rest, Not in the Clear.* Filed after an owner
   question about whether this platform could host infrastructure for people under a hostile

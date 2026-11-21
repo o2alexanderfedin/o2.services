@@ -34,7 +34,7 @@
     "discuss_brainstorm_skill": "superpowers:brainstorming",
     "use_worktrees": true,
     "_auto_chain_active": false,
-    "test_command": "npx vitest run --project node --exclude '**/reachability-guard.node.test.ts'"
+    "test_command": "npx vitest run --project node"
   },
   "hooks": {
     "context_warnings": true

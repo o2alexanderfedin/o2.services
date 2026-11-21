@@ -1536,7 +1536,17 @@ const REREAD_REGISTER: readonly UnreadRow[] = [
     // from `local-acme.ts`, and this host still has no interface outside RFC 1918, a ULA or
     // link-local. No commit since 2026-09-14 touches any of the three witnesses or
     // `local-acme.ts`.
-    reread: '2026-09-29',
+    //
+    // **RE-READ 2026-11-21 at 53 days outstanding, bound 14 — the verdict does not move.**
+    // All three witnesses were run rather than read: `auto-tls` 7 of 7 and `relaying` 15 of
+    // 15 in one node-lane run with the other rows' node witnesses, `EXIT=0`, host quiet
+    // (load/core 0.17 before, 0.19 after); `seed-binary-join` 2 of 2 in the e2e lane,
+    // `EXIT=0`. `git log --since=2026-09-29` returns no commit touching any of the three
+    // witnesses or `local-acme.ts`, and the only commits since 2026-10-07 are Phase 47
+    // planning documents that do not name this row. Both gates stand: the authority is still
+    // `local-acme.ts`, not a public one, and the address is still declared through
+    // `appendAnnounce`, not bound. The interface inventory of this host was not re-taken.
+    reread: '2026-11-21',
     witnesses: [
       'packages/node/src/auto-tls.node.test.ts',
       'packages/node/src/relaying.node.test.ts',
@@ -1773,10 +1783,20 @@ const REREAD_REGISTER: readonly UnreadRow[] = [
   //
   // The verdict does not move. Ticking it would still be the overclaim this entry exists to
   // prevent — the distinct-machine half needs the cohort Phase 39 has not yet been sent to.
+  //
+  // **RE-READ 2026-11-21 AT 58 DAYS OUTSTANDING, BOUND 14 — THE ROW STANDS.** All three
+  // witnesses were run in one node-lane run, `EXIT=0`: `harness` 39, `bench-fabric` 8,
+  // `bench-process-ladder` 4 — 51 tests, the same count as the last three readings, none
+  // skipped, host quiet (load/core 0.17 before, 0.19 after). `git log --since=2026-09-24`
+  // returns no commit touching any witness. The gate has not moved: no
+  // `39-PRE-INVITE-READING.md` exists anywhere in the tree, the last commit to
+  // `OWNER-ACTIONS.md` or the phase-39 directory is 2026-09-28, and rows 12, 13 and 14 of
+  // the run sequence are still open. So no cohort exists and no distinct-machine reading can
+  // exist. The live funnel was NOT read this time: no request was sent to the hosted node.
   {
     id: 'BENCH-06',
     because: 'experiment-not-run',
-    reread: '2026-09-24',
+    reread: '2026-11-21',
     witnesses: [
       'packages/bench/src/harness.test.ts',
       'packages/node/src/bench-fabric.node.test.ts',
@@ -1865,6 +1885,15 @@ const REREAD_REGISTER: readonly UnreadRow[] = [
   // what holds `AOT-03` open is one deliberate owner act, not an obstacle. Stating the blocker
   // as a push described effort that does not exist, which is the failure this register's own
   // head warns about: name what is genuinely unobtainable, or the row is not blocked by it.
+  //
+  // **RE-READ 2026-11-21 at 55 days outstanding, bound 14 — the verdict does not move.**
+  // `gh run list --workflow=aot-cross-host.yml` again returns **no runs at all**, so the
+  // owner act in `OWNER-ACTIONS.md` §7 is still untaken and the experiment has never been
+  // attempted. `git log --since=2026-09-27` returns no commit touching the workflow or any of
+  // the three witnesses. Two witnesses were run in the `aot` lane on their own, `EXIT=0`:
+  // `cross-host-workflow` 4 of 4 and `cross-host-lift` 2 of 2. `cross-machine.node.test.ts`
+  // was NOT run: it needs the elfconv images, and none is present on this host. The row is
+  // still `Partial` and the bucket is still `experiment-not-run`.
   {
     // ── Added 2026-09-02 by Phase 34 (34-01), and the promise it carries is precise ──────
     //
@@ -1974,9 +2003,21 @@ const REREAD_REGISTER: readonly UnreadRow[] = [
     //
     // The row stays `Partial`, for one clause fewer than before. Ticking it would still claim
     // an experiment nobody has run.
+    //
+    // **RE-READ 2026-11-21 AT 58 DAYS OUTSTANDING, BOUND 14 — NEITHER RE-READ CONDITION
+    // MOVED.** The 9 node-lane witnesses were run in one node-lane run, `EXIT=0`, 106 tests —
+    // the same count as 2026-09-24 — none skipped, host quiet (load/core 0.17 before, 0.19
+    // after). The 7 `.e2e.` witnesses were NOT run: they need a local `coturn`, a real
+    // workerd or public ICE servers, and this re-read sent nothing off the host. `git log
+    // --since=2026-09-24` returns no commit touching any TURN, ICE or enrolment witness or
+    // source. Condition (1): nothing could have carried a real pair over a Cloudflare-issued
+    // credential, because no session has been run — no invite exists (no
+    // `39-PRE-INVITE-READING.md`, `OWNER-ACTIONS.md` unchanged since 2026-09-28). Condition
+    // (2): Phase 33's three objects are still absent — `HOST-06` is still unticked and owner
+    // act 2 is untaken. `GET /self` and the funnel were NOT read this time.
     id: 'NET-12',
     because: 'experiment-not-run',
-    reread: '2026-09-24',
+    reread: '2026-11-21',
     witnesses: [
       'packages/browser/src/ice-configuration-library.node.test.ts',
       'packages/browser/src/ice-configuration.test.ts',
@@ -1999,7 +2040,7 @@ const REREAD_REGISTER: readonly UnreadRow[] = [
   {
     id: 'AOT-03',
     because: 'experiment-not-run',
-    reread: '2026-09-27',
+    reread: '2026-11-21',
     witnesses: [
       'tools/aot/cross-host-lift.node.test.ts',
       'tools/aot/cross-host-workflow.node.test.ts',
@@ -2020,9 +2061,16 @@ const REREAD_REGISTER: readonly UnreadRow[] = [
     // was not read this time (no request was sent to the hosted node).
     // The witness passes on a quiet host (e2e lane with `funnel-probe`, 9 of 9). No phone
     // has opened the real link, so the row still lacks its own reading.
+    // **RE-READ 2026-11-21 at 45 days outstanding, bound 14 — the verdict does not move.**
+    // `39-PRE-INVITE-READING.md` still does not exist anywhere in the tree, and no commit
+    // has touched `OWNER-ACTIONS.md` since 2026-09-28; rows 12 (the Telegram remainder), 13
+    // and 14 are still open. No commit since 2026-10-07 touches the witness or
+    // `embedded-webview.ts`. The witness passes (e2e lane with `funnel-probe` and
+    // `seed-binary-join`, 7 of 7 of its own, `EXIT=0`). No real phone has opened the real
+    // link. The live funnel was not read (no request was sent to the hosted node).
     id: 'RUN-06',
     because: 'experiment-not-run',
-    reread: '2026-10-07',
+    reread: '2026-11-21',
     witnesses: ['packages/node/src/embedded-webview.e2e.test.ts'],
   },
   {
@@ -2037,9 +2085,14 @@ const REREAD_REGISTER: readonly UnreadRow[] = [
     // 11 and rule on publishing peer counts — rows 13 and 14 are untouched. The live funnel
     // was not read this time (no request was sent to the hosted node).
     // The checklist witness passes on a quiet host (with `switch-observation`, 54 of 54).
+    // **RE-READ 2026-11-21 at 45 days outstanding, bound 14 — the verdict does not move.**
+    // No invitation has been sent: `39-PRE-INVITE-READING.md` still does not exist, and no
+    // commit has touched `OWNER-ACTIONS.md` or the phase-39 directory since 2026-09-28. The
+    // checklist witness passes (node lane, 29 of 29 of its own, `EXIT=0`, host quiet). The
+    // invite half of the conjunction can only be shown when an invite goes out, and none has.
     id: 'RUN-01',
     because: 'experiment-not-run',
-    reread: '2026-10-07',
+    reread: '2026-11-21',
     witnesses: ['packages/node/src/go-no-go-checklist.node.test.ts'],
   },
   {
@@ -2055,9 +2108,15 @@ const REREAD_REGISTER: readonly UnreadRow[] = [
     // was not read this time (no request was sent to the hosted node).
     // Both witnesses pass on a quiet host (node lane 54 of 54 with the checklist; e2e lane
     // 9 of 9 with `embedded-webview`). No stage has been sent.
+    // **RE-READ 2026-11-21 at 45 days outstanding, bound 14 — the verdict does not move.**
+    // Row 14 of the run sequence in `OWNER-ACTIONS.md` is still open, no commit has touched
+    // that file since 2026-09-28, and `39-PRE-INVITE-READING.md` still does not exist. No
+    // commit since 2026-10-07 touches either witness. Both pass: `switch-observation` 25 of
+    // 25 in the node lane, `funnel-probe` 2 of 2 in the e2e lane, each `EXIT=0`. No stage has
+    // been sent. The live funnel was not read (no request was sent to the hosted node).
     id: 'RUN-07',
     because: 'experiment-not-run',
-    reread: '2026-10-07',
+    reread: '2026-11-21',
     witnesses: [
       'packages/node/src/funnel-probe.e2e.test.ts',
       'packages/node/src/switch-observation.node.test.ts',
@@ -2120,9 +2179,20 @@ const REREAD_REGISTER: readonly UnreadRow[] = [
     // bucket therefore stays `experiment-not-run`: what has not run is the schedule. The live
     // reading the row waits on is where it was — owner act 2 is still not taken and `HOST-06`
     // still reads *Not started*, so all of the above is three LOCAL stand-ins on one runner.
+    //
+    // **RE-READ 2026-11-21 at 52 days outstanding, bound 14 — the schedule arm is now proven;
+    // the verdict still does not move.** `gh run list --workflow=region-loss-drill.yml` shows
+    // seven `schedule` firings since the last re-read, every Monday from 2026-10-05 to
+    // 2026-11-16, all `success`. The log of the latest (run 43815372949) prints
+    // `head: 2dcbe6dd…`, the current tip of `develop`, so the named-ref fix holds. That is the
+    // repeated scheduled series the 2026-09-30 reading said was unproven. It is still a series
+    // against three LOCAL stand-ins: owner act 2 is untaken and `HOST-06` is still unticked,
+    // so no hosted relay has been taken out. The schedule witness passes (node lane, 16 of 16,
+    // `EXIT=0`). `region-loss-drill.e2e.test.ts` was NOT run locally; its evidence here is the
+    // CI runs above. The bucket stays `experiment-not-run`, because the live drill has not run.
     id: 'NET-15',
     because: 'experiment-not-run',
-    reread: '2026-09-30',
+    reread: '2026-11-21',
     witnesses: [
       'packages/cloudflare/src/region-loss-drill.e2e.test.ts',
       'packages/node/src/region-loss-drill-schedule.node.test.ts',
