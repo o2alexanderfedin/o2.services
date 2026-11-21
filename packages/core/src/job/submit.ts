@@ -2897,8 +2897,14 @@ export async function submitJob(
   // two callers that shard the same data into the same partitions derive the same id
   // however they built the values. See {@link jobIdOf}.
   const jobId = await jobIdOf(spec.moduleCid, inputCids)
-  const resumed = await resumeState(options.resumeFrom, blockstore, jobId, partitionCount)
-  if (!resumed.ok) return { ok: false, error: resumed.error }
+  const read = await resumeState(options.resumeFrom, blockstore, jobId, partitionCount)
+  if (!read.ok) return { ok: false, error: read.error }
+  // CAP-05: a network-reaching job carries nothing forward. It writes no checkpoint of its
+  // own, so any handle for its module and inputs came from a run that did not declare reach,
+  // and carrying that run's answer would report this job's shard as `agreed`. The handle is
+  // still read above, so one that is unreadable or names another job is refused by name;
+  // every shard then runs here, which the result shows as `generations >= 1` on each.
+  const resumed = networkReaching ? { ...read, carried: new Map<number, CarriedShard>() } : read
   const carried = resumed.carried
   // Explicit on both arms: the sentinel is a value the caller wrote, not an absence this
   // line inferred. Reading it as `!== undefined` would put the two back together — a
