@@ -18,11 +18,11 @@ affects:
   - "47-15 (the Javy replay figure)"
   - "47-25 (barrel audit: list below)"
 actuals:
-  size_chars_over_4: 15340  # added lines over a1f1a9ec..c275a4a7
+  size_chars_over_4: 15609  # added lines under packages/ over a1f1a9ec..77fb28df
   tasks: 3
-  commits: 3  # git rev-list --count a1f1a9ec..c275a4a7; this SUMMARY's docs commit is not counted
+  commits: 6  # git rev-list --count a1f1a9ec..77fb28df: 4 code commits and 2 docs commits; this file's last docs commit is not counted
 plan_head_before: a1f1a9ec4f7dcf7f1f879d92bfcb54b771a37e0c
-plan_head_after: c275a4a736581422deafe4c7a5ff3be771d37648
+plan_head_after: 77fb28df5f7d01f772cc14f112da79978020c4d0
 tech-stack:
   added: []
   patterns:
@@ -57,7 +57,7 @@ logged response. One replay costs about 0.08 to 0.10 ms on this host.**
 ## Performance
 
 - Started 2026-11-21T05:05:05Z, finished 2026-11-21T05:19:18Z (UTC; 2026-11-20 local)
-- 3 tasks, 3 task commits, 6 files
+- 3 tasks, 3 task commits and 1 fix commit (`77fb28df`), 6 files
 
 ## Accomplishments
 
@@ -69,8 +69,10 @@ logged response. One replay costs about 0.08 to 0.10 ms on this host.**
   with a session opened on an equal task that is a different object, the module fails at
   instantiation, and the reason names `fetch`.
   **Tracer gate:** the verify command was re-run after the commit. Node exited 0. The
-  browser lane exited 0 on chromium, firefox and webkit, so the legacy-EH fixture validates
-  and runs on Firefox too, which the research had not measured.
+  browser lane exited 0 on chromium, firefox and webkit (40 tests each). At that point the
+  legacy-EH fixture was only validated on Firefox. It first ran through the executor on all
+  three engines in Task 2's browser pass (63 tests each). The research had not measured
+  Firefox.
 - **Task 2, `b400f815`.** The swallowing guest returns the logged response and not 7. The
   twice-fetching guest is answered in call order: one compile, three instantiations,
   `hostCalls` 4. A session refusal ends the task after one run with the session's reason,
@@ -79,6 +81,9 @@ logged response. One replay costs about 0.08 to 0.10 ms on this host.**
   The boundary, adjacency and ordering probes all pass. Every refusal text is ASCII.
   A guest that imports the pair and never calls it runs once. A session that rejects ends
   the task and does not throw. Barrel lines are added.
+- **Fix, `77fb28df`.** A `request-malformed` detail can quote guest-chosen text: a header
+  name, or a decoder message about a key. `describeGuestFetchRefusal` now reduces that
+  detail to printable ASCII, and a new case sends a non-ASCII header name.
 - **Task 3, `c275a4a7`.** This commit adds the perf spec and records the measured figures
   in `guest-fetch.ts`'s docblock.
 
@@ -145,6 +150,7 @@ The command was `npx vitest run --project node packages/core/src/executor/wasm.t
 | P5 | `len > MAX_FETCH_REQUEST_BYTES` to `> ... + 1` | EXIT 1, 1 failed: the request-size probe |
 | P6 | `bytes > MAX_FETCH_LOG_BYTES` to `>=` | EXIT 1, 1 failed: the log-size probe |
 | P7 | `execMs +=` to `=` | EXIT 1, 1 failed: the summed guest-time case |
+| P8 | `printableAscii(refusal.detail)` to `refusal.detail` (after the fix) | EXIT 1, 1 failed / 63 passed: the non-ASCII header-name case |
 
 **One reading was not isolated at first.** P2 removed a line, and its scripted inverse
 could not find an empty string, so P2 stayed planted while P3 to P6 ran. Those first
@@ -173,6 +179,14 @@ without it, exits 1 because there is no such project. I measured with
 `O2_PERF=1 /usr/bin/time -p npx vitest run --project perf ...`, which exited 0 both times
 and printed the three medians.
 
+**3a. Task 1's verify needs `--reporter=verbose` to print the CAP-04 describe title.**
+The default reporter prints only file totals for a passing file. I read the title with
+`--reporter=verbose`.
+
+**3b. [Rule 2 - Security] A guest could shape non-ASCII text into a refusal (`77fb28df`).**
+The ASCII test fed only fixed strings, so it could not catch this. The detail is now
+reduced to printable ASCII. P8 shows that the new case fails without the reduction.
+
 **4. Additions beyond the named artifacts:** the `moduleFetching(requests, pages)` builder
 and `fetchRequestBytes` in fixtures. The four named fixtures could not reach the 17th fetch
 or the 65 536-byte request. Also new in `guest-fetch.ts` (off the barrel): `FetchLogEntry`,
@@ -197,7 +211,11 @@ per-task fetch pair as the one exception.
 - **The log-cap boundary through the executor uses a 66-page guest** with
   `maxOutputBytes` raised to 4 MiB, so that the guest can read and echo a response the size
   of the whole log. `MAX_FETCH_RESPONSE_BYTES` is not enforced here. That is 47-12's job.
-- **Full node lane: 3 red files, none attributed to this plan's code by measurement.**
+- **Full node lane: 3 red files, none attributed to this plan's code by measurement.
+  This contradicts the brief's reading that the lane is green at HEAD (273 passed of 278).
+  The lane now has 279 files. This plan added no file to it: `vitest list` shows the perf
+  file in neither the node list nor the browser list.** I took this reading before `77fb28df` and did not
+  repeat it.
   `/usr/bin/time -p npx vitest run --project node` gave EXIT 1: 3 failed / 271 passed /
   5 skipped (279 files), 4076 tests passed. real 132.41, user 1800.43, sys 515.77,
   `(user+sys)/real` 17.5.
@@ -214,13 +232,14 @@ per-task fetch pair as the one exception.
 
 - FOUND `packages/core/src/executor/guest-fetch.ts`
 - FOUND `packages/core/src/executor/guest-fetch.perf.test.ts`
-- FOUND commits `7a7d4648`, `b400f815` and `c275a4a7` as ancestors of HEAD
+- FOUND (`git merge-base --is-ancestor`) `7a7d4648`, `b400f815`, `c275a4a7`, `4fb68ead`,
+  `39f5a51d` and `77fb28df`. The `[ -f ]` check found both created files.
 - `grep -c "fetchSessions" wasm.ts` gives 5 (needed at least 2). `grep -c "export class FetchSessions"
   guest-fetch.ts` gives 1. `grep -c "MAX_FETCHES_PER_TASK" index.ts` gives 1.
   `grep -c "Measured 2026-" guest-fetch.ts` gives 1.
-- `npx tsc --noEmit -p .` exit 0. The node verify (wasm, mutation-guard, reachability-guard)
-  gave EXIT 0, 288/288. The browser verify gave EXIT 0 on chromium, firefox and webkit,
-  189/189. The perf verify (with `O2_PERF=1`) gave EXIT 0 and printed the three medians.
+- At `77fb28df`: `npx tsc --noEmit -p .` gave `EXIT=0`, read directly with no pipe. The
+  node verify (wasm, mutation-guard, reachability-guard) gave EXIT 0, 289/289. The browser
+  verify gave EXIT 0 on chromium, firefox and webkit, 192/192. The perf verify (with `O2_PERF=1`) gave EXIT 0 and printed the three medians.
 - The ledger's M16 (`wasm.ts`), SB4 (`fixtures.ts`) and J2 (`index.ts`) finds each still
   match once (mutation-guard green).
 - STATE.md, ROADMAP.md, REQUIREMENTS.md and config.json were not touched.
