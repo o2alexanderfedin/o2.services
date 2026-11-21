@@ -55,6 +55,11 @@
 // pulls in `@libp2p/webrtc`. `packages/cloudflare/src/workerd-shims.ts` is the precedent, and
 // its header records what the same mistake cost there.
 import '../src/ice-observer-install.ts'
+// 47-GAPS A10. A relative import, not the barrel, as the line above: this page is the
+// function's one caller outside its spec, and both are in `@o2/browser`. No other package needs
+// it, and a barrel export reached only from inside the `window.o2` literal would be one more
+// `global-object-hop` row (`reachability-dispositions.ts`) for a symbol nobody outside imports.
+import { nameRecordFromTab } from '../src/tab-api.ts'
 import {
   canonicalCid,
   checkpointsInto,
@@ -3480,35 +3485,26 @@ const api: TabApi = {
           ),
       ),
     ]
-    // DET-03/DATA-08. Rebuilt field by field rather than spread, and that is not style:
-    // this object arrived through structured cloning from whatever called
+    // DET-03/DATA-08. Read through `@o2/core`'s own decoder rather than spread, and that is
+    // not style: this object arrived through structured cloning from whatever called
     // `page.evaluate`, so its shape is whatever the harness sent and a spread would carry
-    // every extra property straight into a signed-payload comparison. Only `cid` changes
-    // form — it crossed as a string because a `CID` instance does not survive the clone;
-    // see `TabNameRecord`.
-    const moduleRecord = {
-      name: options.moduleRecord.name,
-      cid: CID.parse(options.moduleRecord.cid),
-      version: options.moduleRecord.version,
-      expiresAt: options.moduleRecord.expiresAt,
-      signer: options.moduleRecord.signer,
-      signature: options.moduleRecord.signature,
-      // Task #4. Named field by field for the SAME reason the five above are — a spread would
-      // carry whatever the harness attached — and present only when the sender sent one, so a
-      // record signed directly by an anchor still hashes exactly as it did before delegations
-      // existed. Its absence here is what turned every demo dispatch into `untrusted-signer`
-      // the first time the demo records became delegated: this list must name every field
-      // `payloadOf` hashes, and it named six of eight.
-      ...(options.moduleRecord.delegation === undefined
-        ? {}
-        : {
-            delegation: {
-              root: options.moduleRecord.delegation.root,
-              delegate: options.moduleRecord.delegation.delegate,
-              expiresAt: options.moduleRecord.delegation.expiresAt,
-              signature: options.moduleRecord.delegation.signature,
-            },
-          }),
+    // every extra property straight into a signed-payload comparison. `nameRecordFromTab`
+    // reads exactly the fields `payloadOf` hashes and no others.
+    //
+    // **It replaced a field-by-field rebuild, and that rebuild lost fields twice** — each
+    // time a field was added to the signed payload and not to its list. `delegation` first:
+    // its absence turned every demo dispatch into `untrusted-signer` the day the demo records
+    // became delegated (the list named six of eight). Then `wantsNetworkReach` and
+    // `wantedHosts` (47-GAPS A10): a declaring module crossed as a non-declaring one, refused
+    // as `bad-signature` wherever a signature is checked and run as non-declaring where none
+    // is. The decoder is the one list, and it refuses a malformed record by name here rather
+    // than handing every executor something that is not one.
+    const moduleRecord = nameRecordFromTab(options.moduleRecord)
+    if (moduleRecord === null) {
+      throw new Error(
+        'runJob: moduleRecord is not a well-formed name record (decodeNameRecord refused it); ' +
+          'nothing was dispatched',
+      )
     }
     // DATA-10, WIRE-03 — the shard label is the caller's, defaulting to public.
     //
@@ -3595,9 +3591,12 @@ const api: TabApi = {
     const manifest = result.manifests[0]
     if (manifest === undefined) throw new Error('unreachable: no manifest for the sole guard')
 
-    // CAP-05: no shard below is `network-attested`. `TabNameRecord` has no `wantsNetworkReach`
-    // field, so the record rebuilt above never declares reach, and `submitJob` reads the class
-    // off that record. Carrying the field is what would make these four reads renderers.
+    // CAP-05. A shard below CAN be `network-attested` since 47-GAPS A10: `TabNameRecord` now
+    // carries `wantsNetworkReach`, and `submitJob` reads the class off that record. The three
+    // per-shard vectors read such a shard as not agreed (-1, [], 0), which is what it is: one
+    // answer, never compared. `failures` skips it, because its entries are earlier attempts
+    // that did not answer, not reasons it did not agree. This report names the class nowhere;
+    // `complete` and `attestation` are `JobResult`'s own.
     return {
       complete: result.job.complete,
       partitions: result.job.shards.map((s) =>
@@ -3623,7 +3622,9 @@ const api: TabApi = {
       // distinction — `two-tabs.e2e.test.ts` reads the resolver's own wording out of
       // here rather than inferring it from a boolean that a flaky run also produces.
       failures: result.job.shards.flatMap((s) =>
-        s.verification.status === 'agreed' ? [] : [...s.verification.failures],
+        s.verification.status === 'agreed' || s.verification.status === 'network-attested'
+          ? []
+          : [...s.verification.failures],
       ),
       // `JobResult`'s own, as in `runColouring` above.
       attestation: result.job.attestation,

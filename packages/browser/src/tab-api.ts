@@ -7,7 +7,8 @@
  * error surfaces as a timeout.
  */
 
-import type { BrowserTally, ShardAttestation, ShardQuorum } from '@o2/core'
+import { decodeNameRecord } from '@o2/core'
+import type { BrowserTally, NameRecord, ShardAttestation, ShardQuorum } from '@o2/core'
 import type { EgressManifest } from '@o2/net'
 import type { FetchReport } from './gateway-module.ts'
 
@@ -24,6 +25,13 @@ import type { FetchReport } from './gateway-module.ts'
  * Field-for-field identical to `NameRecord` (`@o2/core`) apart from `cid`. Deliberately
  * not derived from it with a mapped type — the point of this interface is that it is the
  * *transport* shape, and a reader tracing a refusal needs to see what actually crossed.
+ *
+ * **It is the parsed form of `encodeNameRecord`'s text**, field for field: `cid` as a string
+ * and `delegation` as four plain fields are exactly how that encoder writes them. So the page
+ * reads one back through {@link nameRecordFromTab}, which is `decodeNameRecord`, and never
+ * through a list of fields of its own. A list of its own is how this shape lost fields twice:
+ * `delegation` first ("named six of eight", `demo/main.ts`), then the two reach fields below
+ * (47-GAPS A10).
  */
 export interface TabNameRecord {
   readonly name: string
@@ -52,6 +60,40 @@ export interface TabNameRecord {
     readonly expiresAt: number
     readonly signature: string
   }
+  /**
+   * CAP-01. The module declares that it wants network reach — 47-GAPS A10.
+   *
+   * **Inside the signature**, like {@link delegation}: `payloadOf` hashes it, so a record that
+   * declares and crosses without it is not the record that was signed. Before this field
+   * existed a declaring module crossed as a non-declaring one: refused as `bad-signature`
+   * where a signature is checked, and run as non-declaring where none is.
+   */
+  readonly wantsNetworkReach?: true
+  /**
+   * CAP-03. The hosts the module declares, in the canonical form `signName` stored (sorted,
+   * de-duplicated, lower-case). Inside the signature, and valid only beside
+   * {@link wantsNetworkReach}. Carried as sent: {@link nameRecordFromTab} refuses a list that
+   * is not already canonical rather than repairing it, because a repaired list is a payload
+   * the publisher never signed.
+   */
+  readonly wantedHosts?: readonly string[]
+}
+
+/**
+ * The `NameRecord` a {@link TabNameRecord} stands for, or `null` when it is not one — 47-GAPS A10.
+ *
+ * `decodeNameRecord` from `@o2/core`, over the record's JSON text, and nothing else. The two
+ * shapes are one encoding (see {@link TabNameRecord}), so the decoder that reads a record from
+ * a file reads this one too, with every field `payloadOf` hashes and with that decoder's own
+ * refusals: a malformed field, a `wantsNetworkReach` other than `true`, a `wantedHosts`
+ * without it or not in canonical form. Properties the caller attached beyond those fields
+ * are not read, which is what the page's old field-by-field rebuild was for.
+ *
+ * **Decoding does not verify**, as `decodeNameRecord` says of itself: the signature is
+ * `SignedNameResolver.accept`'s question, asked by every executor the job reaches.
+ */
+export function nameRecordFromTab(record: TabNameRecord): NameRecord | null {
+  return decodeNameRecord(JSON.stringify(record))
 }
 
 /** What a completed job looks like from outside the tab. */
