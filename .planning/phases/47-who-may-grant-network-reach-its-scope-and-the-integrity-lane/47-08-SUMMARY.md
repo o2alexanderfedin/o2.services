@@ -24,7 +24,7 @@ key-files:
 decisions:
   - "The e2e tabs are driven through packages/browser/harness/capability.html, not the demo page: window.o2 keeps its node private, and exposing openAppEndpoint on it would be a production hook. cold-start-seed-race.e2e.test.ts is the precedent"
   - "The page modules are loaded with a string evaluate, because Vitest rewrites import() inside a function passed to page.evaluate"
-  - "The 96 KiB + 13 B echo body is kept for the egress frame match, but the spec states it is NOT a proof of a direct path: measured, libp2p dials a new WebRTC connection rather than use a held circuit"
+  - "The 96 KiB + 13 B echo body is kept for the egress frame match, but the spec states it is NOT a proof of a direct path: measured, with only the circuit held, a new unlimited WebRTC connection was present after the exchange (which dial opened it was not read)"
 metrics:
   duration: "no start time was recorded; base commit 0eb9a57d 22:07:44 to last code commit 7df38374 22:19:15 is 11 min 31 s, local, 2026-11-20; plus two full node lanes and this summary"
   completed: 2026-11-20
@@ -64,16 +64,15 @@ changed.
 |------|---------|------|--------|
 | e2e | `npx vitest run --project e2e packages/node/src/app-endpoint-webrtc.e2e.test.ts` | 0 | `Tests 1 passed (1)`. The describe title `APP-01 - two browser nodes on /spic/rpc/1.0.0 over direct WebRTC (o2 #60)` is in the output. Wall clock 3.87 s on the first run |
 | browser | `npx vitest run --project browser packages/browser/src/app-endpoint.browser.test.ts` | 0 | `Tests 6 passed (6)`: `browser (chromium)`, `browser (webkit)` and `browser (firefox)`, 2 tests each |
-| tsc | `npx tsc --noEmit -p .` | 0 | no output. `--listFilesOnly` includes the e2e file |
+| tsc, at HEAD after both code commits | `npx tsc --noEmit -p .` | 0 | no output. `--listFilesOnly` includes both new files. (An earlier run, before Task 2 existed, was also EXIT=0) |
 | node, full, run 1 | `npx vitest run --project node` | **1** | `1 failed / 4102 passed / 45 skipped (4148)`, 118.50 s. The red is `enrollment-cost.node.test.ts`, "refuses by name past its stated budget…", 86387 ms: `agent … exited early with 1: … enrollment … failed (unreachable): provider unreachable` |
 | node, that spec alone | `npx vitest run --project node packages/node/src/enrollment-cost.node.test.ts` | 0 | `Tests 3 passed (3)`. The same case took 14037 ms |
 | node, full, run 2 (final) | `npx vitest run --project node` | **1** | `1 failed / 4101 passed / 46 skipped (4148)`, 117.68 s. The red is the known flake `fs-blockstore.node.test.ts`, "does not count the identity, provider or certificate files as blocks": `Test timed out in 5000ms` |
 | node, that spec alone | `npx vitest run --project node packages/node/src/fs-blockstore.node.test.ts` | 0 | `Tests 6 passed (6)` |
 
 **The final full node lane is not green.** Each full run had a different single red, and each of
-those specs passed alone. Neither new file runs in the `node` lane. A `.browser.` and a `.e2e.`
-file are outside the lane's include, and `vitest.config.ts` says that `relative()` filters `.e2e.`
-out of `NODE_PROJECT_FILES`. So I attribute both reds to load, but I did not measure that. Host
+those specs passed alone. Neither new file runs in the `node` lane. Measured: `grep -c` for `app-endpoint-webrtc` and
+`app-endpoint.browser` in both full-lane logs gives 0 and 0. So I attribute both reds to load, but I did not measure that. Host
 conditions: run 1 load/core 0.40 to 1.78, run 2 1.01 to 2.01 (ceiling 4.00), `(user+sys)/real`
 about 19.9 and 19.7. The skipped count also moved between the two runs (45 vs 46). I did not look
 into why.
@@ -98,14 +97,17 @@ into why.
 ## Plants (each one was watched red, then restored by its exact inverse and checked with `cmp`)
 
 Before each plant I took a snapshot of the file. After each restore, `cmp` against that snapshot
-printed nothing.
+printed nothing. P1 to P3 ran on a draft from before two later edits to the spec: the docblock
+correction below, and the `after` log line. Those edits only moved line numbers. No assertion
+changed after the plants, so the line numbers in this table are re-read from `52fc2bcc`. The
+failure printed `:269` and `:303`, which are draft line numbers.
 
 | # | Plant | Spec | Observed |
 |---|-------|------|----------|
 | P1 | `browser-node.ts`: `new RpcEndpoint(this.egress.tap(admitted), options)` changed to `new RpcEndpoint(admitted, options)` | e2e | EXIT=1, `AssertionError: expected 7 to be greater than 7` (the manifest-growth assertion) |
-| P2 | `browser-node.ts` `openAppEndpoint`: `return rpc` changed to `return this.rpc` | e2e | EXIT=1, `expected true to be false` at `:269`, `opened.isFabricRpc` |
+| P2 | `browser-node.ts` `openAppEndpoint`: `return rpc` changed to `return this.rpc` | e2e | EXIT=1, `expected true to be false`, the `opened.isFabricRpc` assertion (`:275` in `52fc2bcc`) |
 | P2b | P2, plus the `isFabricRpc` assertion commented out in the spec (**not isolated**, two edits) | e2e | EXIT=1, the exec assertion: received `{ kind: null, ok: false, reason: 'not an exec reply' }`. The app's echo handler had replaced the fabric handler, which is the defect #60 describes |
-| P3 | spec: `closeLimitedTo` changed to close the **unlimited** connections (`!==` to `===`) | e2e | EXIT=1, `expected true to be false` at `:303`: the held connection is now `limited: true`, a `/p2p-circuit/p2p/...` address |
+| P3 | spec: `closeLimitedTo` changed to close the **unlimited** connections (`!==` to `===`) | e2e | EXIT=1, `expected true to be false`, the first `connection.limited` loop (`:309` in `52fc2bcc`): the held connection is now `limited: true`, a `/p2p-circuit/p2p/...` address |
 | P4 | P3, plus the three `limited`/`/webrtc` assertion lines commented out (**not isolated**) | e2e | **EXIT=0.** See the finding below |
 | P5 | `browser-node.ts`: `startsWith('/o2/')` narrowed to `startsWith('/o2/x')` | browser | EXIT=1, refusal case red on all 3 engines: `expected DuplicateProtocolHandlerError: Handler al… to be an instance of AppProtocolRefusedError` |
 | P6 | `browser-node.ts`: the `this.#apps.has(protocol)` guard changed to `if (false)` | browser | EXIT=1, the second-open case red on all 3 engines, the same `DuplicateProtocolHandlerError` text |
@@ -114,12 +116,16 @@ printed nothing.
 **Finding from P4: the 64 KiB relay limit gives no second proof here.** I chose the body size so
 that a circuit could not carry it (the shipped relay limit is 128 KiB over both directions). With
 only the circuit held and the connection assertions off, the echo still completed. The reading
-after the exchange explains why. B and A each held a **new** unlimited `/webrtc` connection beside
-the circuit. libp2p's `findExistingConnection` skips limited connections, so the dial for the app
-stream made a new direct connection rather than use the circuit. So in no run did the body cross a
-circuit, and the claim "direct" rests on the two connection readings. I corrected the spec's
+after the exchange shows that B and A each held a **new** unlimited `/webrtc` connection beside
+the circuit. I did not measure which dial opened it. The fabric exec also ran before the app
+request, so the exec could have opened it. libp2p's `findExistingConnection` skips limited
+connections, which is consistent with what the reading shows. So no run is known to have sent the
+body over a circuit, and the claim "direct" rests on the two connection readings. I corrected the spec's
 docblock to say this. Before the correction it said an echo of that size "cannot complete over a
-circuit". That sentence was never committed.
+circuit". That sentence was never committed. The committed docblock gives the cause as libp2p not opening a stream on a
+limited connection when it can dial an unlimited one. That cause comes from reading
+`findExistingConnection` in `node_modules/libp2p/dist/src/connection-manager/utils.js`, not from a
+measurement.
 
 ## Deviations from Plan
 
