@@ -1,9 +1,13 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { MemoryBlockstore } from '../blockstore/memory.ts'
 import { encodeCanonical } from '../canonical/encode.ts'
 import type { ComputeThread, Task } from '../ports.ts'
 import { hostCoreCount } from './core-count.ts'
+import { MODULE_FETCHES_ONCE } from './fixtures.ts'
+import { FetchSessions } from './guest-fetch.ts'
+import type { FetchSession, FetchStep, GuestFetchRequest, GuestFetchResponse } from './guest-fetch.ts'
 import { DEFAULT_TASK_DEADLINE_MS, WorkerExecutor } from './worker-executor.ts'
+import { runTask } from './task-run.ts'
 import type { WorkerTaskRequest, WorkerTaskResponse } from './task-run.ts'
 
 /**
@@ -619,5 +623,126 @@ describe('the pool runs as many tasks at once as the host has cores, and no more
     // constant somebody typed.
     expect(executor.maxThreads).toBe(hostCoreCount())
     expect(executor.maxThreads).toBeGreaterThanOrEqual(1)
+  })
+})
+
+/**
+ * A thread that runs `runTask` in this process, across a structured clone each way, so the
+ * request and the response cross the same kind of boundary a real worker's do. It answers on
+ * its own, and a killed thread stays silent, as a terminated worker does.
+ */
+function inProcessThread(now?: () => number): ComputeThread & {
+  readonly posted: readonly WorkerTaskRequest[]
+  readonly answered: readonly WorkerTaskResponse[]
+  kills: number
+} {
+  const posted: WorkerTaskRequest[] = []
+  const answered: WorkerTaskResponse[] = []
+  let onResponse: ((response: WorkerTaskResponse) => void) | null = null
+  let killed = false
+  return {
+    posted,
+    answered,
+    kills: 0,
+    post: (request) => {
+      posted.push(request)
+      void runTask(structuredClone(request), now).then((response) => {
+        if (killed) return
+        answered.push(response)
+        onResponse?.(structuredClone(response))
+      })
+    },
+    onResponse: (handler) => {
+      onResponse = handler
+    },
+    onError: () => {},
+    kill(): void {
+      killed = true
+      this.kills += 1
+    },
+  }
+}
+
+const responseOf = (text: string): GuestFetchResponse => ({
+  status: 200,
+  headers: { 'content-type': 'text/plain' },
+  body: new TextEncoder().encode(text),
+})
+
+/** A session that answers with `answer(request, i)` and keeps what it was asked. */
+function recordingSession(answer: (request: GuestFetchRequest, i: number) => FetchStep | Promise<FetchStep>): {
+  readonly session: FetchSession
+  readonly asked: GuestFetchRequest[]
+} {
+  const asked: GuestFetchRequest[] = []
+  return {
+    asked,
+    session: {
+      fetch: async (request) => {
+        asked.push(request)
+        return answer(request, asked.length - 1)
+      },
+    },
+  }
+}
+
+/** A task whose module block is a real guest, stored where `WorkerExecutor` reads it. */
+async function seededGuest(moduleBytes: Uint8Array<ArrayBuffer>, partitionIndex = 0): Promise<{
+  readonly blockstore: MemoryBlockstore
+  readonly task: Task
+}> {
+  const blockstore = new MemoryBlockstore()
+  const moduleCid = await blockstore.put(moduleBytes)
+  const inputCid = await blockstore.put(new Uint8Array([0xa0]) as Uint8Array<ArrayBuffer>)
+  return { blockstore, task: { moduleCid, inputCid, partitionIndex, partitionCount: 4 } }
+}
+
+describe('CAP-04 - a guest on a compute thread fetches by replay', () => {
+  it('fetches once through the calling thread’s session, in two posts to one thread', async () => {
+    const { blockstore, task } = await seededGuest(MODULE_FETCHES_ONCE)
+    const thread = inProcessThread()
+    const sessions = new FetchSessions()
+    const { session, asked } = recordingSession(() => ({ kind: 'response', response: responseOf('one') }))
+    sessions.open(task, session)
+    const executor = new WorkerExecutor({ nodeId: 'tab', blockstore, createThread: () => thread, fetchSessions: sessions })
+
+    const outcome = await executor.execute(task)
+
+    expect(outcome.ok, outcome.ok ? '' : outcome.reason).toBe(true)
+    if (!outcome.ok) return
+    expect(outcome.output).toStrictEqual(responseOf('one'))
+    // The first post unwound at the fetch and came back `needs-fetch`; the second ran over
+    // the logged response. ComputeThread stayed one request, one response per post.
+    expect(thread.posted.length).toBe(2)
+    expect(thread.answered.map((r) => r.ok)).toStrictEqual(['needs-fetch', true])
+    expect(thread.posted[0]?.fetchLog).toStrictEqual([])
+    expect(thread.posted[1]?.fetchLog?.length).toBe(1)
+    expect(asked).toStrictEqual([
+      { url: 'https://reach.o2.test/one', method: 'GET', headers: {}, body: new Uint8Array(0) },
+    ])
+    expect(executor.started).toBe(1)
+  })
+
+  it('refuses the same module at instantiation, naming the import, when the task has no session', async () => {
+    const { blockstore, task } = await seededGuest(MODULE_FETCHES_ONCE)
+    const sessions = new FetchSessions()
+    // Opened on an equal task that is a different object: not this task's session.
+    sessions.open({ ...task }, recordingSession(() => ({ kind: 'response', response: responseOf('one') })).session)
+    for (const fetchSessions of [undefined, sessions]) {
+      const thread = inProcessThread()
+      const executor = new WorkerExecutor({
+        nodeId: 'tab',
+        blockstore,
+        createThread: () => thread,
+        ...(fetchSessions === undefined ? {} : { fetchSessions }),
+      })
+      const outcome = await executor.execute(task)
+      expect(outcome.ok).toBe(false)
+      if (outcome.ok) return
+      expect(outcome.reason).toMatch(/^instantiation failed: .*fetch/)
+      // No log was posted, so the guest was offered the four-function ABI alone.
+      expect(thread.posted.length).toBe(1)
+      expect(thread.posted[0]?.fetchLog).toBeUndefined()
+    }
   })
 })

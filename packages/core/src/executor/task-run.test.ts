@@ -172,7 +172,7 @@ describe('runTask — the thread counts the guest’s host calls and memory and 
     // The metered fixture: 7 host calls, memory grown from 1 page to 3.
     const response = await runTask({ ...SUCCEEDS, moduleBytes: MODULE_METERED })
     expect(response.ok).toBe(true)
-    if (!response.ok) return
+    if (response.ok !== true) return
     expect(response.hostCalls).toBe(7)
     expect(response.peakMemoryPages).toBe(3)
   })

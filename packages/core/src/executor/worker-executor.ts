@@ -73,8 +73,11 @@ import type {
   Task,
 } from '../ports.ts'
 import { hostCoreCount } from './core-count.ts'
+import { describeGuestFetchRefusal, parseGuestFetchRequest } from './guest-fetch.ts'
+import type { FetchLogEntry, FetchSession, FetchSessions } from './guest-fetch.ts'
 import { assertMemoryCap } from './guest-memory.ts'
-import type { WorkerTaskRequest } from './task-run.ts'
+import type { WorkerTaskRequest, WorkerTaskResponse } from './task-run.ts'
+import { answerFetch } from './wasm.ts'
 
 /**
  * How long one task may hold its thread.
@@ -111,12 +114,41 @@ export interface WorkerExecutorOptions {
    * the OS figure rather than the runtime's.
    */
   readonly maxThreads?: number
+  /**
+   * The open fetch sessions, CAP-04 - `WasmExecutorOptions.fetchSessions`, on the compute
+   * thread. A task found here, by object, is posted with a fetch log and run by
+   * trap-and-replay: the thread answers `needs-fetch`, this side asks the session, appends
+   * the answer and posts the task again to the same thread. Any other task is posted with no
+   * log, and its guest sees the four-function ABI alone. Absent means no task fetches.
+   */
+  readonly fetchSessions?: FetchSessions
+}
+
+/**
+ * A task run by trap-and-replay: its session, the log so far, and the request every post of
+ * it re-sends with the log replaced.
+ */
+interface Replaying {
+  readonly session: FetchSession
+  readonly log: FetchLogEntry[]
+  readonly request: WorkerTaskRequest
 }
 
 interface Pending {
   readonly resolve: (outcome: ExecutionOutcome) => void
   readonly timer: ReturnType<typeof setTimeout>
+  /** Present only for a task with a fetch session. */
+  readonly replaying: Replaying | undefined
+  /** Guest time of this task's discarded runs, which the final response's figure is added to. */
+  discardedMs: number
 }
+
+/**
+ * Replay ids, unique across every `WorkerExecutor` in this realm rather than per executor
+ * like task ids, so the key of a thread's compiled-Module cache cannot name another task's
+ * Module even where two executors' threads share one realm, as the in-process specs do.
+ */
+let nextReplay = 0
 
 /** A task that has a deadline running but no thread yet. */
 interface Queued {
@@ -132,6 +164,7 @@ export class WorkerExecutor implements Executor {
   readonly #maxMemoryPages: number | undefined
   readonly #deadlineMs: number
   readonly #maxThreads: number
+  readonly #fetchSessions: FetchSessions | undefined
   readonly #pending = new Map<number, Pending>()
   /** Every thread this executor is responsible for. Its size IS the thread count. */
   readonly #live = new Set<ComputeThread>()
@@ -161,6 +194,7 @@ export class WorkerExecutor implements Executor {
       options.maxMemoryPages === undefined ? undefined : assertMemoryCap(options.maxMemoryPages)
     this.#deadlineMs = options.deadlineMs ?? DEFAULT_TASK_DEADLINE_MS
     this.#maxThreads = maxThreads
+    this.#fetchSessions = options.fetchSessions
   }
 
   /** The pool's bound — the host's core count unless the caller said otherwise. */
@@ -213,14 +247,29 @@ export class WorkerExecutor implements Executor {
     return thread
   }
 
-  #receive(thread: ComputeThread, response: Parameters<Parameters<ComputeThread['onResponse']>[0]>[0]): void {
-    // Only free the thread if this response is the task it is actually holding. A late
-    // answer for a task already expired must not hand back a thread that was discarded
-    // with it, which would put a killed thread into the idle list.
-    if (this.#running.get(response.id) === thread) {
-      this.#running.delete(response.id)
+  /**
+   * Free `thread` if it is the one holding task `id`. A late answer for a task already
+   * expired must not hand back a thread that was discarded with it, which would put a
+   * killed thread into the idle list.
+   */
+  #release(id: number, thread: ComputeThread): void {
+    if (this.#running.get(id) === thread) {
+      this.#running.delete(id)
       if (this.#live.has(thread)) this.#idle.push(thread)
     }
+  }
+
+  #receive(thread: ComputeThread, response: WorkerTaskResponse): void {
+    if (response.ok === 'needs-fetch') {
+      // The thread stays with the task: it holds the compiled Module, and the next post
+      // must land where it was compiled. So nothing is released and nothing drains.
+      this.#fetchFor(thread, response.id, response.request, response.execMs)
+      return
+    }
+    // Read before `#settle` deletes the entry: the guest time of the runs this task
+    // discarded for a fetch, zero for a task that never fetched.
+    const discardedMs = this.#pending.get(response.id)?.discardedMs ?? 0
+    this.#release(response.id, thread)
     if (!response.ok) {
       this.#settle(response.id, { ok: false, reason: response.reason })
     } else {
@@ -230,8 +279,9 @@ export class WorkerExecutor implements Executor {
           output: decodeCanonical(response.outputBytes),
           fuelUsed: response.fuelUsed,
           // The thread's reading, forwarded. Not re-measured here: this side's clock
-          // would count the queue and the `postMessage` hop as the guest's time.
-          execMs: response.execMs,
+          // would count the queue and the `postMessage` hop as the guest's time. With
+          // replays, the sum of every run's reading, and never the fetch waits.
+          execMs: discardedMs + response.execMs,
           // Counted on the thread that ran the guest, and forwarded as counted.
           hostCalls: response.hostCalls,
           peakMemoryPages: response.peakMemoryPages,
@@ -247,6 +297,62 @@ export class WorkerExecutor implements Executor {
         })
       }
     }
+    this.#drain()
+  }
+
+  /**
+   * A thread's run asked for a fetch: send it through the task's session and post the task
+   * again, with the answer appended, to the same thread.
+   *
+   * Never rejects - it hangs off a synchronous message handler. Every way the fetch can end
+   * the task on this side (the session refuses or rejects, the response does not encode, the
+   * log cap, a request that does not parse) settles the task with the inline executor's own
+   * text and gives the thread back. The deadline, a thread error or Stop can each land while
+   * the session is awaited, so the task is re-checked after the await, and a task that has
+   * gone is not posted again.
+   *
+   * No timer is armed here. The deadline was armed once, in {@link execute}, and a re-post
+   * never passes back through it, so a slow fetch spends the task's one budget.
+   */
+  #fetchFor(thread: ComputeThread, id: number, requestBytes: Uint8Array<ArrayBuffer>, execMs: number): void {
+    const waiting = this.#pending.get(id)
+    if (waiting === undefined || this.#running.get(id) !== thread) return
+    waiting.discardedMs += execMs
+    const replaying = waiting.replaying
+    if (replaying === undefined) {
+      this.#end(id, thread, 'the compute thread asked for a fetch for a task that was offered none')
+      return
+    }
+    void (async () => {
+      let unanswered: string | null
+      try {
+        // Parsed again here: the request crossed from the thread, and is the guest's bytes.
+        const parsed = parseGuestFetchRequest(requestBytes)
+        unanswered = parsed.ok
+          ? await answerFetch(replaying.session, { bytes: requestBytes, request: parsed.request }, replaying.log)
+          : describeGuestFetchRefusal({ kind: 'request-malformed', detail: parsed.detail })
+      } catch (cause) {
+        unanswered = `fetch session failed: ${cause instanceof Error ? cause.message : String(cause)}`
+      }
+      if (this.#pending.get(id) !== waiting || this.#running.get(id) !== thread) return
+      if (unanswered !== null) {
+        this.#end(id, thread, unanswered)
+        return
+      }
+      try {
+        thread.post({ ...replaying.request, fetchLog: [...replaying.log] })
+      } catch (cause) {
+        this.#end(id, thread, `the task could not be posted again to its thread: ${
+          cause instanceof Error ? cause.message : String(cause)
+        }`)
+      }
+    })()
+  }
+
+  /** End task `id` on this side with `reason`, give its thread back and run what is queued. */
+  #end(id: number, thread: ComputeThread, reason: string): void {
+    this.#release(id, thread)
+    this.#settle(id, { ok: false, reason })
     this.#drain()
   }
 
@@ -308,6 +414,10 @@ export class WorkerExecutor implements Executor {
   async execute(task: Task): Promise<ExecutionOutcome> {
     if (this.#terminated) return { ok: false, reason: 'executor stopped' }
 
+    // Looked up once, on this task object. A session opened for an equal task built
+    // elsewhere is not found, which is the property `FetchSessions` exists for.
+    const session = this.#fetchSessions?.get(task)
+
     const moduleBytes = await this.#blockstore.get(task.moduleCid)
     if (moduleBytes === undefined) {
       return { ok: false, reason: `module block missing: ${task.moduleCid.toString()}` }
@@ -333,7 +443,10 @@ export class WorkerExecutor implements Executor {
       partitionCount: task.partitionCount,
       ...(this.#maxOutputBytes === undefined ? {} : { maxOutputBytes: this.#maxOutputBytes }),
       ...(this.#maxMemoryPages === undefined ? {} : { maxMemoryPages: this.#maxMemoryPages }),
+      // An empty log on the first post: its presence offers the guest the fetch pair.
+      ...(session === undefined ? {} : { fetchLog: [], replay: nextReplay++ }),
     }
+    const replaying: Replaying | undefined = session === undefined ? undefined : { session, log: [], request }
 
     return new Promise<ExecutionOutcome>((resolve) => {
       // The entry and its deadline are created in one statement, so "a pending task
@@ -346,7 +459,7 @@ export class WorkerExecutor implements Executor {
       // queued task overrun that budget with nothing to report — NET-10's argument
       // applied to time.
       const timer = setTimeout(() => this.#expire(id), this.#deadlineMs)
-      this.#pending.set(id, { resolve, timer })
+      this.#pending.set(id, { resolve, timer, replaying, discardedMs: 0 })
       this.#dispatch(id, request)
     })
   }
