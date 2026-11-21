@@ -5860,6 +5860,17 @@ describe('CAP-05 - a network-reaching result is network-attested, never agreed',
     expect(total(reaching.commits)).toBe(0)
     expect(total(reaching.calls)).toBe(1)
     expect((reaching.job.shards[0] as ShardResult).verification.status).toBe('network-attested')
+    // 47-GAPS A7, 2026-11-21. Two mechanisms keep a declaring shard out of the ceremony, and each
+    // assertion here is carried by one of them, measured by planting each alone:
+    // - placement asks for one node (`placedRedundancy`). This line carries it: forced to
+    //   `spec.redundancy`, the first generation is placed on all three and `attempted` has three,
+    //   while every other assertion stays green, because `runOn` still runs only `chosen[0]`;
+    // - `runOn`'s early return carries `calls` and `status`: without it the one placed node runs
+    //   `executeVerified`, agrees at 1 of 3, and the shard is re-placed twice (`calls` 3).
+    // `commits` is 0 under either plant alone, because the ceremony needs two chosen executors
+    // and only the first mechanism can supply them. It goes red only with both planted, which is
+    // recorded as one compound reading, not as a proof of either.
+    expect((reaching.job.shards[0] as ShardResult).attempted).toHaveLength(1)
   })
 
   it('records no checkpoint for a network-attested shard, and a resume never carries one forward', async () => {
