@@ -11,6 +11,7 @@ import { createLibp2p } from 'libp2p'
 import type { Libp2p } from '@libp2p/interface'
 import { afterEach, describe, expect, it } from 'vitest'
 import { RELAY_DATA_LIMIT_BYTES, Libp2pTransport } from '@o2/libp2p'
+import type { Libp2pTransportOptions } from '@o2/libp2p'
 // Test-only relative import — see the note in packages/net/src/distributed.test.ts.
 // `relayedBudgetPerDirection` is deliberately off the `@o2/libp2p` barrel (its only
 // consumer is inside that package), and this file is where the derivation is proved.
@@ -52,16 +53,22 @@ import { FabricNode } from './fabric-node.ts'
  *
  * ## The framing hazard, which is why the boundary assertions are on **content**
  *
- * This transport's message boundary is *the stream ended* — one message per stream, no
- * length prefix (`libp2p-transport.ts`'s header says so). A premature clean end is
- * therefore indistinguishable from a complete message, and that is not hypothetical
- * here: when the relay cuts the circuit mid-echo, the short remainder is dispatched to
- * the application as a whole message and `refusedInbound` stays 0. Measured
- * 2026-09-02 — at 64 KiB each way the echo arrived as 49 152 bytes, at 63 KiB as 0
- * bytes, both reported complete. **So "did a reply arrive" is a question the cut
- * answers yes to**, and a boundary case resting on it would be green on the failure it
- * exists to catch. Every assertion below is on the bytes, and on whether the circuit
- * survived.
+ * **On `/o2/rpc/2.0.0` (Phase 47.1) a cut is a named truncation.** Each message is one
+ * length-prefixed frame, so a stream that ends before the declared length is refused as
+ * `InboundTruncated`, counted in `refusedTruncated`, and never delivered. Measured
+ * 2026-11-21, three runs each: the relay's cut of the 63 KiB and the 64 KiB echo read
+ * `refusedTruncated` 1, `refusedInbound` 0, `refusedOverBudget` 0 and nothing delivered
+ * at `a`, every run.
+ *
+ * **On `/o2/rpc/1.0.0` the old reading stands**, and it is that id's stated limit
+ * (D-07): its message boundary is *the stream ended*, so a premature clean end is
+ * indistinguishable from a complete message. When the relay cuts the circuit mid-echo,
+ * the short remainder is dispatched as a whole message and `refusedInbound` stays 0.
+ * Measured 2026-09-02 — at 64 KiB each way the echo arrived as 49 152 bytes, at 63 KiB
+ * as 0 bytes, both reported complete. **So "did a reply arrive" is a question the cut
+ * answers yes to on that id**, and a boundary case resting on it would be green on the
+ * failure it exists to catch. That is why the content assertions stay on bytes, and why
+ * the old-id case below keeps them.
  *
  * ## Proved able to fail — three plants, each watched red and restored `cmp`-clean
  *
@@ -131,8 +138,13 @@ async function relayingNode(): Promise<FabricNode> {
   return node
 }
 
-/** A peer with no address of its own — reachable only through the relay it dials. */
-async function circuitPeer(relayAddress: string): Promise<Peer> {
+/**
+ * A peer with no address of its own — reachable only through the relay it dials.
+ *
+ * `options` reach `Libp2pTransport.start`; the `/o2/rpc/1.0.0` case below passes
+ * `rpcVersions: 'v1-only'` to stand up a pair of an older build.
+ */
+async function circuitPeer(relayAddress: string, options: Libp2pTransportOptions = {}): Promise<Peer> {
   const libp2p = await createLibp2p({
     addresses: { listen: ['/p2p-circuit'] },
     transports: [webSockets(), circuitRelayTransport()],
@@ -140,7 +152,7 @@ async function circuitPeer(relayAddress: string): Promise<Peer> {
     streamMuxers: [yamux()],
     services: { identify: identify() },
   })
-  const transport = await Libp2pTransport.start(libp2p)
+  const transport = await Libp2pTransport.start(libp2p, options)
   const received: Uint8Array[] = []
   transport.onMessage((_from, message) => {
     received.push(message)
@@ -209,12 +221,14 @@ function sameBytes(a: Uint8Array, b: Uint8Array): boolean {
 }
 
 /** One relayed pair, already connected, with `b` echoing. */
-async function relayedPair(): Promise<{ a: Peer; b: Peer; relay: FabricNode }> {
+async function relayedPair(
+  options: Libp2pTransportOptions = {},
+): Promise<{ a: Peer; b: Peer; relay: FabricNode }> {
   const relay = await relayingNode()
   const address = relay.browserDialableAddrs[0]
   if (address === undefined) throw new Error('the relay bound no browser-dialable address')
-  const a = await circuitPeer(address)
-  const b = await circuitPeer(address)
+  const a = await circuitPeer(address, options)
+  const b = await circuitPeer(address, options)
   const circuit = await until(
     () => b.libp2p.getMultiaddrs().map(String).find((s) => s.includes('/p2p-circuit')),
     30_000,
@@ -331,16 +345,78 @@ describe('NET-13 — the relayed budget is one counter, spent by both directions
     expect(b.received).toHaveLength(1)
     expect(sameBytes(b.received[0]!, sent)).toBe(true)
 
-    // And the echo did not. Asserted on content, so a short-but-clean delivery — which
-    // is what actually happens — cannot satisfy it.
+    // And the echo did not, and on `/o2/rpc/2.0.0` nothing short was delivered in its
+    // place: the cut is a named truncation at `a` (Phase 47.1, D-03). The weakness this
+    // block used to pin — a short echo dispatched as whole with no refusal counted — is
+    // the old id's stated limit, pinned by the `/o2/rpc/1.0.0` case below.
+    expect(a.received).toEqual([])
+    await until(() => a.transport.refusedTruncated >= 1, 30_000, 'a to refuse the cut echo as truncated')
+    expect(a.transport.refusedTruncated).toBeGreaterThanOrEqual(1)
+    expect(a.transport.refusedInbound).toBe(0)
+    expect(a.received).toEqual([])
+  }, 120_000)
+
+  it('refuses the 63 KiB echo as truncated when the relay cuts it, and delivers nothing short', async () => {
+    // SC2 names this size beside 64 KiB. 63 KiB each way is 129 024 of the 131 072
+    // before any framing, so the echo is cut too; on the old id it arrived as a 0-byte
+    // "complete" message (2026-09-02). On `/o2/rpc/2.0.0` it must be a named truncation.
+    const half = 63 * 1024
+    const { a, b } = await relayedPair()
+    const target = b.libp2p.peerId.toString()
+    const sent = frame(half)
+
+    await a.transport.send(target, sent)
+    await until(
+      () => a.libp2p.getConnections(b.libp2p.peerId).length === 0,
+      30_000,
+      'the relay to cut the circuit',
+    )
+
+    // The request crossed whole, the echo was refused by name, and nothing short reached
+    // the layer above.
+    expect(b.received).toHaveLength(1)
+    expect(sameBytes(b.received[0]!, sent)).toBe(true)
+    expect(a.received).toEqual([])
+    await until(() => a.transport.refusedTruncated >= 1, 30_000, 'a to refuse the cut echo as truncated')
+    expect(a.transport.refusedTruncated).toBeGreaterThanOrEqual(1)
+    expect(a.transport.refusedInbound).toBe(0)
+    expect(a.received).toEqual([])
+  }, 120_000)
+
+  /**
+   * The D-07 stated limit, pinned. **This case retires with `/o2/rpc/1.0.0`** (D-08).
+   *
+   * Both peers offer only the old id, which is what two nodes of an older build do, so
+   * the old stream-end reader is the code under test. Its weakness is recorded rather
+   * than fixed: the end of the stream is its message boundary, so the relay's cut is
+   * indistinguishable from a complete message. Measured 2026-09-02 on this arrangement:
+   * at 64 KiB each way the echo arrived as 49 152 bytes, at 63 KiB as 0 bytes, both
+   * reported complete, with no refusal counted.
+   */
+  it('still delivers the 64 KiB cut short and uncounted on /o2/rpc/1.0.0, its stated limit (D-07)', async () => {
+    const half = 64 * 1024
+    const { a, b } = await relayedPair({ rpcVersions: 'v1-only' })
+    const target = b.libp2p.peerId.toString()
+    const sent = frame(half)
+
+    await a.transport.send(target, sent)
+    await until(
+      () => a.libp2p.getConnections(b.libp2p.peerId).length === 0,
+      30_000,
+      'the relay to cut the circuit',
+    )
+
+    expect(b.received).toHaveLength(1)
+    expect(sameBytes(b.received[0]!, sent)).toBe(true)
+
+    // Asserted on content, so a short-but-clean delivery — which is what actually
+    // happens on this id — cannot satisfy it.
     for (const message of a.received) expect(sameBytes(message, sent)).toBe(false)
 
-    // The recorded reason the assertion above is on content and not on arrival: the
-    // receiving transport cannot tell it was cut. It counted no refusal, and whatever
-    // it dispatched it dispatched as a whole message. Measured 2026-09-02: 49 152 bytes
-    // at this size, 0 bytes at 63 KiB. **If this ever reads a non-zero refusal count,
-    // that is libp2p having started to propagate the abort — a fix, and the moment to
-    // revisit this file rather than a regression in it.**
+    // The receiving transport cannot tell it was cut on this id. It counted no refusal,
+    // and whatever it dispatched it dispatched as a whole message. **If this ever reads a
+    // non-zero refusal count, that is libp2p having started to propagate the abort — a
+    // fix, and the moment to revisit this case rather than a regression in it.**
     expect(a.transport.refusedInbound).toBe(0)
     expect(a.received.every((m) => m.byteLength < half)).toBe(true)
   }, 120_000)

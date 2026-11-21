@@ -84,6 +84,14 @@ const APP = '/spic/rpc/1.0.0'
  */
 const APP_BODY_BYTES = 96 * 1024 + 13
 
+/**
+ * Phase 47.1 (Pitfall 10): a body above `byteStream`'s 4 MiB default read buffer, on both
+ * ends, so the framed writer's whole-message write and the framed reader's raised buffer are
+ * both exercised over direct WebRTC, whose transport splits writes at 16 KiB. Odd, like
+ * {@link APP_BODY_BYTES}, so a short reply cannot match by length.
+ */
+const LARGE_BODY_BYTES = 6 * 1024 * 1024 + 7
+
 /** Page load, Vite's first transform of the module graph, and node start. */
 const TAB_BUDGET_MS = 180_000
 
@@ -388,5 +396,31 @@ describe('APP-01 - two browser nodes on /spic/rpc/1.0.0 over direct WebRTC (o2 #
       to: b.peerId,
       bytes: replyFrameBytes(1, { echo: new Uint8Array(APP_BODY_BYTES).fill(0x5a) }),
     })
+
+    // Phase 47.1 (D-15, Pitfall 10): one multi-MiB body each way over the same direct
+    // connection, length-prefixed on the app's id. Positional content, so a reply that
+    // arrived short or reordered cannot match. B's endpoint was opened above with a
+    // 60 000 ms request timeout; the round trip read 8 774 ms on its first run
+    // (2026-11-21, one host, chromium), so that timeout is kept rather than raised.
+    const large = await b.page.evaluate(
+      async ([remote, size]) => {
+        const state = (globalThis as unknown as { app01: PageState }).app01
+        const sent = new Uint8Array(size as number)
+        for (let i = 0; i < sent.byteLength; i++) sent[i] = (i * 31 + 7) & 0xff
+        const started = performance.now()
+        const reply = (await state.app!.request(remote as string, { echo: sent })) as {
+          readonly echo?: Uint8Array
+        }
+        const elapsedMs = Math.round(performance.now() - started)
+        const echo = reply.echo
+        let same = echo instanceof Uint8Array && echo.byteLength === sent.byteLength
+        if (same) for (let i = 0; i < sent.byteLength; i++) if (echo![i] !== sent[i]) { same = false; break }
+        return { bytes: echo instanceof Uint8Array ? echo.byteLength : -1, same, elapsedMs }
+      },
+      [a.peerId, LARGE_BODY_BYTES] as const,
+    )
+    console.info(`APP-01 large echo over direct WebRTC: ${JSON.stringify(large)}`)
+    expect({ bytes: large.bytes, same: large.same }).toEqual({ bytes: LARGE_BODY_BYTES, same: true })
+    expect(await a.page.evaluate(() => (globalThis as unknown as { app01: PageState }).app01.handled)).toBe(2)
   }, 360_000)
 })
