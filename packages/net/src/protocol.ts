@@ -69,6 +69,7 @@ import {
   compareExtensionIds,
   decodeCanonical,
   encodeCanonical,
+  isCanonicalHostList,
   isStartBrowserLabel,
 } from '@o2/core'
 import type {
@@ -1099,6 +1100,10 @@ function nameRecordToValue(record: NameRecord): CanonicalValue {
     ...(record.wantsNetworkReach === undefined
       ? {}
       : { wantsNetworkReach: record.wantsNetworkReach }),
+    // CAP-03. Spread-omitted on `=== undefined` like the field above, and copied as the list
+    // the record carries — `signName` already stored it in canonical form, and re-sorting it
+    // here would hide a record whose field and payload disagree.
+    ...(record.wantedHosts === undefined ? {} : { wantedHosts: [...record.wantedHosts] }),
     signature: record.signature,
   }
 }
@@ -1201,6 +1206,19 @@ function parseNameRecord(value: CanonicalValue): NameRecord | null {
     wantsNetworkReach = true
   }
 
+  // CAP-03, on the same rule: absent means the module declares no host and parses fine;
+  // present and not an already-canonical list of strings — empty, unsorted, duplicated,
+  // upper-case, a wildcard over one label, an IP literal — or present without the reach
+  // declaration refuses the whole record. Never repaired: sorting, de-duplicating or
+  // lower-casing a received list would hand the resolver a payload the publisher never signed.
+  const wantedHostsValue = record['wantedHosts']
+  let wantedHosts: readonly string[] | undefined
+  if (wantedHostsValue !== undefined) {
+    if (wantsNetworkReach !== true) return null
+    if (!isCanonicalHostList(wantedHostsValue)) return null
+    wantedHosts = [...wantedHostsValue]
+  }
+
   return {
     name,
     cid,
@@ -1211,6 +1229,7 @@ function parseNameRecord(value: CanonicalValue): NameRecord | null {
     ...(translationKeyCid === undefined ? {} : { translationKeyCid }),
     ...(delegation === undefined ? {} : { delegation }),
     ...(wantsNetworkReach === undefined ? {} : { wantsNetworkReach }),
+    ...(wantedHosts === undefined ? {} : { wantedHosts }),
   }
 }
 

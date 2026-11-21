@@ -1,0 +1,188 @@
+/**
+ * CAP-03 — the canonical form of a host list, as a module declares it and as an operator grants it.
+ *
+ * A module's signed `NameRecord` may name the HTTPS hosts it wants (`wantedHosts`, beside
+ * `wantsNetworkReach`). The effective reach of a request is the declared set matched together
+ * with the granted set, so both halves must be lists somebody signed, and a signature covers
+ * bytes, not meanings. Two lists that mean the same set must therefore be the same bytes, and a
+ * list that could mean two different sets to two different readers must not be signable at all.
+ * This module is that rule.
+ *
+ * ## The owner's decision (2026-11-20, 47-CONTEXT.md "Host-list canonical form"), implemented exactly
+ *
+ * - Lower-case ASCII host names. No scheme, port, path or userinfo; port 443 is implied.
+ * - IP literals and `localhost` are refused.
+ * - De-duplicated and sorted (by UTF-16 code unit) inside the signed payload. Non-empty.
+ * - Valid only beside `wantsNetworkReach: true` (enforced by the codecs in `naming.ts` and
+ *   `protocol.ts`, not here — this module knows nothing about records).
+ * - Wildcards are allowed as ONE leading `*.` label only. `*.example.com` matches a subdomain at
+ *   any depth and never the apex. At least two labels must follow `*.`, so `*.com` is refused.
+ *
+ * ## Two interpretations, recorded rather than gated (47-02-PLAN.md objective)
+ *
+ * - "`localhost` refused" is read as RFC 6761's whole loopback name space: `localhost` and every
+ *   name under `.localhost`.
+ * - A U-label (non-ASCII) name is refused, never converted to its A-label.
+ *
+ * Both make the form stricter, which is the direction a later phase can relax without
+ * invalidating any record signed now.
+ *
+ * **Nothing is folded or normalised.** An upper-case letter, a trailing dot or a U-label is a
+ * refusal, not an input to repair: a decoder that lower-cased a received list would hand the
+ * verifier a payload that differs from the one that was signed, and the failure would surface as
+ * `bad-signature` — a decoding choice wearing a forgery's name.
+ *
+ * Pure module: every function is a function of its arguments alone, with no shared state, and
+ * there is no arithmetic beyond integer label and length counts.
+ */
+
+/** Why a host list is not in canonical form. Every arm but `empty` names the offending entry. */
+export type HostListRefusal =
+  | { readonly kind: 'empty' }
+  | { readonly kind: 'not-lower-case-ascii'; readonly entry: string }
+  | { readonly kind: 'has-scheme-port-path-or-userinfo'; readonly entry: string }
+  | { readonly kind: 'ip-literal'; readonly entry: string }
+  | { readonly kind: 'loopback-name'; readonly entry: string }
+  | { readonly kind: 'bad-wildcard'; readonly entry: string }
+  | { readonly kind: 'wildcard-too-broad'; readonly entry: string }
+  | { readonly kind: 'label-too-long'; readonly entry: string }
+  | { readonly kind: 'name-too-long'; readonly entry: string }
+  | { readonly kind: 'bad-label'; readonly entry: string }
+
+export type CanonicalHostPatterns =
+  | { readonly ok: true; readonly patterns: readonly string[] }
+  | { readonly ok: false; readonly refusal: HostListRefusal }
+
+/** One sentence per refusal. An exhaustive switch with no default arm, so a new arm is a compile error here. */
+export function describeHostListRefusal(refusal: HostListRefusal): string {
+  switch (refusal.kind) {
+    case 'empty':
+      return 'the host list is present but empty; a module that wants no host omits the list'
+    case 'not-lower-case-ascii':
+      return `host "${refusal.entry}" is not lower-case ASCII; it is refused, never folded`
+    case 'has-scheme-port-path-or-userinfo':
+      return `host "${refusal.entry}" carries a scheme, port, path or userinfo; a host list names bare hosts and port 443 is implied`
+    case 'ip-literal':
+      return `host "${refusal.entry}" is an IP literal; only names are declared or granted`
+    case 'loopback-name':
+      return `host "${refusal.entry}" is in the loopback name space (localhost, *.localhost)`
+    case 'bad-wildcard':
+      return `host "${refusal.entry}" uses "*" other than as one leading "*." label`
+    case 'wildcard-too-broad':
+      return `host "${refusal.entry}" is a wildcard over fewer than two labels`
+    case 'label-too-long':
+      return `host "${refusal.entry}" has a label longer than 63 characters`
+    case 'name-too-long':
+      return `host "${refusal.entry}" is longer than 253 characters`
+    case 'bad-label':
+      return `host "${refusal.entry}" has an empty label, a character outside a-z 0-9 "-", or a label that starts or ends with "-"`
+  }
+}
+
+const WILDCARD_PREFIX = '*.'
+const MAX_LABEL = 63
+const MAX_NAME = 253
+
+function isLowerCaseLetterOrDigit(code: number): boolean {
+  return (code >= 0x61 && code <= 0x7a) || (code >= 0x30 && code <= 0x39)
+}
+
+/** Every label of a dotted name, checked for length and character set. `null` when they all hold. */
+function labelRefusal(entry: string, name: string): HostListRefusal | null {
+  for (const label of name.split('.')) {
+    if (label.length > MAX_LABEL) return { kind: 'label-too-long', entry }
+    if (label.length === 0) return { kind: 'bad-label', entry }
+    for (const character of label) {
+      const code = character.charCodeAt(0)
+      if (!isLowerCaseLetterOrDigit(code) && character !== '-') return { kind: 'bad-label', entry }
+    }
+    if (label.startsWith('-') || label.endsWith('-')) return { kind: 'bad-label', entry }
+  }
+  return null
+}
+
+/** One entry against the canonical form. `null` when it holds. */
+function entryRefusal(entry: string): HostListRefusal | null {
+  for (const character of entry) {
+    const code = character.charCodeAt(0)
+    // Above 0x7e is non-ASCII (a U-label) or DEL; `A`-`Z` is an upper-case letter. Both are
+    // refused here rather than folded, so the two are one arm.
+    if (code > 0x7e || (code >= 0x41 && code <= 0x5a)) return { kind: 'not-lower-case-ascii', entry }
+  }
+  const isWildcard = entry.startsWith(WILDCARD_PREFIX)
+  const name = isWildcard ? entry.slice(WILDCARD_PREFIX.length) : entry
+  return labelRefusal(entry, name)
+}
+
+/**
+ * Validate a host list, then de-duplicate it and sort it by UTF-16 code unit — the form a
+ * signature covers. Refuses the whole list at its first non-canonical entry.
+ */
+export function canonicalHostPatterns(list: readonly string[]): CanonicalHostPatterns {
+  if (list.length === 0) return { ok: false, refusal: { kind: 'empty' } }
+  for (const entry of list) {
+    const refusal = entryRefusal(entry)
+    if (refusal !== null) return { ok: false, refusal }
+  }
+  return { ok: true, patterns: [...new Set(list)].sort() }
+}
+
+/**
+ * True only for a list that is ALREADY canonical: an array of strings, non-empty, every entry
+ * valid, sorted by code unit with no duplicate. This is what a decoder asks, because a decoder
+ * must never repair a received list — a list that is valid but unsorted refuses the record.
+ */
+export function isCanonicalHostList(value: unknown): value is readonly string[] {
+  if (!Array.isArray(value)) return false
+  const entries: string[] = []
+  for (const entry of value) {
+    if (typeof entry !== 'string') return false
+    entries.push(entry)
+  }
+  const canonical = canonicalHostPatterns(entries)
+  if (!canonical.ok || canonical.patterns.length !== entries.length) return false
+  return canonical.patterns.every((pattern, index) => pattern === entries[index])
+}
+
+/**
+ * Whether `host` is matched by one canonical `pattern`: exact equality of the two strings, or,
+ * for `*.base`, a host that ends with `.base` and has at least one more label in front of it.
+ * The apex `base` itself is never matched by `*.base`.
+ */
+export function hostMatchesPattern(host: string, pattern: string): boolean {
+  if (!pattern.startsWith(WILDCARD_PREFIX)) return host === pattern
+  const suffix = pattern.slice(WILDCARD_PREFIX.length - 1)
+  return host.length > suffix.length && host.endsWith(suffix)
+}
+
+/** The pattern that denotes exactly the hosts both patterns match, or `null` when no host matches both. */
+function intersectPair(a: string, b: string): string | null {
+  const aWild = a.startsWith(WILDCARD_PREFIX)
+  const bWild = b.startsWith(WILDCARD_PREFIX)
+  if (!aWild) return hostMatchesPattern(a, b) ? a : null
+  if (!bWild) return hostMatchesPattern(b, a) ? b : null
+  // Both wildcards: one base is the other, or ends with `.` plus the other, and the more specific
+  // one is the intersection. Otherwise the two subtrees are disjoint.
+  const aBase = a.slice(WILDCARD_PREFIX.length)
+  const bBase = b.slice(WILDCARD_PREFIX.length)
+  if (aBase === bBase || aBase.endsWith(`.${bBase}`)) return a
+  if (bBase.endsWith(`.${aBase}`)) return b
+  return null
+}
+
+/**
+ * The canonical pattern list denoting the hosts matched by some pattern in `a` and some pattern
+ * in `b`. Both inputs are assumed canonical. The result may be empty, which means no host is
+ * matched by both, and it is not minimised: a pattern subsumed by another stays listed, which
+ * changes no host's verdict.
+ */
+export function intersectHostPatterns(a: readonly string[], b: readonly string[]): readonly string[] {
+  const kept = new Set<string>()
+  for (const left of a) {
+    for (const right of b) {
+      const both = intersectPair(left, right)
+      if (both !== null) kept.add(both)
+    }
+  }
+  return [...kept].sort()
+}

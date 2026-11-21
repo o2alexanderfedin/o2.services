@@ -21,6 +21,8 @@ import { NotEncodableError, encodeCanonical } from './canonical/encode.ts'
 import type { CanonicalValue } from './canonical/encode.ts'
 import { fromHex, toHex } from './capability.ts'
 import type { PublicKeyHex } from './capability.ts'
+import { canonicalHostPatterns, describeHostListRefusal } from './reach-hosts.ts'
+import type { HostListRefusal } from './reach-hosts.ts'
 
 /**
  * A signed statement that {@link NameDelegation.root} authorises {@link NameDelegation.delegate}
@@ -175,6 +177,55 @@ export interface NameRecord {
    * an explicit `false`, because the absent state already carries "does not declare".
    */
   readonly wantsNetworkReach?: true
+  /**
+   * CAP-03 — the HTTPS hosts this module wants to reach, in `reach-hosts.ts`'s canonical form.
+   *
+   * **Inside the signature, for the same reason `wantsNetworkReach` is.** The effective reach of
+   * a request is the declared hosts matched together with an operator's granted hosts, so the
+   * declared half must be a fact the publisher signed: a host cannot be added to, removed from,
+   * or swapped on a record after the fact without the record failing as `bad-signature`.
+   *
+   * **Optional, and the optionality is load-bearing.** Every record signed before this field
+   * existed omits it, {@link payloadOf} omits it from the encoded value when absent, and those
+   * signatures therefore verify against byte-identical payloads. Absent means the module declares
+   * no host, so every request it makes is outside the declared set. Present-and-empty is not a
+   * second spelling of absent; it is refused.
+   *
+   * **It names a wish, never a permission.** Nothing reads this list as a grant. A grant is an
+   * operator's, and a request needs both.
+   *
+   * **Valid only beside `wantsNetworkReach: true`.** {@link signName} throws
+   * {@link HostListError} otherwise, and both decoders refuse the whole record.
+   *
+   * **Sorted and de-duplicated inside the payload**, as `abilities` is in `capability.ts`, so two
+   * publishers listing the same hosts in a different order sign the same bytes. {@link signName}
+   * also stores the canonical list on the record it returns, so the field and the payload agree.
+   */
+  readonly wantedHosts?: readonly string[]
+}
+
+/**
+ * Why {@link signName} refused a declared host list: the list is not in canonical form, or it was
+ * declared on a record that does not declare `wantsNetworkReach: true`.
+ *
+ * Not an arm of `HostListRefusal`, because that union describes a list on its own and
+ * `canonicalHostPatterns` must be able to produce every arm of it. Whether a list may appear at
+ * all is a question about the record.
+ */
+export type HostListSigningRefusal = HostListRefusal | { readonly kind: 'without-network-reach' }
+
+/** Thrown by {@link signName} for a host list no verifier could accept. Carries the reason. */
+export class HostListError extends Error {
+  readonly reason: HostListSigningRefusal
+  constructor(reason: HostListSigningRefusal) {
+    super(
+      reason.kind === 'without-network-reach'
+        ? 'a name record declares wantedHosts without wantsNetworkReach: true'
+        : `a name record's wantedHosts is not canonical: ${describeHostListRefusal(reason)}`,
+    )
+    this.name = 'HostListError'
+    this.reason = reason
+  }
 }
 
 function payloadOf(record: Omit<NameRecord, 'signature'>): Uint8Array<ArrayBuffer> {
@@ -206,6 +257,12 @@ function payloadOf(record: Omit<NameRecord, 'signature'>): Uint8Array<ArrayBuffe
     // Same spread-omit discipline again: a record that never declares a wish for network
     // reach must hash exactly as it did before this field existed.
     ...(record.wantsNetworkReach === undefined ? {} : { wantsNetworkReach: record.wantsNetworkReach }),
+    // CAP-03. Same spread-omit discipline, keyed on `=== undefined` only so a present-and-empty
+    // list is encoded rather than mistaken for an absent one. Sorted and de-duplicated here, as
+    // `abilities` is in `capability.ts`, and deliberately NOT validated here: `accept` calls this
+    // function on unverified records above its `try`, so it must not throw on list content.
+    // Canonical form is enforced by `signName` and by both decoders instead.
+    ...(record.wantedHosts === undefined ? {} : { wantedHosts: [...new Set(record.wantedHosts)].sort() }),
   }
   const encoded = encodeCanonical(value)
   if (!encoded.ok) throw new NotEncodableError('name record', encoded.error)
@@ -218,8 +275,23 @@ export function signName(
   fields: Omit<NameRecord, 'signature' | 'signer'>,
 ): NameRecord {
   const signer = toHex(ed25519.getPublicKey(privateKey))
-  const unsigned = { ...fields, signer }
+  const unsigned = { ...fields, signer, ...canonicalWantedHosts(fields) }
   return { ...unsigned, signature: toHex(ed25519.sign(payloadOf(unsigned), privateKey)) }
+}
+
+/**
+ * The declared host list as it will be signed: absent stays absent, and a present list is
+ * replaced by its canonical form. Throws {@link HostListError} rather than signing a list that
+ * no decoder would accept, which would publish a record nobody can receive.
+ */
+function canonicalWantedHosts(
+  fields: Omit<NameRecord, 'signature' | 'signer'>,
+): { readonly wantedHosts?: readonly string[] } {
+  if (fields.wantedHosts === undefined) return {}
+  if (fields.wantsNetworkReach !== true) throw new HostListError({ kind: 'without-network-reach' })
+  const canonical = canonicalHostPatterns(fields.wantedHosts)
+  if (!canonical.ok) throw new HostListError(canonical.refusal)
+  return { wantedHosts: canonical.patterns }
 }
 
 /**

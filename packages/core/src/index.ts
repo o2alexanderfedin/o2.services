@@ -386,6 +386,7 @@ export {
   signName,
 } from './naming.ts'
 export type { NameDelegation, NameRecord, ResolveFailure, ResolveResult } from './naming.ts'
+export { isCanonicalHostList } from './reach-hosts.ts'
 
 // Decomposable tree-reduce — MR-02 through MR-07.
 export {
