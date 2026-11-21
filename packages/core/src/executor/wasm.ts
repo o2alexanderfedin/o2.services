@@ -13,6 +13,12 @@
  * TypeError naming the import. There is no allow-list to maintain, because the
  * runtime enforces it.
  *
+ * **One exception, offered per task (CAP-04).** A task with an open fetch session
+ * (`WasmExecutorOptions.fetchSessions`) also sees `o2.fetch` and `o2.fetch_read`, and is
+ * run by trap-and-replay: `./guest-fetch.ts` says how and why. A task without one sees the
+ * four above and nothing else, so a module importing the fetch pair fails to link, as any
+ * other unknown import does.
+ *
  * There is deliberately no static determinism analysis here. Divergence is
  * *detected*, not predicted: two nodes run the task, their outputs are serialized
  * and compared, and a mismatch is reported with the dissenting node named (see
@@ -29,6 +35,14 @@
 import { decodeCanonical } from '../canonical/encode.ts'
 import type { CanonicalValue } from '../canonical/encode.ts'
 import type { Blockstore, ExecutionOutcome, Executor, Task } from '../ports.ts'
+import {
+  appendFetchLog,
+  buildFetchImports,
+  describeGuestFetchRefusal,
+  encodeGuestFetchResponse,
+  fetchRunVerdict,
+} from './guest-fetch.ts'
+import type { FetchLogEntry, FetchSession, FetchSessions, FetchStep, GuestFetchRequest } from './guest-fetch.ts'
 import { countingHostCalls, memoryPages } from './guest-meter.ts'
 import { assertMemoryCap, checkMemoryCap, DEFAULT_MAX_MEMORY_PAGES, describeMemoryRefusal } from './guest-memory.ts'
 
@@ -74,6 +88,13 @@ export interface WasmExecutorOptions {
    * whose only imports are the four above.
    */
   readonly now?: () => number
+  /**
+   * The open fetch sessions, CAP-04. A task found here - by object, not by value - is
+   * offered `o2.fetch` and `o2.fetch_read` and run by trap-and-replay; any other task sees
+   * the four-function ABI alone. Absent means no task fetches, which is the default-deny
+   * state, and it is what every production node has until the grant adapter opens sessions.
+   */
+  readonly fetchSessions?: FetchSessions
 }
 
 /** The default guest-time clock: monotonic, and present on every tier this file runs on. */
@@ -93,12 +114,43 @@ type OutputSlot =
   | { state: 'written'; bytes: Uint8Array<ArrayBuffer> }
   | { state: 'refused'; reason: string }
 
+/**
+ * Sends the pending request through the session and appends the answer to `log`, or says
+ * why the task ends instead. `null` means the log grew by one and the guest runs again.
+ *
+ * A refusal ends the task with the session's own requestor-facing text and is never handed
+ * to the guest. A session that rejects, or returns a response that does not encode, is a
+ * host defect reported as the task's failure: `execute` reports, it does not throw.
+ */
+async function answerFetch(
+  session: FetchSession,
+  pending: { readonly bytes: Uint8Array<ArrayBuffer>; readonly request: GuestFetchRequest },
+  log: FetchLogEntry[],
+): Promise<string | null> {
+  let step: FetchStep
+  try {
+    step = await session.fetch(pending.request)
+  } catch (cause) {
+    return `fetch session failed: ${cause instanceof Error ? cause.message : String(cause)}`
+  }
+  if (step.kind === 'refused') return describeGuestFetchRefusal({ kind: 'refused-by-node', reason: step.reason })
+  let response: Uint8Array<ArrayBuffer>
+  try {
+    response = encodeGuestFetchResponse(step.response)
+  } catch (cause) {
+    return `fetch session returned a response that does not encode: ${cause instanceof Error ? cause.message : String(cause)}`
+  }
+  const overLog = appendFetchLog(log, { request: pending.bytes, response })
+  return overLog === null ? null : describeGuestFetchRefusal(overLog)
+}
+
 export class WasmExecutor implements Executor {
   readonly nodeId: string
   readonly #blockstore: Blockstore
   readonly #maxOutputBytes: number
   readonly #maxMemoryPages: number
   readonly #now: () => number
+  readonly #fetchSessions: FetchSessions | undefined
 
   constructor(options: WasmExecutorOptions) {
     this.nodeId = options.nodeId
@@ -106,12 +158,17 @@ export class WasmExecutor implements Executor {
     this.#maxOutputBytes = options.maxOutputBytes ?? 1024 * 1024
     this.#maxMemoryPages = assertMemoryCap(options.maxMemoryPages ?? DEFAULT_MAX_MEMORY_PAGES)
     this.#now = options.now ?? monotonicNow
+    this.#fetchSessions = options.fetchSessions
   }
 
   async execute(task: Task): Promise<ExecutionOutcome> {
     if (task.partitionCount > MAX_PARTITIONS) {
       return { ok: false, reason: `partitionCount exceeds ${MAX_PARTITIONS}` }
     }
+
+    // Looked up once, on this task object. A session opened for an equal task built
+    // elsewhere is not found, which is the property `FetchSessions` exists for.
+    const session = this.#fetchSessions?.get(task)
 
     const moduleBytes = await this.#blockstore.get(task.moduleCid)
     if (moduleBytes === undefined) {
@@ -187,13 +244,7 @@ export class WasmExecutor implements Executor {
       },
     }
 
-    // Every import counted, by wrapping the namespace rather than by editing each function:
-    // a function added to the ABI later is counted without anyone remembering to. A call a
-    // start function makes during instantiation is counted too — the guest made it.
-    const counted = countingHostCalls(imports.o2)
-
     let module: WebAssembly.Module
-    let instance: WebAssembly.Instance
     try {
       module = await WebAssembly.compile(moduleBytes)
     } catch (cause) {
@@ -209,40 +260,85 @@ export class WasmExecutor implements Executor {
     // where the engine allocates the memory and runs any start function.
     const memoryCap = checkMemoryCap(moduleBytes, this.#maxMemoryPages, { uncapped: 'admit' })
     if (!memoryCap.ok) return { ok: false, reason: describeMemoryRefusal(memoryCap.refusal) }
-    try {
-      instance = await WebAssembly.instantiate(module, { o2: counted.imports })
-    } catch (cause) {
-      // Covers — importantly — any import the host does not provide, and a start
-      // function that traps.
-      return {
-        ok: false,
-        reason: `instantiation failed: ${cause instanceof Error ? cause.message : String(cause)}`,
+
+    // CAP-04's replay loop. Without a session it runs exactly once and is the executor this
+    // always was. With one, every run comes from the same compiled `module` - re-instantiated,
+    // never recompiled - and answers its fetches from `log`; a run that asked for a response
+    // the log lacks is discarded, the session is awaited, and the guest runs again. The loop
+    // ends: each pass either returns or appends one entry, and the imports refuse the fetch
+    // after `MAX_FETCHES_PER_TASK`.
+    const log: FetchLogEntry[] = []
+    // The guest's time summed over every run, discarded ones included, and never the time
+    // spent awaiting the session: that wait is the network's, not the guest's.
+    let execMs = 0
+    let hostCalls: number
+    for (;;) {
+      // Each run starts from what a fresh `execute` would hand it, in place, so the
+      // closures in `imports` see the reset.
+      // Asserted to the union: a bare literal would narrow `sink.at` for the code after the
+      // loop, which cannot see the host callbacks that write it.
+      sink.at = { state: 'empty' } as OutputSlot
+      readCursor = 0
+      memory = null
+      const fetching =
+        session === undefined ? undefined : { session, ...buildFetchImports(log, () => memory) }
+
+      // Every import counted, by wrapping the namespace rather than by editing each function:
+      // a function added to the ABI later is counted without anyone remembering to. A call a
+      // start function makes during instantiation is counted too — the guest made it. Per
+      // run, so the count reported is the final run's, its fetch calls among them.
+      const counted = countingHostCalls(
+        fetching === undefined ? imports.o2 : { ...imports.o2, ...fetching.imports },
+      )
+
+      // How the guest ended, kept rather than returned: with a session, whether this run
+      // stands is decided from the host's state first (Pitfall 6a), and only a run that
+      // stands is reported by how it ended.
+      let ended: string | null = null
+      let instance: WebAssembly.Instance | null = null
+      try {
+        instance = await WebAssembly.instantiate(module, { o2: counted.imports })
+      } catch (cause) {
+        // Covers — importantly — any import the host does not provide, and a start
+        // function that traps.
+        ended = `instantiation failed: ${cause instanceof Error ? cause.message : String(cause)}`
       }
-    }
 
-    const exportedMemory = instance.exports['memory']
-    if (exportedMemory instanceof WebAssembly.Memory) {
-      memory = exportedMemory
-    }
+      if (instance !== null) {
+        const exportedMemory = instance.exports['memory']
+        if (exportedMemory instanceof WebAssembly.Memory) {
+          memory = exportedMemory
+        }
 
-    const entry = instance.exports[TASK_ENTRYPOINT]
-    if (typeof entry !== 'function') {
-      return { ok: false, reason: `module exports no "${TASK_ENTRYPOINT}" function` }
-    }
+        const entry = instance.exports[TASK_ENTRYPOINT]
+        if (typeof entry !== 'function') {
+          return { ok: false, reason: `module exports no "${TASK_ENTRYPOINT}" function` }
+        }
 
-    // The guest's run and nothing else: compilation, instantiation and decoding are the
-    // host's work and sit outside the two readings.
-    const started = this.#now()
-    try {
-      ;(entry as () => void)()
-    } catch (cause) {
-      return {
-        ok: false,
-        reason: `trap during execution: ${cause instanceof Error ? cause.message : String(cause)}`,
+        // The guest's run and nothing else: compilation, instantiation and decoding are the
+        // host's work and sit outside the two readings.
+        const started = this.#now()
+        try {
+          ;(entry as () => void)()
+        } catch (cause) {
+          ended = `trap during execution: ${cause instanceof Error ? cause.message : String(cause)}`
+        }
+        execMs += this.#now() - started
       }
-    }
 
-    const execMs = this.#now() - started
+      if (fetching !== undefined) {
+        const verdict = fetchRunVerdict(fetching.state)
+        if (verdict.kind === 'refused') return { ok: false, reason: describeGuestFetchRefusal(verdict.refusal) }
+        if (verdict.kind === 'fetch') {
+          const unanswered = await answerFetch(fetching.session, verdict, log)
+          if (unanswered !== null) return { ok: false, reason: unanswered }
+          continue
+        }
+      }
+      if (ended !== null) return { ok: false, reason: ended }
+      hostCalls = counted.calls()
+      break
+    }
 
     const wrote = sink.at
     if (wrote.state === 'refused') return { ok: false, reason: wrote.reason }
@@ -277,7 +373,7 @@ export class WasmExecutor implements Executor {
       execMs,
       // Exact and the same on every engine, unlike `execMs` — and outside the digest all
       // the same, beside fuel: holding replicas to them is a decision not taken yet.
-      hostCalls: counted.calls(),
+      hostCalls,
       // Read after the run from the `Memory` object; memory never shrinks, so this is the peak.
       peakMemoryPages: memoryPages(memory),
       attestation: 'signed-by-nobody',

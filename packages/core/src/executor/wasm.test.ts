@@ -1,10 +1,15 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { MemoryBlockstore } from '../blockstore/memory.ts'
-import { encodeCanonical } from '../canonical/encode.ts'
+import { decodeCanonical, encodeCanonical } from '../canonical/encode.ts'
+import type { Task } from '../ports.ts'
 import { submitJob } from '../job/submit.ts'
 import { publicNodes } from '../sovereignty.ts'
 import {
   MODULE_ECHOES_INPUT,
+  MODULE_FETCHES_ONCE,
+  MODULE_FETCH_SWALLOWS,
+  MODULE_FETCHES_TWICE,
+  MODULE_IMPORTS_FETCH_NO_CALL,
   MODULE_IMPORTS_CLOCK,
   MODULE_METERED,
   MODULE_NO_OUTPUT,
@@ -17,7 +22,10 @@ import {
   MODULE_WRITES_PARTITION,
   moduleEchoImportingMemory,
   moduleEchoWithMemory,
+  fetchRequestBytes,
 } from './fixtures.ts'
+import { FetchSessions } from './guest-fetch.ts'
+import type { FetchSession, FetchStep, GuestFetchRequest, GuestFetchResponse } from './guest-fetch.ts'
 import { WasmExecutor } from './wasm.ts'
 
 /** The fixture emits its partition index as a 4-byte little-endian byte string. */
@@ -49,6 +57,10 @@ describe('fixtures are genuinely valid WASM', () => {
     ['traps', MODULE_TRAPS],
     ['imports-clock', MODULE_IMPORTS_CLOCK],
     ['metered', MODULE_METERED],
+    ['fetches-once', MODULE_FETCHES_ONCE],
+    ['fetches-twice', MODULE_FETCHES_TWICE],
+    ['fetch-swallows', MODULE_FETCH_SWALLOWS],
+    ['imports-fetch-no-call', MODULE_IMPORTS_FETCH_NO_CALL],
   ])('%s validates', (_name, bytes) => {
     expect(WebAssembly.validate(bytes)).toBe(true)
   })
@@ -360,6 +372,123 @@ describe('end to end — a real WASM job at R=2', () => {
         expect(partitionOf(shard.verification.output)).toBe(i)
         expect(await store.has(shard.verification.resultCid)).toBe(true)
       }
+    }
+  })
+})
+
+/** A session that answers every request with `answer(request, i)` and keeps what it was asked. */
+function recordingSession(answer: (request: GuestFetchRequest, i: number) => FetchStep): {
+  readonly session: FetchSession
+  readonly asked: GuestFetchRequest[]
+} {
+  const asked: GuestFetchRequest[] = []
+  return {
+    asked,
+    session: {
+      fetch: async (request) => {
+        asked.push(request)
+        return answer(request, asked.length - 1)
+      },
+    },
+  }
+}
+
+const responseOf = (text: string): GuestFetchResponse => ({
+  status: 200,
+  headers: { 'content-type': 'text/plain' },
+  body: new TextEncoder().encode(text),
+})
+
+/** `execute` with `compile` and `instantiate` counted, restored whatever the run does. */
+async function countingEngine<T>(run: () => Promise<T>): Promise<{ result: T; compiles: number; instantiates: number }> {
+  const compile = vi.spyOn(WebAssembly, 'compile')
+  const instantiate = vi.spyOn(WebAssembly, 'instantiate')
+  try {
+    const result = await run()
+    return { result, compiles: compile.mock.calls.length, instantiates: instantiate.mock.calls.length }
+  } finally {
+    compile.mockRestore()
+    instantiate.mockRestore()
+  }
+}
+
+describe('CAP-04 - a guest fetches through trap-and-replay', () => {
+  it('holds the encoded request its data segment sends', () => {
+    // The fixture's bytes, read back: the segment is the canonical encoding of the request.
+    const request = fetchRequestBytes('https://reach.o2.test/one')
+    const bytes = MODULE_FETCHES_ONCE
+    const at = bytes.findIndex((_, i) => request.every((b, j) => bytes[i + j] === b))
+    expect(at).toBeGreaterThan(0)
+    expect(decodeCanonical(request)).toStrictEqual({
+      url: 'https://reach.o2.test/one',
+      method: 'GET',
+      headers: {},
+      body: new Uint8Array(0),
+    })
+  })
+
+  it('fetches once through a session, replays from the one compiled Module, and outputs the response', async () => {
+    const { store, moduleCid, inputCid } = await setup(MODULE_FETCHES_ONCE)
+    const task: Task = { moduleCid, inputCid, partitionIndex: 0, partitionCount: 1 }
+    const sessions = new FetchSessions()
+    const { session, asked } = recordingSession(() => ({ kind: 'response', response: responseOf('one') }))
+    sessions.open(task, session)
+    const exec = new WasmExecutor({ nodeId: 'n1', blockstore: store, fetchSessions: sessions })
+
+    const { result: out, compiles, instantiates } = await countingEngine(() => exec.execute(task))
+
+    expect(out.ok, out.ok ? '' : out.reason).toBe(true)
+    if (!out.ok) return
+    expect(out.output).toStrictEqual(responseOf('one'))
+    expect(asked).toStrictEqual([
+      { url: 'https://reach.o2.test/one', method: 'GET', headers: {}, body: new Uint8Array(0) },
+    ])
+    // Compiled once, instantiated twice: the first run unwound at the fetch, the second ran
+    // over the logged response. A replay that recompiled would read 2 here.
+    expect(compiles).toBe(1)
+    expect(instantiates).toBe(2)
+    // The final run's calls, the fetch among them: fetch, fetch_read, output_write.
+    expect(out.hostCalls).toBe(3)
+  })
+
+  it('sums the guest time of every run and leaves the fetch wait out', async () => {
+    // Run 1 reads 0 and 10, the session is awaited between them and run 2, which reads 100
+    // and 103. Guest time is 10 + 3; the 90 spent waiting on the fetch is not the guest's.
+    const { store, moduleCid, inputCid } = await setup(MODULE_FETCHES_ONCE)
+    const task: Task = { moduleCid, inputCid, partitionIndex: 0, partitionCount: 1 }
+    const sessions = new FetchSessions()
+    sessions.open(task, recordingSession(() => ({ kind: 'response', response: responseOf('one') })).session)
+    const readings = [0, 10, 100, 103]
+    const exec = new WasmExecutor({
+      nodeId: 'n1',
+      blockstore: store,
+      fetchSessions: sessions,
+      now: () => readings.shift() ?? Number.NaN,
+    })
+    const out = await exec.execute(task)
+    expect(out.ok, out.ok ? '' : out.reason).toBe(true)
+    if (out.ok) expect(out.execMs).toBe(13)
+    expect(readings).toStrictEqual([])
+  })
+
+  it('refuses at instantiation, naming fetch, a module whose task has no session', async () => {
+    // Default deny: the imports exist only for a task object a session was opened on. A task
+    // equal field for field, but a different object, has none.
+    const { store, moduleCid, inputCid } = await setup(MODULE_FETCHES_ONCE)
+    const sessions = new FetchSessions()
+    sessions.open(
+      { moduleCid, inputCid, partitionIndex: 0, partitionCount: 1 },
+      recordingSession(() => ({ kind: 'response', response: responseOf('one') })).session,
+    )
+    for (const exec of [
+      new WasmExecutor({ nodeId: 'n1', blockstore: store }),
+      new WasmExecutor({ nodeId: 'n1', blockstore: store, fetchSessions: sessions }),
+    ]) {
+      const out = await exec.execute({ moduleCid, inputCid, partitionIndex: 0, partitionCount: 1 })
+      expect(out.ok).toBe(false)
+      if (out.ok) return
+      expect(out.reason).toContain('instantiation failed')
+      expect(out.reason).toContain('fetch')
     }
   })
 })

@@ -7,6 +7,8 @@
  * genuinely correct, rather than merely accepted by our own admission gate.
  */
 
+import { encodeCanonical } from '../canonical/encode.ts'
+
 const utf8 = (s: string): number[] => [s.length, ...[...s].map((c) => c.charCodeAt(0))]
 
 /** Unsigned LEB128 — section and body sizes can exceed 127. */
@@ -331,3 +333,142 @@ export function moduleEchoImportingMemory(min: number, max: number | null): Uint
     ...code(ECHO_BODY, 1),
   ])
 }
+
+/**
+ * The fetch ABI's six imports, CAP-04: the four above in the same order, then `o2.fetch` and
+ * `o2.fetch_read`, both `(i32, i32) -> i32` - func indices 0..5, so `run` is func 6.
+ */
+const FETCH_IMPORTS = section(2, [
+  0x06,
+  ...utf8('o2'), ...utf8('input_len'), 0x00, 0x00,
+  ...utf8('o2'), ...utf8('input_read'), 0x00, 0x01,
+  ...utf8('o2'), ...utf8('output_write'), 0x00, 0x02,
+  ...utf8('o2'), ...utf8('partition'), 0x00, 0x00,
+  ...utf8('o2'), ...utf8('fetch'), 0x00, 0x01,
+  ...utf8('o2'), ...utf8('fetch_read'), 0x00, 0x01,
+])
+const FETCH_EXPORTS = section(7, [
+  0x02,
+  ...utf8('run'), 0x00, 0x06, // func 6 = first non-imported function
+  ...utf8('memory'), 0x02, 0x00,
+])
+const CALL_FETCH = [0x10, 0x04]
+const CALL_FETCH_READ = [0x10, 0x05]
+const DROP = 0x1a
+
+/** `pages` pages, pinned: `initial === maximum`, so `memory.grow` cannot differ by host. */
+const pinnedMemory = (pages: number): number[] => section(5, [0x01, 0x01, ...uleb(pages), ...uleb(pages)])
+
+/** Active data segments into memory 0, section 11, which follows the code section. */
+function dataSection(segments: readonly { offset: number; bytes: Uint8Array }[]): number[] {
+  const payload: number[] = [...uleb(segments.length)]
+  for (const { offset, bytes } of segments) {
+    payload.push(0x00, ...i32(offset), 0x0b, ...uleb(bytes.length))
+    for (const byte of bytes) payload.push(byte)
+  }
+  return section(11, payload)
+}
+
+const buildFetching = (
+  body: number[],
+  i32Locals: number,
+  memory: number[],
+  segments: readonly { offset: number; bytes: Uint8Array }[],
+): Uint8Array<ArrayBuffer> =>
+  new Uint8Array([
+    ...HEADER, ...TYPES, ...FETCH_IMPORTS, ...FUNCS, ...memory, ...FETCH_EXPORTS,
+    ...code(body, i32Locals),
+    ...(segments.length === 0 ? [] : dataSection(segments)),
+  ])
+
+/**
+ * The DAG-CBOR request `{url, method: 'GET', headers: {}, body}` with a body of `bodyLength`
+ * zero bytes - the bytes a fetching fixture holds in its data segment.
+ */
+export function fetchRequestBytes(url: string, bodyLength = 0): Uint8Array<ArrayBuffer> {
+  const encoded = encodeCanonical({ url, method: 'GET', headers: {}, body: new Uint8Array(bodyLength) })
+  if (!encoded.ok) throw new Error(`fixture request does not encode: ${encoded.error.kind}`)
+  return encoded.bytes
+}
+
+/**
+ * A guest that sends each of `requests` in order through `o2.fetch`, then reads the **last**
+ * response with `o2.fetch_read` and writes it as its output, unchanged.
+ *
+ * The requests sit back to back from address 0 in a data segment, and the response is read
+ * into the memory just after them, so `pages` must leave room for both. Every response but
+ * the last is dropped unread, which is legal: a response is staged until the next fetch.
+ */
+export function moduleFetching(requests: readonly Uint8Array[], pages = 1): Uint8Array<ArrayBuffer> {
+  if (requests.length === 0) throw new Error('a fetching fixture sends at least one request')
+  const segments: { offset: number; bytes: Uint8Array }[] = []
+  const body: number[] = []
+  let offset = 0
+  requests.forEach((bytes, k) => {
+    segments.push({ offset, bytes })
+    body.push(...i32(offset), ...i32(bytes.length), ...CALL_FETCH)
+    if (k < requests.length - 1) body.push(DROP)
+    else body.push(...LOCAL_SET_0)
+    offset += bytes.length
+  })
+  const response = offset
+  body.push(
+    ...i32(response), ...LOCAL_GET_0, ...CALL_FETCH_READ, ...LOCAL_SET_0, // n = fetch_read(response, len)
+    ...i32(response), ...LOCAL_GET_0, 0x10, 0x02, // output_write(response, n)
+  )
+  return buildFetching(body, 1, pinnedMemory(pages), segments)
+}
+
+/** The tracer: one fetch of `https://reach.o2.test/one`, and the response is the output. */
+export const MODULE_FETCHES_ONCE: Uint8Array<ArrayBuffer> = moduleFetching([
+  fetchRequestBytes('https://reach.o2.test/one'),
+])
+
+/** Two fetches in order, `/one` then `/two`; the output is the second response. */
+export const MODULE_FETCHES_TWICE: Uint8Array<ArrayBuffer> = moduleFetching([
+  fetchRequestBytes('https://reach.o2.test/one'),
+  fetchRequestBytes('https://reach.o2.test/two'),
+])
+
+/**
+ * Pitfall 6a as a fixture: the fetch is wrapped in a **legacy** exception-handling
+ * `try ... catch_all` (`0x06 ... 0x19 ... 0x0b`), and the handler writes `0x07` - DAG-CBOR
+ * for the integer 7 - as its output. The host's sentinel is a JS exception, so `catch_all`
+ * catches it and the guest returns normally with its fetch still pending.
+ *
+ * Output `7` therefore means the host trusted "returned normally"; the logged response means
+ * it read its own state. Legacy opcodes rather than `try_table` because they are the ones
+ * measured to compile on V8 and JSC (47-RESEARCH.md).
+ */
+export const MODULE_FETCH_SWALLOWS: Uint8Array<ArrayBuffer> = (() => {
+  const request = fetchRequestBytes('https://reach.o2.test/one')
+  const response = request.length
+  return buildFetching(
+    [
+      0x06, 0x7f, // try (result i32)
+      ...i32(0), ...i32(request.length), ...CALL_FETCH, ...LOCAL_SET_0,
+      ...i32(response), ...LOCAL_GET_0, ...CALL_FETCH_READ, // fetch_read(response, len)
+      0x19, // catch_all
+      ...i32(response), ...i32(0x07), ...STORE8, // the catch value, DAG-CBOR 7
+      ...i32(1),
+      0x0b, // end try
+      ...LOCAL_SET_0,
+      ...i32(response), ...LOCAL_GET_0, 0x10, 0x02, // output_write(response, n)
+    ],
+    1,
+    pinnedMemory(1),
+    [{ offset: 0, bytes: request }],
+  )
+})()
+
+/**
+ * Imports the fetch pair and never calls it; writes its partition index like
+ * `MODULE_WRITES_PARTITION`. Without a session it cannot link, which is the default-deny
+ * state; with one it runs once and makes no fetch.
+ */
+export const MODULE_IMPORTS_FETCH_NO_CALL: Uint8Array<ArrayBuffer> = buildFetching(
+  [...LAY_PARTITION_MAP, ...WRITE(0, 8)],
+  0,
+  MEMORY,
+  [],
+)
