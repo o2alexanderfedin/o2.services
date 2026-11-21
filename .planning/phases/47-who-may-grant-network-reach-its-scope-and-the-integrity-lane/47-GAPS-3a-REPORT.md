@@ -18,6 +18,8 @@ load/core 0.79 to 0.88 on 32 cores, and `uptime` read 18.5 before the browser ru
 | `25954a42` | A7 | the ceremony case gains the assertion that carries the placement mechanism, and names which assertion carries which mechanism |
 | `8a9f07ae` | A20 | `TabJobReport.statuses`; the bring-your-own surface renders `network-attested`; a `two-tabs.e2e` case |
 | `657ecf3d` | A21 | the form's reach pair, `validity` and `recordOf`; node-lane cases; a `demo-byo.e2e` describe |
+| `9edb47cd` | all | this report, the register rows, and the 47-09 correction (first version) |
+| `58bf5b84` | A20, B4 | follow-up: the A20 case shows tab C was offered a shard; the empty refusals reading stops overclaiming; `NotEncodableError`'s docblock records B4 |
 
 **Plant protocol.** Each plant was one exact-once replacement by `scratchpad/3a/plant.py`. The
 script copies the file just before planting, runs the command, reverses the replacement at its
@@ -138,6 +140,20 @@ proof of either mechanism.
 | P1 the `failures` line's `network-attested` arm dropped | `demo/main.ts` | e2e `two-tabs` | `expected [ { …(2) }, { …(2) } ] to deeply equal []`, each entry `"nodeId": "12D3KooWHzbR…"` (tab C), `"reason": "module provenance refused on …: \"o2-two-tabs-partition-fixture\" is signed by 17cb79fb…, which is not a pinned trust anchor"`. Logged `failures=2` |
 | P2 `statuses` maps `network-attested` to `insufficient` | `demo/main.ts` | e2e `two-tabs` | `expected [ Array(4) ] to deeply equal [ 'network-attested', …(3) ]` |
 | P3 `networkAttested()` returns `false` | `demo/surfaces/byo.ts` | node | `byo/partitions: expected 'shard 0: no agreement' to contain 'network-attested'` |
+| P4 (follow-up) `runJob` drops the named peers (`options.peerIds.slice(0, 0)`) | `demo/main.ts` | e2e `two-tabs` | `no frame left tab A for tab C, so no shard was offered to the refusing tab: expected [] to include '12D3KooWDwBn…'`. Logged `failures=0` and four `network-attested`: **before the follow-up this case passed with C never offered a shard.** Two older cases in the file also went red under this plant, as expected |
+| P5 (follow-up) the empty refusals reading back on Y10's copy | `demo/surfaces/byo.ts` | node | `expected 'No refusals: no node declined a shard…' not to be 'No refusals: no node declined a shard…'` |
+
+**Follow-up (`58bf5b84`), found on review.**
+- **The case could pass without tab C ever being offered a shard.** It now reads
+  `report.egress.entries`: a frame must leave tab A for C inside the job's egress window. C's
+  provenance check refuses before it fetches anything, so a frame to C is a dispatch to C. The
+  logged destinations were exactly C's peer id.
+- **The empty refusals reading overclaimed (Rule 1).** For a job with a `network-attested`
+  shard, `failures: []` rendered Y10's copy, `No refusals: no node declined a shard`. In this
+  case's own fixture, C declined two shards. The reading now says what it does not cover:
+  `No refusals listed: a network-attested shard answered, and any node that declined it first is
+  not reported here`. The sentence is composed in `byo.ts`, as `NO_PARTITION_FIELD` is. It is not
+  in UI-SPEC or the region catalogue.
 
 ## A21: the bring-your-own form carries the reach declaration
 
@@ -207,16 +223,20 @@ are kept as written. Disposition (c), "never declares reach", is false since `e2
 | browser, touched specs (3 engines) | `codec-refusal`, `naming`, `capability`, `reduce-job`, `submit`, `tab-record.browser`, at `657ecf3d` | **0** | 18 files (6 x 3), 720 passed, real 10.96 s, `(user+sys)/real` 3.9 |
 | e2e, at `657ecf3d`, one spec at a time | `two-tabs`, `demo-byo`, `tab-refusals`, `background-tab`, `owner-domain-tabs`, `attestation-ui`, `demo-liveness`, `demo-primes` | **0 each** | 7, 19, 3, 3, 1, 8, 6 and 14 passed |
 | node, full, run 1 (at `657ecf3d`) | `npx vitest run --project node` | 1 | 1 failed / 4131 passed / 43 skipped (4175), 279 files, real 137.57 s, `(user+sys)/real` 18.1, load 26.9 to 60.7 on 32 cores. `fs-blockstore`, `does not count the identity, provider or certificate files as blocks`, `Test timed out in 5000ms`. Alone: EXIT=0, 6/6, real 4.84 s |
-| node, full, run 2 (final, at `657ecf3d`) | the same | **1** | 1 failed / 4131 passed / 43 skipped (4175), real 137.73 s, `(user+sys)/real` 18.0, load 43.7 to 60.6. `quorum-agents`, `degrades to owner-domain on the default dial …`, `enrollment … failed (unreachable): provider unreachable … rpc … timed out after 30000ms`. Alone: EXIT=0, 4/4, real 34.96 s |
+| node, full, run 2 (at `657ecf3d`) | the same | 1 | 1 failed / 4131 passed / 43 skipped (4175), real 137.73 s, `(user+sys)/real` 18.0, load 43.7 to 60.6. `quorum-agents`, `degrades to owner-domain on the default dial …`, `enrollment … failed (unreachable): provider unreachable … rpc … timed out after 30000ms`. Alone: EXIT=0, 4/4, real 34.96 s |
 
-**The final full node lane is not green.** Each run has a single red. Both are on A14's list of
-load-sensitive specs, a different one each time, and each passed alone. Neither spec reaches code
-this batch changed. `fs-blockstore` tests the filesystem blockstore. `quorum-agents` failed in
-agent enrollment, before any job ran. Host conditions during run 2: other projects' processes
-held whole cores (`python` at 758% CPU, another project's `tsc` at 375%, OrbStack at 331%, two
-more `python` at 214% each). Attributing the two reds to that load is my reading, not a
-measurement. The count moved from 4168 (gaps-2's final lane) to 4175, which is this batch's
-net +7 node cases (B4 +2, A11 -1, A20 +2, A21 +4).
+| e2e, at `58bf5b84`, one spec at a time | `two-tabs`, `demo-byo`, `attestation-ui`, `owner-domain-tabs` | **0 each** | 7, 19, 8 and 1 passed |
+| node, full, run 3 (final, at `58bf5b84`) | `npx vitest run --project node` | **1** | 1 failed / 4132 passed / 42 skipped (4175), real 136.75 s, `(user+sys)/real` 18.2, load 24.8 to 55.9. `fs-blockstore` again, `Test timed out in 5000ms`. Alone: EXIT=0, 6/6, real 4.60 s |
+
+**The final full node lane is not green.** Each of the three runs has a single red:
+`fs-blockstore` in runs 1 and 3, and `quorum-agents` in run 2. Both specs are on A14's list of
+load-sensitive specs, and each passed alone. Neither reaches code this batch changed:
+`fs-blockstore` tests the filesystem blockstore, and `quorum-agents` failed in agent enrollment,
+before any job ran. Host conditions during run 2: other projects' processes held whole cores
+(`python` at 758% CPU, another project's `tsc` at 375%, OrbStack at 331%, and two more `python`
+at 214% each). Attributing these reds to that load is my reading, not a measurement. The test
+count moved from 4168 (gaps-2's final lane) to 4175. That is this batch's net +7 node cases:
+B4 +2, A11 -1, A20 +2, A21 +4.
 
 ## What is not met, not proven, or not isolated
 
@@ -238,8 +258,10 @@ net +7 node cases (B4 +2, A11 -1, A20 +2, A21 +4).
 - **The A21 e2e does not say which nodes ran the shards.** D's relay pins the harness key and may
   have executed some of them. The P5 reading names two refusing node ids. The claim is only that
   nothing refuses the record for its signer.
-- **The A20 e2e case relies on placement spreading shards across A and C.** It did on every run
-  here: the plant reading names C twice. But the case does not assert that C was tried, and the
-  report does not expose it.
+- **The A20 e2e case shows that C was offered a shard (follow-up), but not which shard.** The
+  report does not expose per-shard attempts, so an earlier refusal is visible only under P1.
+- **B5 (new, needs a ruling).** `verifyCertificate` and `verifyCapabilityRecord` still throw on
+  a peer's unencodable field. That is B4's class. B4's ruling named two functions, so these two
+  are recorded as a section B row, not fixed.
 - No wire framing was changed (47.1 owns it). No mutation-ledger `find` line was edited, and
   `mutation-guard` stayed green at each commit.
