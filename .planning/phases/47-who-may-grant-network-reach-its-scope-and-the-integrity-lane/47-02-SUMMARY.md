@@ -43,11 +43,11 @@ metrics:
   duration: "about 15 min (first commit 19:33, last task commit 19:40 local, 2026-11-20; plus the full node lane and this summary)"
   completed: 2026-11-20
 actuals:
-  size_chars_over_4: 11297  # 45186 chars of `git diff d39197a9 3e7fa39e -- packages` / 4; key renamed because the vocabulary guard refuses the template's word
+  size_chars_over_4: 11450  # 45801 chars of `git diff d39197a9 00953d8a -- packages` / 4; key renamed because the vocabulary guard refuses the template's word
   tasks: 3
-  commits: 5
+  commits: 7  # git rev-list --count d39197a9..00953d8a: 6 code commits plus the first docs commit a2619daa; this SUMMARY's own second docs commit is not counted
 plan_head_before: d39197a996d47d3e6241f7c37c444199ed065a05
-plan_head_after: 3e7fa39e5b0981e58aeac9f14ba09af6305a57b1
+plan_head_after: 00953d8a8f5c010d7e10b384de74d3561d93dc34
 requirements-completed: []  # CAP-03 is advanced, not completed: 47-16, 47-20 and 47-23 also list it
 ---
 
@@ -95,6 +95,7 @@ went on the barrel. The reachability guard was green in every commit, 35/35 (412
 | 2 | `b33aa14a` | test (RED) | CAP-03 describe block, 11 cases incl. the 120550c1 literal. Observed RED: `3 failed / 41 passed (44)` |
 | 2 | `d02253bc` | feat (GREEN) | every refusal arm reachable, the JSON-line codec, a tsc index-access fix in the test |
 | 3 | `3e7fa39e` | test | wire refusals (9 malformed edits of a genuinely signed frame plus an unedited control); declares-nothing record unchanged |
+| 2 (follow-up) | `00953d8a` | test | pins `payloadOf`'s sort and de-duplication (P9 below was green without it), and retitles the `[probe CAP-03/empty]` case, which claimed a decoder call it does not make |
 
 Tracer gate (Task 1): `<verify>` is automated only, so it was re-run and passed
 (`EXIT=0`, the DECLARED HOST LIST title is present), then expansion continued.
@@ -126,11 +127,15 @@ plant (`CMP=0` every time).
 | P5 | `decodeNameRecord` checks only `Array.isArray` | same | EXIT=1, 1 failed: JSON round-trip case |
 | P6 | `parseNameRecord` checks only `Array.isArray` | protocol tests | EXIT=1, 1 failed, `contains a number: expected {...} to be null` |
 | P7 | `parseNameRecord` without its `wantsNetworkReach` check | protocol tests | EXIT=1, 1 failed, `without wantsNetworkReach: expected {...} to be null` |
+| P8 | `payloadOf` encodes an absent list as `wantedHosts: []` | naming + protocol tests | EXIT=1, 2 failed: **both literal cases** (707ec0e and 120550c1) |
+| P9 | `payloadOf` hashes the list as given (no sort, no de-duplication) | same | **EXIT=0, 76 passed, before `00953d8a`**. After it: EXIT=1, 1 failed, the same-set control in the alter/add/strip case |
 
 **Not isolated:** each table-driven case stops at its first failing row. So P3, P6 and P7 show
 that the case catches the plant. They do not show that every other row would catch it alone.
 P1 and P2 ran while Task 2's edits were still uncommitted in the same files, but no other plant
-was present. None of these plants was added to `mutation-ledger.ts`, because this plan does not
+was present. P9's first restore hit a second match of the replacement string in
+`encodeNameRecord`, one indent deeper, and the scripted inverse refused. I restored the one
+`payloadOf` occurrence by hand, and `cmp` gave 0 against the snapshot. `git status` was clean. None of these plants was added to `mutation-ledger.ts`, because this plan does not
 list that file.
 
 ## Verification
@@ -138,21 +143,24 @@ list that file.
 | Command | Result |
 |---------|--------|
 | `npx tsc --noEmit -p .` | EXIT 0 |
-| `npx vitest run --project node packages/core/src/naming.test.ts packages/net/src/protocol.test.ts` | EXIT 0, 74 passed (at the Task 2 commit) |
+| `npx vitest run --project node packages/core/src/naming.test.ts packages/net/src/protocol.test.ts` | EXIT 0, 74 passed at the Task 2 commit, 76 after `3e7fa39e` |
+| `npx vitest run --project node --reporter=verbose packages/core/src/naming.test.ts` | EXIT 0, 44 passed; the title `CAP-03 - a module declares the hosts it wants` is in the output (11 lines) |
 | `npx vitest run --project node packages/net/src/protocol.test.ts packages/node/src/mutation-guard.node.test.ts packages/node/src/vocabulary.node.test.ts` | EXIT 0, 3 files, 249 passed |
 | `grep -c "record.wantsNetworkReach === undefined" packages/net/src/protocol.ts` | 1 (NR1 unchanged) |
 | `grep -c wantedHosts` in naming.ts / protocol.ts | 15 / 7 (needed >=5 / >=3) |
 | `grep -c "export function hostMatchesPattern" packages/core/src/reach-hosts.ts` | 1 |
 | full node lane, `/usr/bin/time -p npx vitest run --project node` | **EXIT 1**: 1 failed, 272 passed, 5 skipped (278 files); 1 failed, 4031 passed, 46 skipped (4078 tests); real 127.95, user 1801.87, sys 524.53, (user+sys)/real 18.2 |
 | `npx vitest run --project node packages/node/src/closed-fabric-agents.node.test.ts` (the red file, alone) | EXIT 0, 6/6, real 29.33, (user+sys)/real 1.21 |
+| full node lane again, at `00953d8a`, nothing staged, no plant | **EXIT 0**: 273 passed, 5 skipped (278 files); 4032 passed, 46 skipped (4078 tests); real 110.64, user 1799.91, sys 532.16, (user+sys)/real 21.1 |
 
 The full-lane failure was `closed-fabric-agents.node.test.ts` › *an uncertificated node holds a
 reservation on no closed door…*. It timed out at 60 346 ms waiting for a relay reservation to
 appear (`relayHolds: []`), while the child's stderr said the reservation was granted. It is a
 spawn-heavy spec and it ran at a CPU ratio of 18.2. Alone, it passed 6/6. This plan did not
 change the relay or the reservation path. It did change `naming.ts`, which this spec imports,
-and the alone run is the evidence that the change did not break it. I do not claim this
-attribution as proved beyond that one green run.
+and the evidence that the change did not break it is one green run alone plus one green
+full-lane run at `00953d8a`, at a similar load ratio (21.1). So the lane went red once and
+green once at that load, and the red reading was a timeout on the reservation path.
 
 ## Deviations from Plan
 
@@ -178,15 +186,19 @@ attribution as proved beyond that one green run.
 
 - **`SignedNameResolver.accept` does not itself check canonical form.** `payloadOf` sorts and
   de-duplicates, so an in-memory record whose list is a reordering or duplicate of the signed
-  list still verifies. It names the same set. Both decoders refuse such a list, and they are the
+  list still verifies, because it names the same set. This is measured: the same-set control
+  in `00953d8a`, and plant P9. Both decoders refuse such a list, and they are the
   only ways a record enters from outside. A record built in-process with hosts and no
   `wantsNetworkReach` can verify only when its holder signed it outside `signName`.
 - **An A-label (`xn--…`) is accepted as plain ASCII and is not checked as valid punycode.**
 - **No public-suffix list is consulted**, so `*.co.uk` is accepted, as the plan records.
 - **Single-label and private-use names are accepted** (`intranet`, `printer.local`,
   `x.internal`, `x.home.arpa`). See Threat Flags.
-- **The full node lane was not green in one run** (above). Unmeasured is not met: I read this as
-  load, from one isolated green run, not as a proof.
+- **The full node lane went red once** (one `closed-fabric-agents` timeout) and then **green
+  once** (see above). The red run is recorded, not explained.
+- **Hand-off to 47-13: `hostMatchesPattern` does not validate `host`.** It compares strings, so
+  `..example.com` matches `*.example.com`. The caller must pass a canonical host, that is, one
+  `canonicalHostPatterns([host])` accepts and that is not a wildcard.
 - **CAP-03 is not marked complete.** This plan delivers the declared half. 47-16, 47-20 and
   47-23 also list CAP-03, and matching against an operator's grant is 47-13's work.
 
@@ -199,7 +211,7 @@ attribution as proved beyond that one green run.
 ## TDD Gate Compliance
 
 RED then GREEN for each behavior-adding task: `f65991d7` test, then `c9643e19` feat (Task 1).
-`b33aa14a` test, then `d02253bc` feat (Task 2). Task 3 adds tests only (`3e7fa39e`), over
+`b33aa14a` test, then `d02253bc` feat (Task 2). The follow-up test commit `00953d8a` comes after them. Task 3 adds tests only (`3e7fa39e`), over
 behavior that Task 1 had already built. Its proof that the tests can fail is plants P6 and P7.
 
 ## Known Stubs
@@ -209,5 +221,5 @@ None.
 ## Self-Check: PASSED
 
 - FOUND: packages/core/src/reach-hosts.ts
-- FOUND commits: f65991d7, c9643e19, b33aa14a, d02253bc, 3e7fa39e (all ancestors of HEAD)
+- FOUND commits: f65991d7, c9643e19, b33aa14a, d02253bc, 3e7fa39e, a2619daa, 00953d8a (all ancestors of HEAD)
 - STATE.md, ROADMAP.md, REQUIREMENTS.md, config.json: untouched by this plan
