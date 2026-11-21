@@ -129,7 +129,7 @@ manifest and coverage report, not by a quorum.
 > the old framing, same harness and host. **The gate, on the bumped tree:** the whole
 > `transport-bounds.node.test.ts` file, 5 runs of 5 at `EXIT=0`, 39 passed and 0 skipped in each,
 > so the heap case ran every time. The one-minute load was 10.71-12.15 across them (32 cores),
-> and `(user+sys)/real` was 0.40 in each. **The cause of the 2026-08-31 regression was never
+> and `(user+sys)/real` was 0.40-0.41. **The cause of the 2026-08-31 regression was never
 > bisected**, and this bump does not explain it. What changed is the protocol: the fabric rpc is
 > now length-prefixed on `/o2/rpc/2.0.0`, so the bound is this project's own whatever the
 > library version, and a cut message is refused as a named truncation, never delivered short.
