@@ -619,6 +619,34 @@ export const MUTATIONS: readonly Mutation[] = [
     signatureSource: 'test-title',
   },
   {
+    id: 'NF16',
+    why:
+      "47.1-GAPS G2: `PeerVerifier`'s `#stopped` guard on `peer:connect`, kept by ruling as " +
+      'defence in depth after `main-event` 1.0.5 fixed `removeEventListener`. No real emitter ' +
+      'can show it any more, so the case hands the verifier one that keeps every listener. ' +
+      'Planted 2026-11-21 (the guard deleted from `#onConnect`): the unserved peer got a ' +
+      'verdict after stop, "expected { ok: false, failure: { …(3) }, …(1) } to be undefined".',
+    file: 'packages/libp2p/src/peer-verifier.ts',
+    find: 'kept by ruling. See {@link stop}.\n    if (this.#stopped) return\n',
+    replace: 'kept by ruling. See {@link stop}.\n',
+    caughtBy: ['packages/node/src/peer-verifier.node.test.ts'],
+    signature: 'ignores events after stop even when the emitter never removes a listener',
+    signatureSource: 'test-title',
+  },
+  {
+    id: 'NF17',
+    why:
+      "47.1-GAPS G2: the same guard on `peer:disconnect`. Planted 2026-11-21 (the guard " +
+      "deleted from `#onDisconnect`): a disconnect sent after stop dropped the served peer's " +
+      'verdict, "expected undefined to be true".',
+    file: 'packages/libp2p/src/peer-verifier.ts',
+    find: '  readonly #onDisconnect = (event: CustomEvent<PeerId>): void => {\n    if (this.#stopped) return\n',
+    replace: '  readonly #onDisconnect = (event: CustomEvent<PeerId>): void => {\n',
+    caughtBy: ['packages/node/src/peer-verifier.node.test.ts'],
+    signature: 'ignores events after stop even when the emitter never removes a listener',
+    signatureSource: 'test-title',
+  },
+  {
     id: 'M4',
     why:
       "NET-09's per-peer send gate. With the condition always true every send takes a slot " +

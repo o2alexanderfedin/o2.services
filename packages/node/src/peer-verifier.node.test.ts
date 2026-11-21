@@ -138,6 +138,12 @@ async function servedBy(options: {
    * never hold — which is exactly the input worth testing.
    */
   certificates?: CertificateCache
+  /**
+   * The object handed to the verifier as its `libp2p`. Defaults to a fresh, conforming
+   * `EventTarget`. Only the `#stopped` pin passes one: an emitter whose
+   * `removeEventListener` removes nothing, which is the shape `main-event@1.0.4` had.
+   */
+  events?: EventTarget
 }): Promise<HandBuilt> {
   const identity = await identityFromSeed(FIXTURE_SEED)
   const network = new MemoryNetwork()
@@ -157,7 +163,7 @@ async function servedBy(options: {
     return encodeResponse({ kind: 'records', records: await options.answer(request.nodeKey) })
   })
 
-  const events = new EventTarget()
+  const events = options.events ?? new EventTarget()
   const verifier = PeerVerifier.start({
     libp2p: events as unknown as Libp2p,
     rpc: clientRpc,
@@ -1138,6 +1144,12 @@ describe('AUTH-02 — stopping removes the listeners', () => {
    * reading passes whether or not `stop()` carries its flag, because `removeEventListener`
    * genuinely removes a listener here. The reading that falsifies `stop()` needs a real
    * libp2p object, and lives in `peer-gate.node.test.ts` next to the pin for why.
+   *
+   * **AMENDED 2026-11-21 (Phase 47.1, gap G2).** The last sentence stopped being true when
+   * the js-libp2p family bump moved `main-event` to 1.0.5, which removes the wrapper it
+   * registered. A real libp2p object now removes a listener as this stub does, so the
+   * real-libp2p reading in `peer-gate.node.test.ts` also passes with the flag gone. The case
+   * after this one is what falsifies a `stop()` without its flag now.
    */
   it('removes a listener from a conforming EventTarget, which is what makes the reading above weaker than the real one', () => {
     const plain = new EventTarget()
@@ -1150,6 +1162,52 @@ describe('AUTH-02 — stopping removes the listeners', () => {
     plain.removeEventListener('peer:connect', listener)
     plain.dispatchEvent(new CustomEvent('peer:connect', { detail: 'two' }))
     expect(calls).toBe(1)
+  })
+
+  /**
+   * Pins `PeerVerifier`'s `#stopped` flag, kept as defence in depth by ruling (47.1-GAPS G2).
+   *
+   * No other case can see the flag any more. Every emitter the verifier meets now removes a
+   * listener on request, so with the flag deleted a stopped verifier still hears nothing.
+   * This case hands it an emitter that keeps every listener, which is the shape
+   * `main-event@1.0.4` had, so the flag is the only thing between a stopped verifier and an
+   * event. Both halves are paired with a presence: the connect before `stop` gives a
+   * verdict, and that verdict must survive a disconnect sent after `stop`.
+   *
+   * Reddened twice, by deleting `if (this.#stopped) return` from `#onConnect` (the unserved
+   * peer gets a verdict) and, separately, from `#onDisconnect` (the served peer's verdict
+   * is dropped).
+   */
+  it('ignores events after stop even when the emitter never removes a listener', async () => {
+    class KeepsEveryListener extends EventTarget {
+      override removeEventListener(): void {}
+    }
+    const leaky = new KeepsEveryListener()
+    const { certificate } = await certificateFor(FIXTURE_SEED, USER_SEED, Date.now())
+    const served = await servedBy({
+      answer: () => recordsOf(certificate, FIXTURE_SEED),
+      trustedIssuers: PINNED,
+      peers: () => [],
+      events: leaky,
+    })
+    cleanups.push(served.stop)
+
+    served.connect(served.peerId)
+    await until(
+      () => served.verifier.verdictFor(served.peerId) !== undefined,
+      5_000,
+      'a verdict for the peer that connected before stop',
+    )
+
+    served.verifier.stop()
+
+    const after = (await identityFromSeed(UNSERVED_SEED)).peerId
+    served.connect(after)
+    served.disconnect(served.peerId)
+    await new Promise((r) => setTimeout(r, 200))
+
+    expect(served.verifier.verdictFor(after)).toBeUndefined()
+    expect(served.verifier.verdictFor(served.peerId)?.ok).toBe(true)
   })
 })
 

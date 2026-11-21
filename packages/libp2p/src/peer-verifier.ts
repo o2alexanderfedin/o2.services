@@ -416,8 +416,8 @@ export class PeerVerifier {
   #stopped = false
 
   readonly #onConnect = (event: CustomEvent<PeerId>): void => {
-    // The guard is not belt-and-braces; it is the whole of what makes `stop()` work
-    // against a real libp2p. See {@link stop}.
+    // Until 2026-11-21 this guard was the whole of what made `stop()` work against a real
+    // libp2p. Since `main-event` 1.0.5 it is defence in depth, kept by ruling. See {@link stop}.
     if (this.#stopped) return
     // `verify` resolves for every outcome including failure — the catch is inside it — so
     // there is no rejection here to leave unhandled.
@@ -851,6 +851,21 @@ export class PeerVerifier {
   /**
    * Stop reacting to connections. A no-op when nothing was ever attached.
    *
+   * **What is true now (amended 2026-11-21, Phase 47.1, gap G2).** `removeEventListener`
+   * works against a real libp2p again: the js-libp2p family bump moved `main-event` from
+   * 1.0.4 to 1.0.5, whose `TypedEventEmitter` keeps a map from each caller's listener to
+   * the wrapper it registered (`#listeners`) and removes that wrapper. `peer-gate.node.test.ts`
+   * pins the fixed reading, so a regression back to the old shape reds it. The flag is
+   * therefore no longer load-bearing on the installed tree. It is **kept by ruling, as
+   * defence in depth**: it costs one branch per event, and it keeps this method's guarantee
+   * independent of a third party's listener-removal code if that code regresses. It is
+   * pinned by `peer-verifier.node.test.ts` (`ignores events after stop even when the
+   * emitter never removes a listener`), which hands the verifier an emitter that keeps
+   * every listener, because no real emitter can show the flag any more.
+   *
+   * **The history, as it was written before that bump.** The text below describes
+   * `main-event@1.0.4` and is kept as the record of why the flag exists.
+   *
    * **The flag is load-bearing and `removeEventListener` alone would not work**, which was
    * measured rather than assumed after the real-libp2p reading in
    * `peer-gate.node.test.ts` failed while the stub-`EventTarget` reading in
@@ -866,7 +881,9 @@ export class PeerVerifier {
    * `listenerCount` reads `0` **and the listener is still called**, while a plain
    * `EventTarget` control stops at the first call. A counter that reports success beside a
    * listener that still fires is the worst possible shape, and it is pinned by a test in
-   * `peer-verifier.node.test.ts` so an upgrade that fixes it is noticed.
+   * `peer-gate.node.test.ts` so an upgrade that fixes it is noticed. (This sentence named
+   * `peer-verifier.node.test.ts` until 2026-11-21; the pin has always lived in
+   * `peer-gate.node.test.ts`, and the 1.0.5 upgrade was noticed there.)
    *
    * `removeEventListener` is still called, because it is correct against a conforming
    * `EventTarget` and because it does keep libp2p's own `listenerCount` honest. But the

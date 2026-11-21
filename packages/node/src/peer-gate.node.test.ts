@@ -275,6 +275,12 @@ describe('AUTH-02 — stopping a node removes its verifier’s listeners', () =>
    * the fixed reading, so a regression back to the old shape reds it. The `#stopped` flag in
    * `PeerVerifier` is kept: it is still correct, and whether to drop it is a separate decision
    * (47.1-GAPS G2).
+   *
+   * **Ruled 2026-11-21 (47.1-GAPS G2): the flag is kept, as defence in depth.** Nothing in this
+   * file pins it any more: with both of its guards deleted, this case and the real-libp2p
+   * `stop` case above both stayed green (measured 2026-11-21). `peer-verifier.node.test.ts`
+   * (`ignores events after stop even when the emitter never removes a listener`) is the case
+   * that pins it now.
    */
   it('pins the upstream fix: libp2p stops calling a listener it reports as removed', async () => {
     const node = await start({ blockstoreDir: join(workdir, 'pin') })
