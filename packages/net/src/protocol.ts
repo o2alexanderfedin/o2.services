@@ -1135,8 +1135,39 @@ function delegationToValue(link: Delegation): CanonicalValue {
     ownerId: link.ownerId,
     abilities: [...link.abilities],
     expiresAt: link.expiresAt,
+    // CAP-02: spread-omitted on exactly the rule `payloadOf` signs, and written key by key, so a
+    // link signed before these fields existed encodes as it always did.
+    ...(link.hosts === undefined ? {} : { hosts: [...link.hosts] }),
+    ...(link.subject === undefined ? {} : { subject: reachSubjectToValue(link.subject) }),
     signature: link.signature,
   }
+}
+
+type ReachSubject = NonNullable<Delegation['subject']>
+
+/** Each key that is present, written out: the same rule as `capability.ts`'s `subjectValue`. */
+function reachSubjectToValue(subject: ReachSubject): CanonicalValue {
+  return {
+    ...('moduleCid' in subject ? { moduleCid: subject.moduleCid } : {}),
+    ...('publisher' in subject ? { publisher: subject.publisher } : {}),
+  }
+}
+
+/** Exactly one of `moduleCid` or `publisher`, its value a non-empty string; anything else is null. */
+function parseReachSubject(value: CanonicalValue): ReachSubject | null {
+  const record = asRecord(value)
+  if (record === null) return null
+  const keys = Object.keys(record)
+  if (keys.length !== 1) return null
+  const moduleCid = record['moduleCid']
+  if (keys[0] === 'moduleCid' && typeof moduleCid === 'string' && moduleCid.length > 0) {
+    return { moduleCid }
+  }
+  const publisher = record['publisher']
+  if (keys[0] === 'publisher' && typeof publisher === 'string' && publisher.length > 0) {
+    return { publisher }
+  }
+  return null
 }
 
 /** Parse a delegation off the wire. Every field validated — this is a security input. */
@@ -1149,12 +1180,46 @@ function parseDelegation(value: CanonicalValue): Delegation | null {
   if (typeof expiresAt !== 'number' || !Number.isFinite(expiresAt)) return null
   const abilities = record['abilities']
   if (!Array.isArray(abilities)) return null
-  const parsed: ('execute' | 'read' | 'delegate')[] = []
+  const parsed: Delegation['abilities'][number][] = []
   for (const ability of abilities) {
-    if (ability !== 'execute' && ability !== 'read' && ability !== 'delegate') return null
+    if (ability !== 'execute' && ability !== 'read' && ability !== 'delegate' && ability !== 'reach') {
+      return null
+    }
     parsed.push(ability)
   }
-  return { issuer, audience, ownerId, abilities: parsed, expiresAt, signature }
+
+  // CAP-02. Absent means the link names no reach scope and parses as it always did. Present
+  // without 'reach', or present and malformed — a host list that is not already canonical
+  // (unsorted, duplicated, upper-case, a wildcard over one label, empty), a subject with an
+  // unknown key, both keys or an empty value — refuses the link, and so the whole chain. Never
+  // repaired: a sorted or lower-cased list would hand verifyChain a payload nobody signed.
+  const reach = parsed.includes('reach')
+  const hostsValue = record['hosts']
+  let hosts: readonly string[] | undefined
+  if (hostsValue !== undefined) {
+    if (!reach) return null
+    if (!isCanonicalHostList(hostsValue)) return null
+    hosts = [...hostsValue]
+  }
+  const subjectValue = record['subject']
+  let subject: ReachSubject | undefined
+  if (subjectValue !== undefined) {
+    if (!reach) return null
+    const parsedSubject = parseReachSubject(subjectValue)
+    if (parsedSubject === null) return null
+    subject = parsedSubject
+  }
+
+  return {
+    issuer,
+    audience,
+    ownerId,
+    abilities: parsed,
+    expiresAt,
+    ...(hosts === undefined ? {} : { hosts }),
+    ...(subject === undefined ? {} : { subject }),
+    signature,
+  }
 }
 
 /**
