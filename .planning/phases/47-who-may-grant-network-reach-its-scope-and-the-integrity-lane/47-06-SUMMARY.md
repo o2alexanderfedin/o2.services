@@ -28,7 +28,7 @@ key-files:
 decisions:
   - "Family = a specifier or dependency name that starts with @webcontainer/ or @stackblitz/, or contains the family word in any case. A bare 'webcontainer-...' without the scope is not in the family"
   - "A local extractor, not specifiersOf. specifiersOf has no require form and an existing case pins its output. The new extractor matches over the whole text, so a specifier that a formatter moved to the next line is still reached"
-  - "Comments are blanked only for a line that begins as a comment. Code after a closing */ on such a line is kept. A comment that does not begin its line is scanned as code, so this can give a visible false red but not a silent pass"
+  - "Comments are blanked only for a line that begins as a comment. Code after a closing */ on such a line is kept. A comment that does not begin its line is scanned as code, so that case can give a visible false red. Blanking a line that begins with * can give a silent pass (see Not met)"
   - "A tracked file that is deleted in the working tree is skipped, so another writer's in-flight delete does not make this guard red"
   - "Findings go through blocking() with the file's SCOPE, attributed to the one path that holds the import or the dependency"
 ---
