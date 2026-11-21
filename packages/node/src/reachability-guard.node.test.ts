@@ -1569,9 +1569,12 @@ interface OpenFinding {
  * row added.
  *
  * **`PeerLimits` arrived in the same change and did NOT move this number**, which is the check
- * on the raise. `Libp2pTransport.start` constructs one (`new PeerLimits`, the default when no
- * `limits` option is passed), and `FabricNode.start` calls `Libp2pTransport.start`, so it is
- * reached from an entry point.
+ * on the raise. `Libp2pTransport`'s constructor constructs one (`new PeerLimits`, the default
+ * when no `limits` option is passed), and `FabricNode.start` calls `Libp2pTransport.start`,
+ * which calls that constructor, so it is reached from an entry point. The construction sat in
+ * `start` in 47-03's first commit and moved to the constructor in a follow-up: there, the
+ * member-expression ablation in `reachability.node.test.ts` counted `libp2p/PeerLimits` among
+ * the symbols reached only through a member call, because `start` is a static method.
  *
  * **A first draft moved `EgressGuard.send`'s body into a private method so `EgressGuard.tap`
  * could share it, and the guard named `net/EgressRefusal` as newly reached.** The walk names no

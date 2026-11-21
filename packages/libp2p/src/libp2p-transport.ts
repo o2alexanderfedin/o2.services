@@ -254,11 +254,6 @@ export class PeerLimits {
   readonly inboundBacklog: Map<string, number> = new Map()
   /** Transports started over this object and not yet stopped. */
   attached = 0
-
-  /** High-water mark of concurrently-open outbound streams toward `to`, over every transport. */
-  peakStreamsTo(to: string): number {
-    return this.peakStreams.get(to) ?? 0
-  }
 }
 
 /**
@@ -387,11 +382,13 @@ export class Libp2pTransport implements Transport {
     maxStreamsPerPeer: number,
     maxQueuedSends: number,
     protocol: string,
-    limits: PeerLimits,
+    limits: PeerLimits | undefined,
   ) {
     this.#libp2p = libp2p
     this.#protocol = protocol
-    this.#limits = limits
+    // The default is constructed here, with the transport, so a transport started with no
+    // `limits` option owns a fresh object and one started with a peer's shares that one.
+    this.#limits = limits ?? new PeerLimits()
     this.#sendTimeoutMs = sendTimeoutMs
     this.#maxMessageBytes = maxMessageBytes
     // Derived rather than declared, so shrinking the per-message cap shrinks the
@@ -414,7 +411,7 @@ export class Libp2pTransport implements Transport {
       options.maxConcurrentStreamsPerPeer ?? MAX_CONCURRENT_STREAMS_PER_PEER,
       options.maxQueuedSendsPerPeer ?? MAX_QUEUED_SENDS_PER_PEER,
       options.protocol ?? O2_RPC_PROTOCOL,
-      options.limits ?? new PeerLimits(),
+      options.limits,
     )
 
     await libp2p.handle(
@@ -557,7 +554,7 @@ export class Libp2pTransport implements Transport {
    * cost accepted for an instrument, not an oversight.
    */
   peakStreamsTo(to: string): number {
-    return this.#limits.peakStreamsTo(to)
+    return this.#limits.peakStreams.get(to) ?? 0
   }
 
   /**
