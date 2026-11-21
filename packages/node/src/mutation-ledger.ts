@@ -233,9 +233,14 @@ export const MUTATIONS: readonly Mutation[] = [
       'is told, and the receiver logs the reason. The entry is here to keep that closed, ' +
       'not to commemorate that it once was not. Re-indented on 2026-07-30 when the ' +
       "accumulation budget's `try`/`finally` wrapped the loop; same line, two spaces " +
-      'deeper, and the find text was moved with it rather than dropped.',
+      'deeper, and the find text was moved with it rather than dropped. RE-SITED ' +
+      '2026-11-21 by Phase 47.1: the default dial now negotiates `/o2/rpc/2.0.0`, so the ' +
+      "old line is no longer on the default path (V1a guards it); this entry now plants " +
+      "into `readFramed`'s one `stream.abort(refusal)` line, shared by every oversized " +
+      'arm. Planted that day: the reset case went red with the signature below, and the ' +
+      'log case and the shipped-default case went red with it.',
     file: 'packages/libp2p/src/libp2p-transport.ts',
-    find: '        stream.abort(error)\n',
+    find: '        stream.abort(refusal)\n',
     replace: '',
     caughtBy: ['packages/node/src/transport-bounds.node.test.ts'],
     signature: "expected 'resolved' not to be 'resolved'",
@@ -248,15 +253,19 @@ export const MUTATIONS: readonly Mutation[] = [
       'readable and stops it binding at any size a test ships, which is the shape a ' +
       '"temporarily raise this while I debug" edit leaves behind. It is deliberately not ' +
       'a deletion: a deleted `if` fails to compile-check as obviously wrong, while a ' +
-      'loosened one looks like a tuning decision.',
+      'loosened one looks like a tuning decision. RE-SITED 2026-11-21 by Phase 47.1: the ' +
+      'default dial now negotiates `/o2/rpc/2.0.0`, so the old `if` is no longer on the ' +
+      "default path (V1b guards it); this entry now multiplies `readFramed`'s " +
+      '`maxDataLength`. Planted that day, `admission.node.test.ts` stayed GREEN and is no ' +
+      'longer listed: at its 64 KiB cap the oversized block still overflows the read ' +
+      'buffer, which is also `InboundTooLarge`, so its count of 1 holds. What goes red is ' +
+      'the case that asserts the refusal names the declared length: the shipped-default ' +
+      'case (the title below) and the log case at a 256 KiB cap.',
     file: 'packages/libp2p/src/libp2p-transport.ts',
-    find: 'if (total > max) {',
-    replace: 'if (total > max * 100) {',
-    caughtBy: [
-      'packages/node/src/transport-bounds.node.test.ts',
-      'packages/node/src/admission.node.test.ts',
-    ],
-    signature: 'a node started with a small maxMessageBytes refuses a frame a default node accepts',
+    find: 'maxDataLength: max,',
+    replace: 'maxDataLength: max * 100,',
+    caughtBy: ['packages/node/src/transport-bounds.node.test.ts'],
+    signature: 'enforces the shipped default with no override anywhere',
     signatureSource: 'test-title',
   },
   {
@@ -267,12 +276,74 @@ export const MUTATIONS: readonly Mutation[] = [
       'and every message stays legal, so `refusedInbound` reads 0 while the accumulations ' +
       'add up — measured on 2026-07-30 at 65 MB retained against an 8 MiB budget for 32 ' +
       'streams, and the reproduction that opened this bug measured 263 MB at the shipped ' +
-      'cap. It is the one line, so deleting it is the honest mutation.',
+      'cap. It is the one line, so deleting it is the honest mutation. RE-SITED ' +
+      '2026-11-21 by Phase 47.1: the default dial now negotiates `/o2/rpc/2.0.0`, so the ' +
+      "old line is no longer on the default path (V1c guards it); this entry now deletes " +
+      "the charge in `readFramed`'s `message` listener. Planted that day: the case below " +
+      'and the budget-frees-up case went red, and the heap case read 54.9 / 58.5 / 56.9 MB ' +
+      'retained against its 40 MiB line.',
+    file: 'packages/libp2p/src/libp2p-transport.ts',
+    find: '      budget.charge(evt.data.byteLength)\n',
+    replace: '',
+    caughtBy: ['packages/node/src/transport-bounds.node.test.ts'],
+    signature: 'refuses accumulation past the budget while every single message stays in limit',
+    signatureSource: 'test-title',
+  },
+  {
+    id: 'V1a',
+    why:
+      "NET-16 / D-07: the old `/o2/rpc/1.0.0` reader's abort past the cap, which M3a " +
+      'guarded until Phase 47.1 re-sited it. Every default node still offers the old id ' +
+      'for an older build (the hosted node until its redeploy), so this line still runs. ' +
+      'Planted 2026-11-21: the old-id twin of the reset case went red, the sender ' +
+      'resolving instead of being told. Retires with the old id (D-08).',
+    file: 'packages/libp2p/src/libp2p-transport.ts',
+    find: '        stream.abort(error)\n',
+    replace: '',
+    caughtBy: ['packages/node/src/transport-bounds.node.test.ts'],
+    signature: 'resets an old-id stream past an overridden cap, so the sender is told',
+    signatureSource: 'test-title',
+  },
+  {
+    id: 'V1b',
+    why:
+      "NET-16 / D-07: the old `/o2/rpc/1.0.0` reader's cap, which M3b guarded until Phase " +
+      '47.1 re-sited it. Planted 2026-11-21 (multiplied by 100): the old-id shipped-default ' +
+      'case and the old-id reset case both went red, neither receiver counting a refusal. ' +
+      'Retires with the old id (D-08).',
+    file: 'packages/libp2p/src/libp2p-transport.ts',
+    find: 'if (total > max) {',
+    replace: 'if (total > max * 100) {',
+    caughtBy: ['packages/node/src/transport-bounds.node.test.ts'],
+    signature: 'refuses 8 MiB + 1 on the old id at the shipped default, delivering nothing',
+    signatureSource: 'test-title',
+  },
+  {
+    id: 'V1c',
+    why:
+      "NET-16 / D-07: the old `/o2/rpc/1.0.0` reader's per-peer budget charge, which M13 " +
+      'guarded until Phase 47.1 re-sited it. Planted 2026-11-21: the old-id accumulation ' +
+      'twin went red, no read refused over budget. Retires with the old id (D-08).',
     file: 'packages/libp2p/src/libp2p-transport.ts',
     find: '      budget.charge(flat.byteLength)\n',
     replace: '',
     caughtBy: ['packages/node/src/transport-bounds.node.test.ts'],
-    signature: 'refuses accumulation past the budget while every single message stays in limit',
+    signature: 'refuses old-id accumulation past the budget while every message stays in limit',
+    signatureSource: 'test-title',
+  },
+  {
+    id: 'NF1',
+    why:
+      'NET-16 / D-03: the count of framed messages refused as truncated. Without it the ' +
+      "relay's cut on `/o2/rpc/2.0.0` is still refused and never delivered, but nothing " +
+      'reads that it happened, which is the old id\'s silence in a new place. Planted ' +
+      '2026-11-21 (the handler line deleted): the 63 KiB and the 64 KiB relayed cases both ' +
+      'went red with "timed out waiting for a to refuse the cut echo as truncated".',
+    file: 'packages/libp2p/src/libp2p-transport.ts',
+    find: '            else if (cause instanceof InboundTruncated) transport.#refusedTruncated += 1\n',
+    replace: '',
+    caughtBy: ['packages/node/src/relayed-budget.node.test.ts'],
+    signature: 'refuses the 63 KiB echo as truncated when the relay cuts it, and delivers nothing short',
     signatureSource: 'test-title',
   },
   {

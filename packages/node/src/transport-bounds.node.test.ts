@@ -617,6 +617,17 @@ describe('NET-08 — one peer cannot hold an unbounded accumulation across many 
    * The 40 MB threshold below is placed between those two populations. It is not
    * arithmetic over the budget and must not be re-derived as any.
    *
+   * **Re-measured 2026-11-21 on `/o2/rpc/2.0.0` (Phase 47.1)**, because the threshold was
+   * sited on the old reader and the default dial now reaches the framed one. Same
+   * arrangement, `holdOpen` now writing a prefix that declares one byte more than it
+   * sends, one-minute load 9.99-10.92 before and after every run on 32 cores:
+   *
+   *   - with the guard:    13.2 MB / 14.7 MB / 12.4 MB
+   *   - with the framed reader's single `budget.charge` line deleted (ledger M13):
+   *     54.9 MB / 58.5 MB / 56.9 MB
+   *
+   * 40 MiB still lies between the two populations, so it is kept.
+   *
    * ## Why this reading is gated on host load, and how the gate was sited
    *
    * The noise named above has a direction: the sender's yamux buffers share this
@@ -739,6 +750,77 @@ describe('NET-08 — one peer cannot hold an unbounded accumulation across many 
       await settles(() => receiver.received.some((m) => m.byteLength === small.byteLength), 20_000),
     ).toBe(true)
     expect(receiver.transport.refusedInbound).toBe(0)
+  }, 60_000)
+})
+
+/**
+ * NET-16 (D-07, D-18) — the old id is still offered by every default node, and still bounded.
+ *
+ * Each sender here is started with `rpcVersions: 'v1-only'`, which is what a node of an
+ * older build offers — the deployed hosted node until its redeploy. The receiver is a
+ * default node, so the code under test is the default node's `/o2/rpc/1.0.0` handler and
+ * the unchanged stream-end reader behind it. These cases are what the ledger's V1a, V1b and
+ * V1c plant into, and they retire with the old id (D-08).
+ */
+describe('NET-16 — /o2/rpc/1.0.0 is still offered, and still bounded (D-07)', () => {
+  it('resets an old-id stream past an overridden cap, so the sender is told', async () => {
+    const cap = 16 * 1024
+    const [sender, receiver] = await Promise.all([
+      peer({ rpcVersions: 'v1-only', sendTimeoutMs: 20_000 }),
+      peer({ maxMessageBytes: cap }),
+    ])
+    const to = await dial(sender, receiver)
+    const negotiated = recordDials(sender)
+
+    const at = Date.now()
+    const outcome = await sender.transport
+      .send(to, frame(1024 * 1024))
+      .then(() => 'resolved' as const, (cause: unknown) => cause)
+    const elapsed = Date.now() - at
+
+    expect(negotiated).toEqual([O2_RPC_PROTOCOL_V1])
+    expect(outcome).not.toBe('resolved')
+    expect(outcome).toBeInstanceOf(Error)
+    expect(elapsed).toBeLessThan(5_000)
+    expect(await settles(() => receiver.transport.refusedInbound === 1, 10_000)).toBe(true)
+    expect(receiver.received).toEqual([])
+  }, 60_000)
+
+  it('refuses 8 MiB + 1 on the old id at the shipped default, delivering nothing', async () => {
+    const [sender, receiver] = await Promise.all([peer({ rpcVersions: 'v1-only' }), peer()])
+    const to = await dial(sender, receiver)
+    const negotiated = recordDials(sender)
+
+    // The sender's outcome is not pinned: this case is about the receiver's bound.
+    await sender.transport.send(to, frame(MAX_INBOUND_MESSAGE_BYTES + 1)).catch(() => {})
+    expect(negotiated).toEqual([O2_RPC_PROTOCOL_V1])
+    expect(await settles(() => receiver.transport.refusedInbound === 1, 10_000)).toBe(true)
+    expect(await settles(() => receiver.received.length > 0, 1_000)).toBe(false)
+    expect(receiver.transport.refusedInbound).toBe(1)
+
+    // Still serving on the old id afterwards.
+    const block = frame(100 * 1024)
+    await sender.transport.send(to, block)
+    expect(await settles(() => receiver.received.length === 1, 10_000)).toBe(true)
+    expect(receiver.received[0]).toEqual(block)
+  }, 60_000)
+
+  it('refuses old-id accumulation past the budget while every message stays in limit', async () => {
+    const CAP = 256 * 1024
+    const PER_STREAM = 200 * 1024
+    const BUDGET = CAP * MAX_INBOUND_MESSAGES_IN_FLIGHT_PER_PEER
+    const [sender, receiver] = await Promise.all([
+      peer({ rpcVersions: 'v1-only' }),
+      peer({ maxMessageBytes: CAP }),
+    ])
+    const to = await dial(sender, receiver)
+
+    const streams = Math.ceil((BUDGET * 3) / PER_STREAM)
+    for (let i = 0; i < streams; i++) await holdOpenV1(sender, to, PER_STREAM)
+
+    expect(await settles(() => receiver.transport.refusedOverBudget > 0, 20_000)).toBe(true)
+    expect(receiver.transport.refusedInbound).toBe(0)
+    expect(receiver.transport.refusedOverBudget).toBeGreaterThan(0)
   }, 60_000)
 })
 
