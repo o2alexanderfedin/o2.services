@@ -208,6 +208,54 @@ describe('DET-03 — a signed module record crosses the wire and still verifies'
     expect(new SignedNameResolver([publisher.pub]).accept(carried, NOW).ok).toBe(true)
   })
 
+  it('carries a DECLARED HOST LIST across the wire so it still verifies, and a swapped host is a forgery', () => {
+    // CAP-03, wire half. The Phase 46 codec trap again: a field `payloadOf` hashes and either
+    // wire half drops arrives as a record nobody signed, and the receiver reports
+    // `bad-signature` for a transport bug. So the proof is re-verification of the decoded
+    // record, never a comparison of its fields.
+    const declared = signName(publisher.priv, {
+      name: 'host-declaring',
+      cid: record.cid,
+      version: 1,
+      expiresAt: record.expiresAt,
+      wantsNetworkReach: true,
+      wantedHosts: ['api.example.com'],
+    })
+    expect(declared.wantedHosts).toEqual(['api.example.com'])
+    const resolver = new SignedNameResolver([publisher.pub])
+    expect(resolver.accept(declared, NOW).ok).toBe(true)
+
+    const parsed = parseRequest(
+      encodeRequest({
+        kind: 'exec',
+        task: {
+          moduleCid,
+          inputCid: moduleCid,
+          partitionIndex: 0,
+          partitionCount: 1,
+          label: 'public',
+          moduleRecord: declared,
+        },
+      }),
+    )
+
+    expect(parsed).not.toBeNull()
+    if (parsed === null || parsed.kind !== 'exec') return
+    const carried = parsed.task.moduleRecord
+    expect(carried).toBeDefined()
+    if (carried === undefined) return
+
+    expect(carried.wantedHosts).toEqual(['api.example.com'])
+    expect(resolver.accept(carried, NOW).ok).toBe(true)
+
+    // The host the publisher signed is the only one that verifies: the same decoded record
+    // with a different host is refused as a forgery, by name.
+    const swapped = resolver.accept({ ...carried, wantedHosts: ['evil.example.com'] }, NOW)
+    expect(swapped.ok).toBe(false)
+    if (swapped.ok) return
+    expect(swapped.failure.kind).toBe('bad-signature')
+  })
+
   it('encodes no moduleRecord key at all for a task that has none', () => {
     const encoded = encodeRequest({
       kind: 'exec',
