@@ -5554,9 +5554,10 @@ describe('CAP-05 - a network-reaching result is network-attested, never agreed',
 
   it('runs a declaring module on one executor per shard and returns network-attested, complete, beside a control that agrees at 3', async () => {
     const reachingCalls = new Map<string, number>()
+    const reachingStore = new MemoryBlockstore()
     const reaching = await submitJob(
       specFor(REACHING, ['a', 'b', 'c'].map((id) => counted(honest(id), reachingCalls))),
-      new MemoryBlockstore(),
+      reachingStore,
       { checkpoints: 'checkpoints-nothing' },
     )
     const plainCalls = new Map<string, number>()
@@ -5579,6 +5580,8 @@ describe('CAP-05 - a network-reaching result is network-attested, never agreed',
       if (shard.verification.status === 'network-attested') {
         expect(shard.verification.answeredBy.nodeId).toBe(shard.attempted[0])
         expect(shard.verification.attempts).toBe(1)
+        // Retrievable by CID like any other answer, though it is never checkpointed.
+        expect(await reachingStore.has(shard.verification.resultCid)).toBe(true)
       }
     }
     expect(reaching.job.complete).toBe(true)
