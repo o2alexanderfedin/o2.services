@@ -179,8 +179,19 @@ export type GuestFetchRefusal =
   | { readonly kind: 'refused-by-node'; readonly reason: string }
 
 /**
- * The refusal as text. ASCII punctuation only (Pitfall 8): the DATA-09 sovereign marker byte
- * `0x80` is the middle byte of an em dash, and the egress tap rewrites a frame carrying it.
+ * `text` with every character outside printable ASCII replaced by `?`. A malformed request's
+ * detail can quote what the guest sent - a header name, a decoder message about a key - and
+ * that is guest-chosen text.
+ */
+function printableAscii(text: string): string {
+  return text.replace(/[^\x20-\x7e]/g, '?')
+}
+
+/**
+ * The refusal as text. ASCII only (Pitfall 8): the DATA-09 sovereign marker byte `0x80` is
+ * the middle byte of an em dash, and the egress tap rewrites a frame carrying it. The fixed
+ * texts are ASCII as written; the one part a guest can shape, a malformed request's detail,
+ * is reduced to printable ASCII here.
  */
 export function describeGuestFetchRefusal(refusal: GuestFetchRefusal): string {
   switch (refusal.kind) {
@@ -189,7 +200,7 @@ export function describeGuestFetchRefusal(refusal: GuestFetchRefusal): string {
     case 'request-too-large':
       return `request-too-large: a fetch request of ${refusal.bytes} bytes exceeds the ${refusal.limit}-byte cap`
     case 'request-malformed':
-      return `request-malformed: ${refusal.detail}`
+      return `request-malformed: ${printableAscii(refusal.detail)}`
     case 'log-too-large':
       return `log-too-large: the fetch log would reach ${refusal.bytes} bytes, over the ${refusal.limit}-byte cap`
     case 'not-replay-stable':

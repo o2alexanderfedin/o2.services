@@ -803,6 +803,18 @@ describe('CAP-04 - completeness, refusal and remote outcomes, decided by the hos
     }
   })
 
+  it('keeps a malformed request\'s refusal ASCII when the guest chose non-ASCII text', () => {
+    // The detail quotes the header name, and the guest picked it.
+    const run = callFetchOnce(
+      encodeValue({ url: 'https://x.o2.test/', method: 'GET', headers: { '\u00e9\u2014': 1 }, body: new Uint8Array(0) }),
+    )
+    expect(run.state.refusal?.kind).toBe('request-malformed')
+    if (run.state.refusal === null) return
+    const text = describeGuestFetchRefusal(run.state.refusal)
+    expect(text).toMatch(/^request-malformed: /)
+    expect(text).toMatch(/^[\x20-\x7e]+$/)
+  })
+
   it('runs a module that imports the fetch pair and never calls it, once', async () => {
     const { session, asked } = recordingSession(() => ({ kind: 'response', response: responseOf('x') }))
     const { result: out, instantiates } = await runFetching(MODULE_IMPORTS_FETCH_NO_CALL, session)
