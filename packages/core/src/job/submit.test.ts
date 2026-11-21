@@ -5500,3 +5500,99 @@ describe('WIRE-04 — the barrel offers exactly one way to run a job', () => {
     expect(jobShapedExports(withoutSubmit)).not.toStrictEqual([...JOB_SHAPED_EXPORTS])
   })
 })
+
+describe('CAP-05 - a network-reaching result is network-attested, never agreed', () => {
+  // The class is read off the requestor's own signed record and nothing else. Two records
+  // from one publisher over one module, differing only in the declaration, so every pair
+  // of runs below differs in exactly the fact under test.
+  const publisher = new Uint8Array(32).fill(47)
+  const REACHING = signName(publisher, {
+    name: 'reacher',
+    cid: MODULE_CID,
+    version: 1,
+    expiresAt: 2_000_000_000_000,
+    wantsNetworkReach: true,
+  })
+  const PLAIN = signName(publisher, { name: 'reacher', cid: MODULE_CID, version: 1, expiresAt: 2_000_000_000_000 })
+
+  /** `inner`, counting every call per node and the calls in flight at once. */
+  function counted(
+    inner: Executor,
+    calls: Map<string, number>,
+    flight: { now: number; peak: number } = { now: 0, peak: 0 },
+  ): Executor {
+    return {
+      nodeId: inner.nodeId,
+      async execute(t: Task): Promise<ExecutionOutcome> {
+        calls.set(inner.nodeId, (calls.get(inner.nodeId) ?? 0) + 1)
+        flight.now += 1
+        flight.peak = Math.max(flight.peak, flight.now)
+        try {
+          return await inner.execute(t)
+        } finally {
+          flight.now -= 1
+        }
+      },
+    }
+  }
+
+  function total(calls: ReadonlyMap<string, number>): number {
+    return [...calls.values()].reduce((sum, n) => sum + n, 0)
+  }
+
+  function specFor(record: typeof REACHING, executors: readonly Executor[], shards = 2): JobSpec {
+    return {
+      moduleCid: MODULE_CID,
+      moduleRecord: record,
+      shards: Array.from({ length: shards }, (_, i): ShardSpec => ({ value: { n: i }, label: 'public' })),
+      executors,
+      nodes: publicNodes(executors),
+      redundancy: 3,
+      onQuorumShortfall: 'runs-at-available-redundancy',
+    }
+  }
+
+  it('runs a declaring module on one executor per shard and returns network-attested, complete, beside a control that agrees at 3', async () => {
+    const reachingCalls = new Map<string, number>()
+    const reaching = await submitJob(
+      specFor(REACHING, ['a', 'b', 'c'].map((id) => counted(honest(id), reachingCalls))),
+      new MemoryBlockstore(),
+      { checkpoints: 'checkpoints-nothing' },
+    )
+    const plainCalls = new Map<string, number>()
+    const plain = await submitJob(
+      specFor(PLAIN, ['a', 'b', 'c'].map((id) => counted(honest(id), plainCalls))),
+      new MemoryBlockstore(),
+      { checkpoints: 'checkpoints-nothing' },
+    )
+    expect(reaching.ok && plain.ok).toBe(true)
+    if (!reaching.ok || !plain.ok) return
+
+    // One executor per shard, read off the executors rather than off the result.
+    expect(total(reachingCalls)).toBe(2)
+    for (const shard of reaching.job.shards) {
+      expect(shard.verification.status).toBe('network-attested')
+      expect(shard.ending).toBe('network-attested')
+      expect(shard.attempted).toHaveLength(1)
+      expect(shard.generations).toBe(1)
+      expect(shard.degraded).toBe(false)
+      if (shard.verification.status === 'network-attested') {
+        expect(shard.verification.answeredBy.nodeId).toBe(shard.attempted[0])
+        expect(shard.verification.attempts).toBe(1)
+      }
+    }
+    expect(reaching.job.complete).toBe(true)
+    // The work was done and the answer was bought by it, so the job's figures say so.
+    expect(reaching.job.grossFuel).toBe(2 * 100)
+    expect(reaching.job.usefulFuel).toBe(2 * 100)
+
+    // The control: the same job without the declaration is exactly what it was.
+    expect(total(plainCalls)).toBe(6)
+    for (const shard of plain.job.shards) {
+      expect(shard.verification.status).toBe('agreed')
+      expect(shard.ending).toBe('agreed')
+      if (shard.verification.status === 'agreed') expect(shard.verification.replicas).toBe(3)
+    }
+    expect(plain.job.complete).toBe(true)
+  })
+})
