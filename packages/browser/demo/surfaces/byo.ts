@@ -110,6 +110,19 @@ const NO_PARTITION_FIELD = 'no partition index — this module’s output carrie
 const NO_AGREEMENT = 'no agreement'
 
 /**
+ * COMPOSED — 47-GAPS A20. A `network-attested` shard answered once and was never compared, so
+ * it is neither *no agreement* (it answered) nor a partition, a replica count or a placement
+ * that agreed. Read from `TabJobReport.statuses`, the one field that names the class, and
+ * rendered in place of all three so no region reads it as a failure or as agreed.
+ */
+const NETWORK_ATTESTED = 'network-attested — one node answered, and nothing compared its answer'
+
+/** Whether shard `index` is `network-attested`, read off the report's own status vector. */
+function networkAttested(report: TabJobReport, index: number): boolean {
+  return report.statuses[index] === 'network-attested'
+}
+
+/**
  * COMPOSED — Y7, and the third sentinel this surface had to separate from a quantity.
  *
  * `submitJob` computes `verificationMultiplier` as `useful === 0 ? 0 : gross / useful`
@@ -391,6 +404,7 @@ function multiplierOf(report: TabJobReport): string {
 function partitionRows(report: TabJobReport): string {
   return report.partitions
     .map((partition, index) => {
+      if (networkAttested(report, index)) return `shard ${index}: ${NETWORK_ATTESTED}`
       const agreed = (report.agreeing[index] ?? []).length > 0
       if (!agreed) return `shard ${index}: ${NO_AGREEMENT}`
       if (partition < 0) return `shard ${index}: ${NO_PARTITION_FIELD}`
@@ -424,9 +438,11 @@ export function format(state: ByoState): SurfaceRender {
   // nothing rather than that nothing was measurable. Read beside `agreeing[i]`, as Y4 is.
   regions['byo/replicas'] = report.replicas
     .map((replicas, index) =>
-      (report.agreeing[index] ?? []).length === 0
-        ? `shard ${index}: ${NO_AGREEMENT}`
-        : `shard ${index}: ${replicas}`,
+      networkAttested(report, index)
+        ? `shard ${index}: ${NETWORK_ATTESTED}`
+        : (report.agreeing[index] ?? []).length === 0
+          ? `shard ${index}: ${NO_AGREEMENT}`
+          : `shard ${index}: ${replicas}`,
     )
     .join('\n')
   regions['byo/verification-multiplier'] = multiplier
@@ -434,15 +450,19 @@ export function format(state: ByoState): SurfaceRender {
   regions['byo/rejected'] = rejected
 
   // Y6 — placement, or UI-SPEC's own sentence for the case where there is none.
-  const placed = report.agreeing.filter((nodes) => nodes.length > 0)
+  // A network-attested shard was placed and answered, so it counts against the no-placement
+  // sentence, which would otherwise call such a job unplaced (47-GAPS A20).
+  const placed = report.agreeing.filter((nodes, index) => nodes.length > 0 || networkAttested(report, index))
   regions['byo/agreeing'] =
     placed.length === 0
       ? absence('byo/agreeing', 'unavailable')
       : report.agreeing
           .map((nodes, index) =>
-            nodes.length === 0
-              ? `shard ${index}: ${NO_AGREEMENT}`
-              : `shard ${index}: ${nodes.join(', ')}`,
+            networkAttested(report, index)
+              ? `shard ${index}: ${NETWORK_ATTESTED}`
+              : nodes.length === 0
+                ? `shard ${index}: ${NO_AGREEMENT}`
+                : `shard ${index}: ${nodes.join(', ')}`,
           )
           .join('\n')
 
@@ -474,7 +494,10 @@ export function format(state: ByoState): SurfaceRender {
   const text: string[] = [
     `${report.partitions.length} shard(s) dispatched · ${regions['byo/sovereign-label']}`,
     '',
-    `Every shard agreed: ${complete}`,
+    // `complete` counts a network-attested shard as done, so the label must not say it agreed.
+    report.statuses.includes('network-attested')
+      ? `Every shard answered: ${complete} (network-attested shards were not compared)`
+      : `Every shard agreed: ${complete}`,
     `Verification cost: ${multiplier}`,
     `Blocks pulled over the wire: ${fetched} · refused for a CID mismatch: ${rejected}`,
     '',

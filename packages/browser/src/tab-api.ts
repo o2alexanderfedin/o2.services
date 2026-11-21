@@ -8,7 +8,7 @@
  */
 
 import { decodeNameRecord } from '@o2/core'
-import type { BrowserTally, NameRecord, ShardAttestation, ShardQuorum } from '@o2/core'
+import type { BrowserTally, NameRecord, ShardAttestation, ShardQuorum, VerificationResult } from '@o2/core'
 import type { EgressManifest } from '@o2/net'
 import type { FetchReport } from './gateway-module.ts'
 
@@ -103,6 +103,16 @@ export interface TabJobReport {
   readonly partitions: readonly number[]
   readonly agreeing: readonly string[][]
   readonly replicas: readonly number[]
+  /**
+   * Each shard's verification class, index-aligned with {@link partitions}: `submitJob`'s own
+   * `VerificationResult.status`, passed through and never derived (47-GAPS A20).
+   *
+   * The one field that names `network-attested`. Such a shard answered once and was never
+   * compared, so the three vectors above read it as not agreed (`-1`, `[]`, `0`) and
+   * {@link failures} carries nothing for it. Without this field it looked exactly like a shard
+   * that never answered, beside `complete: true`.
+   */
+  readonly statuses: readonly VerificationResult['status'][]
   readonly verificationMultiplier: number
   /** Blocks this tab pulled over the wire. */
   readonly fetched: number

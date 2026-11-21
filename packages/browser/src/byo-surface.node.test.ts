@@ -74,6 +74,7 @@ function unplaced(shards: number): TabJobReport {
     partitions: Array.from({ length: shards }, () => -1),
     agreeing: Array.from({ length: shards }, () => []),
     replicas: Array.from({ length: shards }, () => 0),
+    statuses: Array.from({ length: shards }, () => 'insufficient'),
     verificationMultiplier: 0,
     fetched: 0,
     rejected: 0,
@@ -94,6 +95,7 @@ function agreed(shards: number): TabJobReport {
     partitions: Array.from({ length: shards }, (_, i) => i),
     agreeing: Array.from({ length: shards }, () => ['peer-a', 'peer-b']),
     replicas: Array.from({ length: shards }, () => 2),
+    statuses: Array.from({ length: shards }, () => 'agreed'),
     verificationMultiplier: 2,
   } as unknown as TabJobReport
 }
@@ -141,6 +143,45 @@ describe('Y10 — the refusals reading never claims another region’s fact', ()
     } as unknown as TabJobReport
     const { regions } = format({ report, sovereign: null })
     expect(regions['byo/failures']).toBe('peer-a: not a pinned trust anchor')
+  })
+})
+
+/**
+ * 47-GAPS A20. A job whose shards are all `network-attested` is `complete: true` with every
+ * per-shard vector at its not-agreed sentinel. Before `statuses`, this surface rendered it as
+ * `no agreement` on every row, the no-placement sentence, and `Every shard agreed: true`.
+ */
+describe('A20 — a network-attested shard is rendered as such, never as a failure or as agreed', () => {
+  function networkAttestedRun(shards: number): TabJobReport {
+    return {
+      ...unplaced(shards),
+      complete: true,
+      statuses: Array.from({ length: shards }, () => 'network-attested'),
+      verificationMultiplier: 1,
+    } as unknown as TabJobReport
+  }
+
+  it('names the class on the partition, replica and placement rows, and never says agreed', () => {
+    const { regions, text } = format({ report: networkAttestedRun(4), sovereign: null })
+    for (const id of ['byo/partitions', 'byo/replicas', 'byo/agreeing']) {
+      const rows = (regions[id] ?? '').split('\n')
+      expect(rows, id).toHaveLength(4)
+      for (const row of rows) {
+        expect(row, id).toContain('network-attested')
+        expect(row, id).not.toContain('no agreement')
+      }
+    }
+    expect(regions['byo/agreeing']).not.toBe(NO_PLACEMENT)
+    expect(regions['byo/failures']).toBe(NO_REFUSALS)
+    expect(text.join('\n')).not.toContain('Every shard agreed')
+    expect(text.join('\n')).toContain('Every shard answered: true (network-attested shards were not compared)')
+  })
+
+  it('leaves an agreed job and an unplaced job exactly as they were', () => {
+    expect(format({ report: agreed(2), sovereign: null }).text.join('\n')).toContain('Every shard agreed: true')
+    const unplacedRegions = format({ report: unplaced(2), sovereign: null }).regions
+    expect(unplacedRegions['byo/partitions']).toBe('shard 0: no agreement\nshard 1: no agreement')
+    expect(unplacedRegions['byo/agreeing']).toBe(NO_PLACEMENT)
   })
 })
 

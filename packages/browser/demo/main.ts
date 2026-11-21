@@ -3595,8 +3595,9 @@ const api: TabApi = {
     // carries `wantsNetworkReach`, and `submitJob` reads the class off that record. The three
     // per-shard vectors read such a shard as not agreed (-1, [], 0), which is what it is: one
     // answer, never compared. `failures` skips it, because its entries are earlier attempts
-    // that did not answer, not reasons it did not agree. This report names the class nowhere;
-    // `complete` and `attestation` are `JobResult`'s own.
+    // that did not answer, not reasons it did not agree. `statuses` names the class per shard
+    // (47-GAPS A20), so a reader can tell such a shard from one that never answered; `complete`
+    // and `attestation` are `JobResult`'s own.
     return {
       complete: result.job.complete,
       partitions: result.job.shards.map((s) =>
@@ -3609,6 +3610,8 @@ const api: TabApi = {
       replicas: result.job.shards.map((s) =>
         s.verification.status === 'agreed' ? s.verification.replicas : 0,
       ),
+      // 47-GAPS A20. Passed through, never derived.
+      statuses: result.job.shards.map((s) => s.verification.status),
       verificationMultiplier: result.job.verificationMultiplier,
       fetched: n.blockstore.fetched,
       rejected: n.blockstore.rejected,

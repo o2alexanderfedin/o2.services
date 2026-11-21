@@ -104,8 +104,11 @@ let baseUrl: string
 let workdir: string
 const tabs: Tab[] = []
 
-/** Open an isolated context, load the page, and start a node in it. */
-async function openTab(name: string): Promise<Tab> {
+/**
+ * Open an isolated context, load the page, and start a node in it, pinning `anchor` (the
+ * harness key unless a case says otherwise).
+ */
+async function openTab(name: string, anchor: string = harness.pub): Promise<Tab> {
   const context = await browser.newContext()
   const page = await context.newPage()
 
@@ -138,7 +141,7 @@ async function openTab(name: string): Promise<Tab> {
         trustAnchors: [anchor!],
       })
     },
-    [relayAddr, `o2-${name}`, harness.pub],
+    [relayAddr, `o2-${name}`, anchor],
   )
 
   const tab: Tab = { name, context, page, peerId }
@@ -502,4 +505,66 @@ describe('NET-02 — two tabs on one machine', () => {
     // can import the demo glue that passes it. Still local, still never transmitted.
     expect(panel).toContain('not counted: 1')
   }, 120_000)
+
+  /**
+   * 47-GAPS A20 — a declaring module through `runJob`, read off the report.
+   *
+   * The record declares network reach, so `submitJob` runs each shard on one executor and the
+   * shard comes back `network-attested`: one answer, never compared. Tab C pins a key that
+   * signed nothing here, so every shard first placed on C is refused there and placed again on
+   * tab A, which answers. Each such shard's `network-attested` result therefore carries C's
+   * refusal in its `failures`, as an earlier attempt. `report.failures` must not report it:
+   * the shard answered. That is the line in `main.ts` this case exists to hold, and the plant
+   * that drops its `network-attested` arm turns it red.
+   *
+   * CAP-01's serving guard refuses a declaring module only against sovereign data, and every
+   * shard here is public, so tab A runs it.
+   */
+  it('reports a declaring module\'s shards as network-attested, and an earlier refusal nowhere as a failure', async () => {
+    const [a] = tabs as [Tab]
+    const c = await openTab('c', unpinned.pub)
+    const cAddrs = await c.page.evaluate(async () => window.o2.waitForWebrtcAddr(60_000))
+    expect(await a.page.evaluate(async (address) => window.o2.dial(address), cAddrs[0] as string)).toBe(c.peerId)
+
+    const moduleCid = await a.page.evaluate(
+      async (bytes) => window.o2.putModule(bytes),
+      [...MODULE_WRITES_PARTITION],
+    )
+    const declaring = asTabRecord(
+      signName(harness.priv, {
+        name: FIXTURE_NAME,
+        cid: CID.parse(moduleCid),
+        version: 1,
+        expiresAt: Date.now() + 300_000,
+        wantsNetworkReach: true,
+        wantedHosts: ['api.example.org'],
+      }),
+    )
+
+    const report = await a.page.evaluate(
+      async ([cid, peer, signed]) =>
+        window.o2.runJob({
+          moduleCid: cid as string,
+          moduleRecord: signed as TabNameRecord,
+          peerIds: [peer as string],
+          shards: 4,
+          redundancy: 2,
+          includeSelf: true,
+        }),
+      [moduleCid, c.peerId, declaring] as const,
+    )
+
+    process.stderr.write(
+      `[A20] complete=${String(report.complete)} statuses=${report.statuses.join(',')} ` +
+        `failures=${String(report.failures.length)} partitions=${report.partitions.join(',')}\n`,
+    )
+    expect(report.complete).toBe(true)
+    expect(report.statuses).toEqual(['network-attested', 'network-attested', 'network-attested', 'network-attested'])
+    // Never reported as agreed ...
+    expect(report.partitions).toEqual([-1, -1, -1, -1])
+    expect(report.replicas).toEqual([0, 0, 0, 0])
+    expect(report.agreeing).toEqual([[], [], [], []])
+    // ... and never as a failure, although C refused every shard it was offered.
+    expect(report.failures).toEqual([])
+  }, 240_000)
 })
