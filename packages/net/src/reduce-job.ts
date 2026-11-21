@@ -295,7 +295,10 @@ export type ReduceJobResult =
       readonly tree: ReduceTree
       /** The projected partials' addresses, in shard order, all resident in `blockstore`. */
       readonly leaves: readonly CID[]
-      /** Partition indices whose verification was not `'agreed'`. */
+      /**
+       * Partition indices whose verification was not `'agreed'`. Never a `'network-attested'`
+       * one: `reduceJob` refuses the whole reduce for that class instead (CAP-05).
+       */
       readonly skipped: readonly number[]
       /**
        * How strongly the **aggregation** is attested — see {@link AggregateAttestation}.
@@ -641,6 +644,21 @@ export async function reduceJob(job: JobResult, options: ReduceJobOptions): Prom
     // Reported, never inferred. A driver that quietly dropped these would present a
     // partial aggregate as a complete one — the failure mode `CoveredAggregate` exists
     // to prevent elsewhere in this repository.
+    //
+    // CAP-05: a network-attested shard answered, so skipping it would report it as one that
+    // did not. Nor is it reduced: one node answered and nothing compared that answer, so a
+    // reduce over it would publish a verified aggregate of an unverified input. The lane that
+    // could raise such a partial is the next phase's, so until it exists this is a refusal.
+    if (shard.verification.status === 'network-attested') {
+      return {
+        ok: false,
+        reason:
+          `shard ${String(shard.partitionIndex)} is network-attested: its module declared network ` +
+          'reach, so one node answered it and nothing compared that answer. A verified reduce over ' +
+          'it would claim more than its input carries; the integrity lane that could let such a ' +
+          'partial into one is the next phase, not this one',
+      }
+    }
     if (shard.verification.status !== 'agreed') {
       skipped.push(shard.partitionIndex)
       continue
