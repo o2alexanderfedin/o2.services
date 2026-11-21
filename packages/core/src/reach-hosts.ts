@@ -32,8 +32,11 @@
  * verifier a payload that differs from the one that was signed, and the failure would surface as
  * `bad-signature` — a decoding choice wearing a forgery's name.
  *
- * Pure module: every function is a function of its arguments alone, with no shared state, and
- * there is no arithmetic beyond integer label and length counts.
+ * Pure module: every function is a function of its arguments alone, with no shared state. The
+ * only arithmetic beyond integer label and length counts is RFC 3492 Punycode on an A-label,
+ * and it is integer arithmetic over code points, with no Unicode table, `normalize` or `Intl`:
+ * those tables vary by engine version, and this check must give one answer in every browser and
+ * in Node (47-GAPS A2).
  */
 
 /** Why a host list is not in canonical form. Every arm but `empty` names the offending entry. */
@@ -48,6 +51,7 @@ export type HostListRefusal =
   | { readonly kind: 'label-too-long'; readonly entry: string }
   | { readonly kind: 'name-too-long'; readonly entry: string }
   | { readonly kind: 'bad-label'; readonly entry: string }
+  | { readonly kind: 'bad-a-label'; readonly entry: string }
 
 export type CanonicalHostPatterns =
   | { readonly ok: true; readonly patterns: readonly string[] }
@@ -76,6 +80,8 @@ export function describeHostListRefusal(refusal: HostListRefusal): string {
       return `host "${refusal.entry}" is longer than 253 characters`
     case 'bad-label':
       return `host "${refusal.entry}" has an empty label, a character outside a-z 0-9 "-", or a label that starts or ends with "-"`
+    case 'bad-a-label':
+      return `host "${refusal.entry}" has a label beginning "xn--" that is not valid Punycode: it must decode to a name with no control character and encode back to itself`
   }
 }
 
@@ -97,8 +103,149 @@ function labelRefusal(entry: string, name: string): HostListRefusal | null {
       if (!isLowerCaseLetterOrDigit(code) && character !== '-') return { kind: 'bad-label', entry }
     }
     if (label.startsWith('-') || label.endsWith('-')) return { kind: 'bad-label', entry }
+    if (label.startsWith(A_LABEL_PREFIX) && !isValidALabel(label)) return { kind: 'bad-a-label', entry }
   }
   return null
+}
+
+const A_LABEL_PREFIX = 'xn--'
+
+// RFC 3492 section 5, the parameters IDNA uses.
+const PUNYCODE_BASE = 36
+const PUNYCODE_TMIN = 1
+const PUNYCODE_TMAX = 26
+const PUNYCODE_SKEW = 38
+const PUNYCODE_DAMP = 700
+const PUNYCODE_INITIAL_BIAS = 72
+const PUNYCODE_INITIAL_N = 0x80
+const MAX_CODE_POINT = 0x10ffff
+/** Far above any integer a 63-character label can need, and far below 2^53. */
+const PUNYCODE_LIMIT = 0x7fffffff
+
+function adaptBias(delta: number, points: number, first: boolean): number {
+  let scaled = first ? Math.floor(delta / PUNYCODE_DAMP) : Math.floor(delta / 2)
+  scaled += Math.floor(scaled / points)
+  let k = 0
+  while (scaled > ((PUNYCODE_BASE - PUNYCODE_TMIN) * PUNYCODE_TMAX) >> 1) {
+    scaled = Math.floor(scaled / (PUNYCODE_BASE - PUNYCODE_TMIN))
+    k += PUNYCODE_BASE
+  }
+  return k + Math.floor(((PUNYCODE_BASE - PUNYCODE_TMIN + 1) * scaled) / (scaled + PUNYCODE_SKEW))
+}
+
+function threshold(k: number, bias: number): number {
+  if (k <= bias) return PUNYCODE_TMIN
+  if (k >= bias + PUNYCODE_TMAX) return PUNYCODE_TMAX
+  return k - bias
+}
+
+/** `a`-`z` is 0-25 and `0`-`9` is 26-35. The label has already been checked to be lower-case LDH. */
+function digitValue(code: number): number {
+  if (code >= 0x61 && code <= 0x7a) return code - 0x61
+  if (code >= 0x30 && code <= 0x39) return code - 0x30 + 26
+  return PUNYCODE_BASE
+}
+
+function digitCharacter(digit: number): string {
+  return String.fromCharCode(digit < 26 ? 0x61 + digit : 0x30 + digit - 26)
+}
+
+/**
+ * RFC 3492 section 6.2, decoding. `null` on an invalid digit, an overflow, a code point above
+ * U+10FFFF, or a surrogate code point, none of which a real name can contain.
+ */
+function punycodeDecode(input: string): number[] | null {
+  const delimiter = input.lastIndexOf('-')
+  const basic = delimiter < 0 ? 0 : delimiter
+  const output: number[] = []
+  for (let j = 0; j < basic; j++) output.push(input.charCodeAt(j))
+  let n = PUNYCODE_INITIAL_N
+  let bias = PUNYCODE_INITIAL_BIAS
+  let i = 0
+  for (let index = basic > 0 ? basic + 1 : 0; index < input.length; ) {
+    const before = i
+    let w = 1
+    for (let k = PUNYCODE_BASE; ; k += PUNYCODE_BASE) {
+      if (index >= input.length) return null
+      const digit = digitValue(input.charCodeAt(index++))
+      if (digit >= PUNYCODE_BASE) return null
+      i += digit * w
+      if (i > PUNYCODE_LIMIT) return null
+      const t = threshold(k, bias)
+      if (digit < t) break
+      w *= PUNYCODE_BASE - t
+      if (w > PUNYCODE_LIMIT) return null
+    }
+    const points = output.length + 1
+    bias = adaptBias(i - before, points, before === 0)
+    n += Math.floor(i / points)
+    if (n > MAX_CODE_POINT || (n >= 0xd800 && n <= 0xdfff)) return null
+    i %= points
+    output.splice(i, 0, n)
+    i++
+  }
+  return output
+}
+
+/** RFC 3492 section 6.3, encoding. Total over the code points `punycodeDecode` can return. */
+function punycodeEncode(input: readonly number[]): string {
+  let output = ''
+  for (const code of input) if (code < 0x80) output += String.fromCharCode(code)
+  const basic = output.length
+  let handled = basic
+  if (basic > 0) output += '-'
+  let n = PUNYCODE_INITIAL_N
+  let bias = PUNYCODE_INITIAL_BIAS
+  let delta = 0
+  while (handled < input.length) {
+    let m = MAX_CODE_POINT + 1
+    for (const code of input) if (code >= n && code < m) m = code
+    delta += (m - n) * (handled + 1)
+    n = m
+    for (const code of input) {
+      if (code < n) delta++
+      if (code === n) {
+        let q = delta
+        for (let k = PUNYCODE_BASE; ; k += PUNYCODE_BASE) {
+          const t = threshold(k, bias)
+          if (q < t) break
+          output += digitCharacter(t + ((q - t) % (PUNYCODE_BASE - t)))
+          q = Math.floor((q - t) / (PUNYCODE_BASE - t))
+        }
+        output += digitCharacter(q)
+        bias = adaptBias(delta, handled + 1, handled === basic)
+        delta = 0
+        handled++
+      }
+    }
+    delta++
+    n++
+  }
+  return output
+}
+
+/**
+ * 47-GAPS A2. Whether an `xn--` label is a real A-label: its Punycode decodes, the decoded name
+ * holds no C1 control character, and encoding the decoded name gives back exactly this label.
+ *
+ * The round trip is what makes the check canonical: two different strings that decode to one
+ * name would be two different signed lists for one set of hosts. A URL parser is not a check
+ * here. Measured with `new URL('https://xn--a.example/').hostname` on Node 24, it returns
+ * `xn--a.example` for invalid and valid A-labels alike, and browsers are not bound to agree.
+ *
+ * **Not checked: IDNA code-point validity.** A decoded name holding a code point IDNA disallows
+ * (a symbol, an unassigned code point, a joiner out of context, mixed bidirectional text) is
+ * accepted, because those rules need Unicode tables, and a table in an engine is one version and
+ * a table in another engine is another. Only C1 controls (U+0080-U+009F) are refused, because
+ * they are one fixed range. `xn--ab-` and `xn--` need no rule of their own: both end in `-`, so
+ * `labelRefusal` has already refused them as `bad-label` before this runs.
+ */
+function isValidALabel(label: string): boolean {
+  const encoded = label.slice(A_LABEL_PREFIX.length)
+  const decoded = punycodeDecode(encoded)
+  if (decoded === null) return false
+  if (decoded.some((code) => code >= 0x80 && code <= 0x9f)) return false
+  return punycodeEncode(decoded) === encoded
 }
 
 /**
@@ -186,15 +333,30 @@ export function isCanonicalHostList(value: unknown): value is readonly string[] 
  * Whether `host` is matched by one canonical `pattern`: exact equality of the two strings, or,
  * for `*.base`, a host that ends with `.base` and has at least one more label in front of it.
  * The apex `base` itself is never matched by `*.base`.
+ *
+ * **Fails closed on its own inputs (47-GAPS A1).** A `host` that is a wildcard, or that the
+ * canonical form refuses, matches nothing, and so does a `pattern` the canonical form refuses.
+ * The comparison below is string arithmetic, and on a non-canonical host it answers wrongly:
+ * `..example.com` ends with `.example.com`. So the check sits here, where every caller gets it,
+ * and not in each caller.
  */
 export function hostMatchesPattern(host: string, pattern: string): boolean {
+  if (host.startsWith(WILDCARD_PREFIX)) return false
+  if (entryRefusal(host) !== null) return false
+  if (entryRefusal(pattern) !== null) return false
   if (!pattern.startsWith(WILDCARD_PREFIX)) return host === pattern
   const suffix = pattern.slice(WILDCARD_PREFIX.length - 1)
   return host.length > suffix.length && host.endsWith(suffix)
 }
 
-/** The pattern that denotes exactly the hosts both patterns match, or `null` when no host matches both. */
+/**
+ * The pattern that denotes exactly the hosts both patterns match, or `null` when no host matches
+ * both. A pattern the canonical form refuses matches no host, so it intersects to `null`: the
+ * wildcard-with-wildcard arm below is string arithmetic too, and it never calls
+ * {@link hostMatchesPattern}, so it needs the same refusal of its own.
+ */
 function intersectPair(a: string, b: string): string | null {
+  if (entryRefusal(a) !== null || entryRefusal(b) !== null) return null
   const aWild = a.startsWith(WILDCARD_PREFIX)
   const bWild = b.startsWith(WILDCARD_PREFIX)
   if (!aWild) return hostMatchesPattern(a, b) ? a : null
@@ -210,7 +372,7 @@ function intersectPair(a: string, b: string): string | null {
 
 /**
  * The canonical pattern list denoting the hosts matched by some pattern in `a` and some pattern
- * in `b`. Both inputs are assumed canonical. The result may be empty, which means no host is
+ * in `b`. An entry of either input that the canonical form refuses contributes nothing. The result may be empty, which means no host is
  * matched by both, and it is not minimised: a pattern subsumed by another stays listed, which
  * changes no host's verdict.
  */

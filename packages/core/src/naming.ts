@@ -228,6 +228,11 @@ export class HostListError extends Error {
   }
 }
 
+/** An array whose every element is a string. What `payloadOf` can hash without throwing. */
+function isListOfStrings(value: unknown): value is readonly string[] {
+  return Array.isArray(value) && value.every((entry) => typeof entry === 'string')
+}
+
 function payloadOf(record: Omit<NameRecord, 'signature'>): Uint8Array<ArrayBuffer> {
   const value: CanonicalValue = {
     name: record.name,
@@ -261,7 +266,8 @@ function payloadOf(record: Omit<NameRecord, 'signature'>): Uint8Array<ArrayBuffe
     // list is encoded rather than mistaken for an absent one. Sorted and de-duplicated here, as
     // `abilities` is in `capability.ts`, and deliberately NOT validated here: `accept` calls this
     // function on unverified records above its `try`, so it must not throw on list content.
-    // Canonical form is enforced by `signName` and by both decoders instead.
+    // Canonical form is enforced by `signName`, by both decoders, and by `accept` after the
+    // signature verifies (47-GAPS A3).
     ...(record.wantedHosts === undefined ? {} : { wantedHosts: [...new Set(record.wantedHosts)].sort() }),
   }
   const encoded = encodeCanonical(value)
@@ -496,6 +502,17 @@ export type ResolveFailure =
   | { readonly kind: 'expired'; readonly name: string; readonly expiresAt: number; readonly now: number }
   | { readonly kind: 'rollback'; readonly name: string; readonly have: number; readonly offered: number }
   /**
+   * 47-GAPS A3. A record whose `wantedHosts` no decoder would have produced. `not-a-list` is
+   * refused before the signature is checked, because it cannot be hashed; `not-canonical` and
+   * `without-network-reach` are refused after the signature verifies, so a host altered after
+   * signing still reads as `bad-signature` and not as a format fault.
+   */
+  | {
+      readonly kind: 'bad-host-list'
+      readonly name: string
+      readonly problem: 'not-a-list' | 'not-canonical' | 'without-network-reach'
+    }
+  /**
    * A record for a name this resolver already holds, offered under a **different pinned
    * authority**. RFC-0003 Response 01 §1.8 recommendation 5: replace across channels,
    * refuse within the set — never pick.
@@ -557,6 +574,12 @@ export function describeResolveFailure(failure: ResolveFailure): string {
       return `"${failure.name}" expired at ${failure.expiresAt}, now ${failure.now}`
     case 'rollback':
       return `"${failure.name}" offered version ${failure.offered}, but ${failure.have} is already known`
+    case 'bad-host-list':
+      return failure.problem === 'not-a-list'
+        ? `"${failure.name}" has a wantedHosts that is not a list of strings`
+        : failure.problem === 'not-canonical'
+          ? `"${failure.name}" has a wantedHosts that is not in canonical form (lower-case ASCII names, sorted, de-duplicated, non-empty); a decoder refuses it, and so does this resolver`
+          : `"${failure.name}" declares wantedHosts without wantsNetworkReach: true`
     case 'authority-changed':
       return (
         `"${failure.name}" is already held under ${failure.have} and was offered under ` +
@@ -635,6 +658,13 @@ export class SignedNameResolver {
     const unauthorised = this.#authorise(record, now)
     if (unauthorised !== null) return this.#refuse(unauthorised)
 
+    // 47-GAPS A3, first half. Before `payloadOf`, because `payloadOf` spreads the list into a
+    // `Set`, and a record cast from JSON whose `wantedHosts` is a number would throw there.
+    // Only the type is checked here; the canonical rule waits for the signature, below.
+    if (record.wantedHosts !== undefined && !isListOfStrings(record.wantedHosts)) {
+      return this.#refuse({ kind: 'bad-host-list', name: record.name, problem: 'not-a-list' })
+    }
+
     // Above the `try` — `payloadOf` throws `NotEncodableError` by design, and a
     // record this package cannot encode is not a record whose signature was forged.
     const payload = payloadOf(record)
@@ -647,6 +677,21 @@ export class SignedNameResolver {
     }
     if (!valid) {
       return this.#refuse({ kind: 'bad-signature', name: record.name, signer: record.signer })
+    }
+
+    // 47-GAPS A3, second half: the rule both decoders apply, applied here too, so a record built
+    // in memory is held to it as well. After the signature and not before it, for two reasons.
+    // A host altered after signing must still read as `bad-signature`. And `payloadOf` sorts and
+    // de-duplicates, so a reordered list verifies; refusing it here, rather than before the
+    // signature, keeps that sort observable as the difference between this refusal and
+    // `bad-signature`.
+    if (record.wantedHosts !== undefined) {
+      if (record.wantsNetworkReach !== true) {
+        return this.#refuse({ kind: 'bad-host-list', name: record.name, problem: 'without-network-reach' })
+      }
+      if (!isCanonicalHostList(record.wantedHosts)) {
+        return this.#refuse({ kind: 'bad-host-list', name: record.name, problem: 'not-canonical' })
+      }
     }
 
     if (record.expiresAt <= now) {
