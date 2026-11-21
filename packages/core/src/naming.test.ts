@@ -563,7 +563,7 @@ describe('CAP-03 - a module declares the hosts it wants', () => {
     )
   })
 
-  it('[probe CAP-03/empty] refuses a present but empty list, and the decoders refuse it too', async () => {
+  it('[probe CAP-03/empty] refuses a present but empty list, and signName will not sign one', async () => {
     expect(canonicalHostPatterns([])).toEqual({ ok: false, refusal: { kind: 'empty' } })
     expect(isCanonicalHostList([])).toBe(false)
     const cid = await cidFor('empty-hosts')
@@ -654,7 +654,7 @@ describe('CAP-03 - a module declares the hosts it wants', () => {
     expect((withoutReach as HostListError).reason).toEqual({ kind: 'without-network-reach' })
   })
 
-  it('refuses a host altered, added or stripped after signing as bad-signature', async () => {
+  it('accepts the signed set reordered, and refuses a host altered, added or stripped after signing as bad-signature', async () => {
     const cid = await cidFor('declares-hosts-2')
     const record = signName(seed, {
       name: 'hosts2',
@@ -666,6 +666,14 @@ describe('CAP-03 - a module declares the hosts it wants', () => {
     })
     const resolver = new SignedNameResolver([record.signer])
     expect(resolver.accept(record, NOW).ok).toBe(true)
+
+    // The control that pins `payloadOf`'s sort and de-duplication: the same set, reordered and
+    // with a duplicate, is the same payload, so it verifies. `signName` and both decoders only
+    // ever produce the canonical list, so without this line nothing would notice `payloadOf`
+    // hashing the list as given. (A received non-canonical list never reaches here: both
+    // decoders refuse it.)
+    const sameSet = { ...record, wantedHosts: ['api.example.com', '*.cdn.example.com', 'api.example.com'] }
+    expect(resolver.accept(sameSet, NOW).ok).toBe(true)
 
     const altered = { ...record, wantedHosts: ['*.cdn.example.com', 'evil.example.com'] }
     const added = { ...record, wantedHosts: ['*.cdn.example.com', 'api.example.com', 'evil.example.com'] }
