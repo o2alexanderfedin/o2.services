@@ -516,6 +516,82 @@ export const MUTATIONS: readonly Mutation[] = [
     signatureSource: 'test-title',
   },
   {
+    id: 'NF12',
+    why:
+      'NET-16 / D-19 trap 4: a fresh options literal per framed read. `lpStream` writes ' +
+      '`maxLengthLength` into the object it is given, so a shared object would carry one ' +
+      "read's settings into the next, and a frozen one makes the library throw. Planted " +
+      '2026-11-21 by 47.1-03 (the literal wrapped in `Object.freeze`): every framed read was ' +
+      'refused, and the trap 4 case read `refusedTruncated` 3 on the default receiver and 1 on ' +
+      'the capped one. All six D-19 cases went red with it. The find spans the whole literal ' +
+      'because the plant changes both of its ends.',
+    file: 'packages/libp2p/src/libp2p-transport.ts',
+    find:
+      '      const lp = lpStream(stream, {\n' +
+      '        maxDataLength: max,\n' +
+      '        maxBufferSize: max + prefixMax,\n' +
+      '        lengthDecoder: (buf) => {\n' +
+      '          if (buf.byteLength > prefixMax) {\n' +
+      '            throw new InboundTooLarge(\n' +
+      '              `inbound message from ${from} has a length prefix longer than the ${prefixMax} bytes a ${max}-byte bound needs — stream aborted`,\n' +
+      '            )\n' +
+      '          }\n' +
+      '          const length = varint.decode(buf)\n' +
+      '          declared = length\n' +
+      '          return length\n' +
+      '        },\n' +
+      '      })\n',
+    replace:
+      '      const lp = lpStream(stream, Object.freeze({\n' +
+      '        maxDataLength: max,\n' +
+      '        maxBufferSize: max + prefixMax,\n' +
+      '        lengthDecoder: (buf) => {\n' +
+      '          if (buf.byteLength > prefixMax) {\n' +
+      '            throw new InboundTooLarge(\n' +
+      '              `inbound message from ${from} has a length prefix longer than the ${prefixMax} bytes a ${max}-byte bound needs — stream aborted`,\n' +
+      '            )\n' +
+      '          }\n' +
+      '          const length = varint.decode(buf)\n' +
+      '          declared = length\n' +
+      '          return length\n' +
+      '        },\n' +
+      '      }))\n',
+    caughtBy: ['packages/node/src/transport-bounds.node.test.ts'],
+    signature: 'reads each framed stream with an options object of its own, which lpStream writes into',
+    signatureSource: 'test-title',
+  },
+  {
+    id: 'NF13',
+    why:
+      'NET-16 / D-19 trap 5 (47.1-RESEARCH Pitfall 9): `closeRead()` right after the frame. ' +
+      'The reader returns at the declared length, and closing only the write side leaves the ' +
+      'read side open, so bytes the peer writes later land in a buffer whose budget was ' +
+      'released. Planted 2026-11-21 by 47.1-03 (the call deleted): the trap 5 case went red ' +
+      "on its observable, the receiver's own stream still reading `readable` 2 s after the " +
+      'frame was delivered. The trailing-bytes case stayed green, as it should: its bytes ' +
+      "arrive in the frame's own event.",
+    file: 'packages/libp2p/src/libp2p-transport.ts',
+    find: '      await stream.closeRead({ signal })\n',
+    replace: '',
+    caughtBy: ['packages/node/src/transport-bounds.node.test.ts'],
+    signature: 'closes its read side after the frame, so a peer cannot keep writing past a released budget',
+    signatureSource: 'test-title',
+  },
+  {
+    id: 'NF14',
+    why:
+      'NET-16 / D-05: one frame per direction. Bytes that arrived with the frame, after its ' +
+      'declared end, are refused by name and the frame is not delivered. Planted 2026-11-21 ' +
+      'by 47.1-03 (the check disabled): the frame was delivered and the case read ' +
+      '`refusedTrailing` 0 where it expects 1.',
+    file: 'packages/libp2p/src/libp2p-transport.ts',
+    find: '    if (extra > 0) {\n',
+    replace: '    if (false) {\n',
+    caughtBy: ['packages/node/src/transport-bounds.node.test.ts'],
+    signature: 'refuses a frame followed by more bytes on the same stream',
+    signatureSource: 'test-title',
+  },
+  {
     id: 'NF15',
     why:
       '47.1-GAPS G1: the one exit of `send` that turns a stream event into an `Error`. ' +

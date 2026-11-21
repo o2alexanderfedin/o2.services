@@ -1388,12 +1388,142 @@ describe('NET-16 — the five lpStream traps, each closed and each watched (D-19
     )
     // One object, so a red shows the truncation count that took the refusals instead.
     const read = refusals(receiver)
-    expect({ ...read, refusedOverBudget: read.refusedOverBudget > 0 }).toEqual({
+    expect({ ...read, refusedOverBudget: receiver.transport.refusedOverBudget > 0 }).toEqual({
       refusedInbound: 0,
       refusedOverBudget: true,
       refusedTruncated: 0,
       refusedTrailing: 0,
     })
+  }, 60_000)
+
+  /**
+   * Trap 4: `lpStream` writes `maxLengthLength` into the options object it is given, so
+   * one object shared between reads, or between transports, would carry one read's
+   * settings into the next. Sequential sends to one receiver, then a 64 KiB-capped and a
+   * default receiver in the same process, each read with its own bound.
+   */
+  it('reads each framed stream with an options object of its own, which lpStream writes into', async () => {
+    const cap = 64 * 1024
+    const [sender, receiver, capped] = await Promise.all([
+      peer(),
+      peer(),
+      peer({ maxMessageBytes: cap }),
+    ])
+    const to = await dial(sender, receiver)
+    const toCapped = await dial(sender, capped)
+
+    const outcome = async (target: string, message: Uint8Array<ArrayBuffer>): Promise<unknown> =>
+      sender.transport.send(target, message).then(
+        () => null,
+        (cause: unknown) => cause,
+      )
+    const first = frame(1_024)
+    const second = frame(2_048)
+    const atCap = frame(cap)
+    const whole = frame(MAX_INBOUND_MESSAGE_BYTES)
+    const outcomes = [
+      await outcome(to, first),
+      await outcome(to, second),
+      await outcome(toCapped, atCap),
+      await outcome(to, whole),
+    ]
+    const counted = (p: Peer): number => Object.values(refusals(p)).reduce((s, n) => s + n, 0)
+    await settles(
+      () =>
+        (receiver.received.length === 3 && capped.received.length === 1) ||
+        counted(receiver) + counted(capped) > 0,
+      20_000,
+    )
+    // The counters first, so a red names the arm that refused a read.
+    const zero = { refusedInbound: 0, refusedOverBudget: 0, refusedTruncated: 0, refusedTrailing: 0 }
+    expect({ receiver: refusals(receiver), capped: refusals(capped) }).toEqual({
+      receiver: zero,
+      capped: zero,
+    })
+    expect(outcomes).toEqual([null, null, null, null])
+    expect(receiver.received.slice(0, 2)).toEqual([first, second])
+    expect(capped.received).toEqual([atCap])
+    expect(receiver.received).toHaveLength(3)
+    expect(Buffer.from(receiver.received[2]!).equals(Buffer.from(whole))).toBe(true)
+  }, 60_000)
+
+  /**
+   * Trap 5 (Pitfall 9): the reader returns at the declared length, not at the end of the
+   * stream. Closing only the write side afterwards leaves the read side open, and bytes the
+   * peer writes later land in a buffer whose budget was already released (probe P1:
+   * 4 195 306 bytes arrived after close, `readStatus=readable`).
+   *
+   * The observable is the receiver's own stream: once the frame is delivered, no stream on
+   * the fabric id from this sender may still read `readable`.
+   */
+  it('closes its read side after the frame, so a peer cannot keep writing past a released budget', async () => {
+    const [sender, receiver] = await Promise.all([peer(), peer()])
+    const to = await dial(sender, receiver)
+
+    const stream = await openRaw(sender, to, O2_RPC_PROTOCOL)
+    await writeOpen(stream, rawFrame(1000, 1000))
+    expect(await settles(() => receiver.received.length === 1, 10_000)).toBe(true)
+
+    const readable = (): number =>
+      receiver.libp2p
+        .getConnections(sender.libp2p.peerId)
+        .flatMap((c) => c.streams)
+        .filter((s) => s.protocol === O2_RPC_PROTOCOL && s.readStatus === 'readable').length
+    expect(await settles(() => readable() === 0, 2_000)).toBe(true)
+
+    // The sender keeps writing on the same stream. Bounded, because a write into a closed
+    // read side may be refused or may wait on a window that never opens.
+    await Promise.race([
+      writeOpen(stream, frame(4 * 1024 * 1024)).catch(() => {}),
+      new Promise((r) => setTimeout(r, 2_000)),
+    ])
+    await new Promise((r) => setTimeout(r, 250))
+    expect(receiver.received).toHaveLength(1)
+    expect(refusals(receiver)).toEqual({
+      refusedInbound: 0,
+      refusedOverBudget: 0,
+      refusedTruncated: 0,
+      refusedTrailing: 0,
+    })
+  }, 60_000)
+
+  /**
+   * D-05, one frame per direction: bytes that arrive with the frame, after its declared
+   * end, are refused by name and the frame is not delivered (probe P4: 49 152 bytes
+   * trailed). They are written in the SAME buffer as the frame, so they arrive in the
+   * frame's own `message` event; bytes written after the read side closed are trap 5's.
+   */
+  it('refuses a frame followed by more bytes on the same stream', async () => {
+    const [sender, receiver] = await Promise.all([peer(), peer()])
+    const to = await dial(sender, receiver)
+
+    const head = rawFrame(1000, 1000)
+    const bytes = new Uint8Array(head.byteLength + 1_024)
+    bytes.set(head, 0)
+    bytes.fill(0x5a, head.byteLength)
+    const stream = await openRaw(sender, to, O2_RPC_PROTOCOL)
+    stream.send(bytes)
+    await stream.close().catch(() => {})
+
+    await settles(
+      () =>
+        receiver.received.length > 0 ||
+        Object.values(refusals(receiver)).some((n) => n > 0),
+      5_000,
+    )
+    expect(refusals(receiver)).toEqual({
+      refusedInbound: 0,
+      refusedOverBudget: 0,
+      refusedTruncated: 0,
+      refusedTrailing: 1,
+    })
+    expect(receiver.received).toEqual([])
+
+    const small = frame(1_024)
+    await sender.transport.send(to, small)
+    expect(await settles(() => receiver.received.length === 1, 10_000)).toBe(true)
+    expect(receiver.received).toEqual([small])
+    expect(receiver.transport.refusedTrailing).toBe(1)
   }, 60_000)
 })
 
