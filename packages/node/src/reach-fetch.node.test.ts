@@ -1,0 +1,482 @@
+/**
+ * CAP-04's positive network control, Wave 0: a hermetic HTTPS harness, and the proof that
+ * it can fail.
+ *
+ * Roadmap success criterion 1 for Phase 47 asks that a granted request really leave the
+ * node and land on an HTTPS host. This file holds the rig that lets a spec say so without
+ * touching the internet. Later Phase 47 plans append their own `describe` blocks here for
+ * the CAP-02/CAP-04 real-node controls; this block is the rig and its self-test only.
+ *
+ * ## Why a rig is needed at all
+ *
+ * Two facts, each measured or ruled rather than assumed:
+ *
+ * - The host canonical form (owner decision 2026-11-20) refuses `localhost` and IP
+ *   literals, so the test host needs a real DNS name that still lands on a loopback
+ *   socket the spec started. The names used here are `reach.o2.test` and
+ *   `*.wild.o2.test` — `.test` is reserved by RFC 6761 §6.2 and resolves nowhere.
+ * - Node's global `fetch` takes no CA option, so a certificate signed by an in-process
+ *   CA cannot be trusted through it from inside the test process.
+ *
+ * ## The decision, by the rule in `47-01-PLAN.md`
+ *
+ * Two routes were probed in a bounded scratch run outside the repository on 2026-11-20,
+ * Node 24.22.0 with undici 7.29.1:
+ *
+ * - **R3, always built**: a fetch-shaped port, `(url, init) => Promise<Response>`, over
+ *   `node:https.request` with `servername` set to the URL's host, a `lookup` that maps the
+ *   test names to 127.0.0.1 and refuses every other name, and `ca` set to the in-process
+ *   CA only. It returns a global `Response`, rejects on any 3xx (as `fetch` does under
+ *   `redirect: 'error'`), and honours `init.signal`. In-process real-node specs need it,
+ *   because a fetch-service port is injected into a node running in this process.
+ * - **R2, LANDED**: a child `node` started with `NODE_EXTRA_CA_CERTS` naming the CA (a PEM
+ *   in a fresh directory under the OS temp dir, removed after the case), `NODE_USE_ENV_PROXY=1`
+ *   and `HTTPS_PROXY` naming a local `node:http` CONNECT proxy that tunnels each test name
+ *   to its loopback TLS server. The child's GLOBAL `fetch` completed a verified handshake:
+ *   the scratch probe printed `STATUS 200 hello-from-loopback`, and the proxy saw
+ *   `CONNECT reach.o2.test:443`. Pointed at an unrelated CA the same probe failed with
+ *   `UNABLE_TO_VERIFY_LEAF_SIGNATURE`. So R2 is an extra case below, and it carries its
+ *   own negative in the same child.
+ *
+ * One scratch failure is recorded so nobody repeats it: certificates made with the macOS
+ * `openssl` CLI were refused by Node first with `CA signature digest algorithm too weak`
+ * (no `-sha256` on `x509 -req`) and then, with EC keys, with `Certificate public key has
+ * explicit ECC parameters`. Neither applies here — `@peculiar/x509` encodes the named curve
+ * and signs with SHA-256 — but it is why the scratch probe ended on RSA.
+ *
+ * ## What each tier's control proves, and what it does NOT
+ *
+ * On the **Node tier** the success-criterion-1 control exercises a real TLS socket and a
+ * real HTTP server through the node's fetch-service policy path, over the R3 port. The R3
+ * port is not undici, so an R3-based control says nothing about undici's own redirect,
+ * header or body handling. The R2 case below is the one place undici itself is exercised,
+ * and it runs in a child process, so it proves the global `fetch` reaches a name-addressed
+ * loopback host and verifies its certificate — it does not run the fabric's policy path.
+ * In R2 the name is resolved by the CONNECT proxy, not by the child, so it says nothing
+ * about the child's DNS.
+ *
+ * On the **browser tier** (chromium, firefox, webkit) the CAP-02/CAP-04 controls use an
+ * injected recording port. That proves the grant and policy path and the egress record,
+ * not a handshake, and it says nothing about CORS.
+ *
+ * ## Keys
+ *
+ * The CA and every leaf are generated in-process per run and never written into the
+ * repository. ECDSA P-256 rather than `local-acme.ts`'s RSA-2048, because key generation is
+ * the dominant cost of this file and the harness has no reason to pay for RSA.
+ */
+
+// `@peculiar/x509` reaches its crypto provider through tsyringe, which needs the
+// `Reflect.metadata` polyfill installed before any of its decorators evaluate. Import
+// order is the contract, copied from `local-acme.ts`: below the other imports this throws
+// at module load.
+import 'reflect-metadata'
+import { spawn } from 'node:child_process'
+import { KeyObject } from 'node:crypto'
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { createServer as createHttpServer } from 'node:http'
+import type { IncomingHttpHeaders } from 'node:http'
+import { createServer as createHttpsServer, request as httpsRequest } from 'node:https'
+import type { Server } from 'node:https'
+import type { LookupAddress } from 'node:dns'
+import { connect as netConnect } from 'node:net'
+import type { AddressInfo } from 'node:net'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import {
+  BasicConstraintsExtension,
+  ExtendedKeyUsageExtension,
+  KeyUsageFlags,
+  KeyUsagesExtension,
+  SubjectAlternativeNameExtension,
+  X509CertificateGenerator,
+} from '@peculiar/x509'
+import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+
+// ── the rig: an in-process CA, a leaf, a loopback server, a fetch-shaped port ──────────
+
+/** The names the rig answers for. Anything else is refused by the port's lookup. */
+const REACH_HOST = 'reach.o2.test'
+const WILDCARD_SUFFIX = '.wild.o2.test'
+const LEAF_NAMES = [REACH_HOST, `*${WILDCARD_SUFFIX}`] as const
+
+const KEY_ALGORITHM = { name: 'ECDSA', namedCurve: 'P-256' } as const
+const SIGNING_ALGORITHM = { name: 'ECDSA', hash: 'SHA-256' } as const
+const DAY_MS = 24 * 60 * 60 * 1000
+
+interface TestCa {
+  readonly pem: string
+  issueLeaf(names: readonly string[]): Promise<{ certPem: string; keyPem: string }>
+}
+
+function keyPem(key: CryptoKey): string {
+  return KeyObject.from(key).export({ type: 'pkcs8', format: 'pem' }).toString()
+}
+
+async function createTestCa(commonName: string): Promise<TestCa> {
+  const keys = (await crypto.subtle.generateKey(KEY_ALGORITHM, true, [
+    'sign',
+    'verify',
+  ])) as CryptoKeyPair
+  const now = Date.now()
+  const certificate = await X509CertificateGenerator.createSelfSigned({
+    serialNumber: '01',
+    name: `CN=${commonName}, O=o2.services`,
+    notBefore: new Date(now - 60_000),
+    notAfter: new Date(now + DAY_MS),
+    signingAlgorithm: SIGNING_ALGORITHM,
+    keys,
+    extensions: [
+      new BasicConstraintsExtension(true, 0, true),
+      new KeyUsagesExtension(KeyUsageFlags.keyCertSign | KeyUsageFlags.cRLSign, true),
+    ],
+  })
+  let serial = 1
+  return {
+    pem: certificate.toString('pem'),
+    async issueLeaf(names) {
+      const leafKeys = (await crypto.subtle.generateKey(KEY_ALGORITHM, true, [
+        'sign',
+        'verify',
+      ])) as CryptoKeyPair
+      serial += 1
+      const leaf = await X509CertificateGenerator.create({
+        serialNumber: serial.toString(16).padStart(2, '0'),
+        subject: `CN=${names[0]}`,
+        issuer: certificate.subject,
+        notBefore: new Date(now - 60_000),
+        notAfter: new Date(now + DAY_MS),
+        signingAlgorithm: SIGNING_ALGORITHM,
+        publicKey: leafKeys.publicKey,
+        signingKey: keys.privateKey,
+        extensions: [
+          new BasicConstraintsExtension(false, undefined, true),
+          new KeyUsagesExtension(KeyUsageFlags.digitalSignature, true),
+          new ExtendedKeyUsageExtension(['1.3.6.1.5.5.7.3.1']),
+          new SubjectAlternativeNameExtension(
+            names.map((value) => ({ type: 'dns' as const, value })),
+          ),
+        ],
+      })
+      return { certPem: leaf.toString('pem'), keyPem: keyPem(leafKeys.privateKey) }
+    },
+  }
+}
+
+/** One request the loopback server answered, as the server saw it. */
+interface Recorded {
+  readonly method: string
+  readonly path: string
+  readonly host: string | undefined
+  readonly body: Uint8Array
+}
+
+interface LoopbackHttps {
+  readonly port: number
+  readonly requests: Recorded[]
+  close(): Promise<void>
+}
+
+/**
+ * A `node:https` server on 127.0.0.1:0. Three paths have meaning: `/redirect` answers a
+ * 302, `/hold` never answers (for the abort case), and anything else answers 200 with a
+ * body naming the path. Only the leaf is served, never the chain, so trust is decided by
+ * the client's CA list and nothing the server sends.
+ */
+async function startLoopbackHttps(leaf: { certPem: string; keyPem: string }): Promise<LoopbackHttps> {
+  const requests: Recorded[] = []
+  const server: Server = createHttpsServer({ key: leaf.keyPem, cert: leaf.certPem }, (req, res) => {
+    const chunks: Buffer[] = []
+    req.on('data', (chunk: Buffer) => chunks.push(chunk))
+    req.on('end', () => {
+      const path = req.url ?? ''
+      requests.push({
+        method: req.method ?? '',
+        path,
+        host: req.headers.host,
+        body: new Uint8Array(Buffer.concat(chunks)),
+      })
+      if (path === '/hold') return
+      if (path === '/redirect') {
+        res.writeHead(302, { location: `https://${REACH_HOST}/elsewhere` })
+        res.end()
+        return
+      }
+      res.writeHead(200, { 'content-type': 'text/plain' })
+      res.end(`reached ${path}`)
+    })
+  })
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+  return {
+    port: (server.address() as AddressInfo).port,
+    requests,
+    async close() {
+      server.closeAllConnections()
+      await new Promise<void>((resolve) => server.close(() => resolve()))
+    },
+  }
+}
+
+function isTestName(hostname: string): boolean {
+  return hostname === REACH_HOST || hostname.endsWith(WILDCARD_SUFFIX)
+}
+
+type LookupCallback = (
+  err: NodeJS.ErrnoException | null,
+  address: string | LookupAddress[],
+  family?: number,
+) => void
+
+/**
+ * Maps the test names to 127.0.0.1 and refuses every other name with `ENOTFOUND`, so no
+ * request through the port can reach the public internet. Handles both shapes Node asks
+ * for: `all: true` wants an array, otherwise an address and a family.
+ */
+function loopbackLookup(hostname: string, options: { all?: boolean }, callback: LookupCallback): void {
+  if (!isTestName(hostname)) {
+    const err: NodeJS.ErrnoException = new Error(`refused by the harness lookup: ${hostname}`)
+    err.code = 'ENOTFOUND'
+    callback(err, options.all ? [] : '')
+    return
+  }
+  if (options.all) callback(null, [{ address: '127.0.0.1', family: 4 }])
+  else callback(null, '127.0.0.1', 4)
+}
+
+type FetchPort = (url: string, init?: RequestInit) => Promise<Response>
+
+/**
+ * R3: the fetch-shaped port. Trusts `ca` and nothing else — no system roots, never
+ * `rejectUnauthorized: false`. `agent: false` gives every request its own socket, so a
+ * trusted port's session can never be reused by an untrusted one.
+ */
+function createReachPort(options: { ca: string; loopbackPort: number }): FetchPort {
+  return (input, init = {}) =>
+    new Promise<Response>((resolve, reject) => {
+      const url = new URL(input)
+      const signal = init.signal ?? undefined
+      if (signal?.aborted) {
+        reject(signal.reason)
+        return
+      }
+      const body =
+        init.body === undefined || init.body === null
+          ? undefined
+          : typeof init.body === 'string'
+            ? Buffer.from(init.body)
+            : Buffer.from(init.body as Uint8Array)
+      const req = httpsRequest(
+        {
+          hostname: url.hostname,
+          port: options.loopbackPort,
+          path: `${url.pathname}${url.search}`,
+          method: init.method ?? 'GET',
+          servername: url.hostname,
+          lookup: loopbackLookup as never,
+          ca: [options.ca],
+          agent: false,
+          headers: { ...(init.headers as Record<string, string> | undefined), host: url.host },
+        },
+        (res) => {
+          const status = res.statusCode ?? 0
+          if (status >= 300 && status < 400) {
+            res.destroy()
+            reject(new TypeError('fetch failed', { cause: new Error(`unexpected redirect ${status}`) }))
+            return
+          }
+          const chunks: Buffer[] = []
+          res.on('data', (chunk: Buffer) => chunks.push(chunk))
+          res.on('error', (err) => reject(new TypeError('fetch failed', { cause: err })))
+          res.on('end', () =>
+            resolve(
+              new Response(new Uint8Array(Buffer.concat(chunks)), {
+                status,
+                statusText: res.statusMessage ?? '',
+                headers: responseHeaders(res.headers),
+              }),
+            ),
+          )
+        },
+      )
+      const onAbort = (): void => {
+        req.destroy()
+        reject(signal?.reason)
+      }
+      signal?.addEventListener('abort', onAbort, { once: true })
+      req.on('close', () => signal?.removeEventListener('abort', onAbort))
+      req.on('error', (err) => reject(new TypeError('fetch failed', { cause: err })))
+      req.end(body)
+    })
+}
+
+function responseHeaders(headers: IncomingHttpHeaders): Headers {
+  const out = new Headers()
+  for (const [name, value] of Object.entries(headers)) {
+    if (value === undefined) continue
+    for (const one of Array.isArray(value) ? value : [value]) out.append(name, one)
+  }
+  return out
+}
+
+/** The `code` a rejected port call carries on its `cause`, or `undefined`. */
+async function rejectionCode(pending: Promise<unknown>): Promise<string | undefined> {
+  try {
+    await pending
+  } catch (err) {
+    return ((err as { cause?: { code?: string } }).cause ?? {}).code
+  }
+  throw new Error('expected the request to be refused, and it was answered')
+}
+
+// ── the self-test ─────────────────────────────────────────────────────────────────────
+
+describe('CAP-04 Wave 0 - the hermetic HTTPS harness', () => {
+  let trustedCa: TestCa
+  let unrelatedCa: TestCa
+  let server: LoopbackHttps
+  let rogue: LoopbackHttps
+
+  beforeAll(async () => {
+    trustedCa = await createTestCa('o2 reach harness CA')
+    unrelatedCa = await createTestCa('o2 unrelated CA')
+    server = await startLoopbackHttps(await trustedCa.issueLeaf(LEAF_NAMES))
+    rogue = await startLoopbackHttps(await unrelatedCa.issueLeaf([`*${WILDCARD_SUFFIX}`]))
+  })
+
+  afterAll(async () => {
+    await server?.close()
+    await rogue?.close()
+  })
+
+  it('completes a verified handshake to a non-loopback name and the server records the request', async () => {
+    const before = server.requests.length
+    const port = createReachPort({ ca: trustedCa.pem, loopbackPort: server.port })
+    const res = await port(`https://${REACH_HOST}/probe?x=1`)
+    expect(res.status).toBe(200)
+    expect(await res.text()).toBe('reached /probe?x=1')
+    expect(server.requests.slice(before)).toEqual([
+      { method: 'GET', path: '/probe?x=1', host: REACH_HOST, body: new Uint8Array() },
+    ])
+  })
+
+  it('carries a request body byte for byte, and answers for a wildcard name', async () => {
+    const before = server.requests.length
+    const port = createReachPort({ ca: trustedCa.pem, loopbackPort: server.port })
+    const bytes = new Uint8Array([0, 1, 2, 250, 255])
+    const res = await port(`https://a${WILDCARD_SUFFIX}/upload`, { method: 'POST', body: bytes })
+    expect(res.status).toBe(200)
+    expect(server.requests.slice(before)).toEqual([
+      { method: 'POST', path: '/upload', host: `a${WILDCARD_SUFFIX}`, body: bytes },
+    ])
+  })
+
+  it('is refused at the handshake when the port trusts an unrelated CA — the proof can fail', async () => {
+    const before = server.requests.length
+    const port = createReachPort({ ca: unrelatedCa.pem, loopbackPort: server.port })
+    expect(await rejectionCode(port(`https://${REACH_HOST}/probe`))).toBe(
+      'UNABLE_TO_VERIFY_LEAF_SIGNATURE',
+    )
+    expect(server.requests.length).toBe(before)
+  })
+
+  it('refuses any name outside the test names without opening a socket', async () => {
+    const before = server.requests.length
+    const port = createReachPort({ ca: trustedCa.pem, loopbackPort: server.port })
+    expect(await rejectionCode(port('https://example.com/probe'))).toBe('ENOTFOUND')
+    expect(server.requests.length).toBe(before)
+  })
+
+  it('rejects a 302 rather than following it, as fetch does under redirect: error', async () => {
+    const before = server.requests.length
+    const port = createReachPort({ ca: trustedCa.pem, loopbackPort: server.port })
+    await expect(port(`https://${REACH_HOST}/redirect`)).rejects.toThrow(TypeError)
+    // One request: the redirect itself. The Location was never fetched.
+    expect(server.requests.slice(before).map((r) => r.path)).toEqual(['/redirect'])
+  })
+
+  it('rejects when the AbortSignal fires before the server answers', async () => {
+    const port = createReachPort({ ca: trustedCa.pem, loopbackPort: server.port })
+    const controller = new AbortController()
+    const pending = port(`https://${REACH_HOST}/hold`, { signal: controller.signal })
+    const deadline = Date.now() + 5_000
+    while (!server.requests.some((r) => r.path === '/hold') && Date.now() < deadline) {
+      await new Promise((resolve) => setImmediate(resolve))
+    }
+    controller.abort()
+    await expect(pending).rejects.toMatchObject({ name: 'AbortError' })
+  })
+
+  it("R2: a child's global fetch, through a CONNECT proxy, trusts the CA it was given and no other", async () => {
+    const targets = new Map([
+      [`${REACH_HOST}:443`, server.port],
+      [`rogue${WILDCARD_SUFFIX}:443`, rogue.port],
+    ])
+    const connects: string[] = []
+    const proxy = createHttpServer()
+    proxy.on('connect', (req, client, head) => {
+      const target = req.url ?? ''
+      connects.push(target)
+      const port = targets.get(target)
+      if (port === undefined) {
+        client.end('HTTP/1.1 403 Forbidden\r\n\r\n')
+        return
+      }
+      const upstream = netConnect(port, '127.0.0.1', () => {
+        client.write('HTTP/1.1 200 Connection Established\r\n\r\n')
+        upstream.write(head)
+        upstream.pipe(client)
+        client.pipe(upstream)
+      })
+      upstream.on('error', () => client.destroy())
+      client.on('error', () => upstream.destroy())
+    })
+    await new Promise<void>((resolve) => proxy.listen(0, '127.0.0.1', resolve))
+    const dir = await mkdtemp(join(tmpdir(), 'o2-reach-fetch-'))
+    const before = server.requests.length
+    try {
+      const caPath = join(dir, 'ca.pem')
+      await writeFile(caPath, trustedCa.pem)
+      const script = `
+        const one = async (url) => {
+          try {
+            const r = await fetch(url, { redirect: 'error' })
+            return { status: r.status, body: await r.text() }
+          } catch (e) {
+            return { error: e.cause && e.cause.code }
+          }
+        }
+        Promise.all([one('https://${REACH_HOST}/r2'), one('https://rogue${WILDCARD_SUFFIX}/r2')])
+          .then((r) => process.stdout.write(JSON.stringify(r)))
+      `
+      const env: NodeJS.ProcessEnv = { ...process.env }
+      for (const name of ['HTTP_PROXY', 'http_proxy', 'https_proxy', 'NO_PROXY', 'no_proxy']) {
+        delete env[name]
+      }
+      Object.assign(env, {
+        NODE_EXTRA_CA_CERTS: caPath,
+        NODE_USE_ENV_PROXY: '1',
+        HTTPS_PROXY: `http://127.0.0.1:${(proxy.address() as AddressInfo).port}`,
+      })
+      const child = spawn(process.execPath, ['-e', script], { env, stdio: ['ignore', 'pipe', 'pipe'] })
+      let stdout = ''
+      let stderr = ''
+      child.stdout.on('data', (d: Buffer) => (stdout += d.toString()))
+      child.stderr.on('data', (d: Buffer) => (stderr += d.toString()))
+      const code = await new Promise<number | null>((resolve) => child.on('exit', resolve))
+      expect({ code, stderr }).toEqual({ code: 0, stderr: '' })
+      expect(JSON.parse(stdout)).toEqual([
+        { status: 200, body: 'reached /r2' },
+        { error: 'UNABLE_TO_VERIFY_LEAF_SIGNATURE' },
+      ])
+      expect(connects.sort()).toEqual([`${REACH_HOST}:443`, `rogue${WILDCARD_SUFFIX}:443`])
+      expect(server.requests.slice(before)).toEqual([
+        { method: 'GET', path: '/r2', host: REACH_HOST, body: new Uint8Array() },
+      ])
+      expect(rogue.requests).toEqual([])
+    } finally {
+      proxy.closeAllConnections()
+      await new Promise<void>((resolve) => proxy.close(() => resolve()))
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+})

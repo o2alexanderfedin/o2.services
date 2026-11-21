@@ -1182,8 +1182,29 @@ const NODE_MEASUREMENT = {
    * 3806 ms: a timeout would have spent the same budget, so the banner's `OVERSUBSCRIBED` verdict
    * is not what this is. **CI does not see it**: the describe is `skipIf(!MEASURABLE)` and the
    * fixture is gitignored, so the case skips where the fixture is absent.
+   *
+   * ## 2026-11-20 (Phase 47, plan 01, CAP-04): 277 -> 278, and `tests` does NOT follow here
+   *
+   * `packages/node/src/reach-fetch.node.test.ts` arrives with 7 cases: the hermetic HTTPS
+   * harness for CAP-04's positive control and its self-test. Later Phase 47 plans append to
+   * the same file, so it is one arrival for the whole phase, not one per plan.
+   *
+   * Measured by two routes that share no code, and the lists diffed rather than the counts
+   * compared: `npx vitest list --project node --filesOnly` went 277 -> 278 and its sorted diff
+   * is exactly that one path; `git ls-files` over `packages/*` spec files minus the three
+   * suffixes this project excludes reads 278. Both read with the file staged and nothing else
+   * changed.
+   *
+   * **`tests` is left at 4055 on purpose, and the reason is a gap this note does not close.**
+   * The untouched tree already collected `Tests 5 failed | 4007 passed | 45 skipped (4057)`
+   * under `npx vitest run --project node`, so the recorded figure was two behind before this
+   * file arrived. A `tests` move is a full-lane reading, and folding a +7 onto a number that is
+   * already wrong would make it wrong by a different amount. The five failures on that
+   * untouched-tree run are all dated ledger guards — `acceptance-traceability`, `audit-gate`
+   * (`today is 2026-11-21`), `readme-status`, `requirements-ledger`, `state-frontmatter` — and
+   * none of them reads this file.
    */
-  files: 277,
+  files: 278,
   tests: 4055,
   /**
    * Sum of the per-file costs the table below records, over **every** file of **both**
@@ -1694,8 +1715,31 @@ const NODE_MEASUREMENT = {
    * (3165)`, `EXIT=$?` read immediately after, no pipe — `EXIT=0`. Host banner: `HOST
    * WAS OVERSUBSCRIBED — load/core 21.60 before, 21.94 after (8 cores, ceiling 4.00)`.
    * Nothing failed; no duration quoted.
+   *
+   * **`unitFiles` 194 -> 195 on 2026-11-20 (Phase 47, plan 01, CAP-04).** The same arrival the
+   * `files` note above describes, `reach-fetch.node.test.ts`. It joins the unit set rather than
+   * `MEASURED_NODE_SPANS` because it clears `SLOW_CUTOFF_MS` by a wide margin, measured solo
+   * three times on a quiet host (load/core 0.36 before and after, 32 cores): vitest `Duration`
+   * 531, 535 and 528 ms, `real` 1.33, 1.36 and 1.35 s at `(user+sys)/real` 1.26, 1.27 and
+   * 1.30. Bracketed by `packages/core/src/naming.test.ts` run solo the same minute at
+   * `real 1.29` — the boot floor — so the file's own cost is about 60 ms of wall clock. Its
+   * hooks are two CAs and two leaves, four ECDSA P-256 key pairs, in `beforeAll`, and its one child process
+   * (the R2 case, 137-144 ms) runs inside a case, so the reporter attributes it.
+   *
+   * Measured by collection, not derived from the identity:
+   * `O2_UNIT_ONLY=1 npx vitest list --project node --filesOnly` went 194 -> 195, and the sorted
+   * diff is exactly this one path. `excludedInNode` is unchanged, so the identity
+   * `unitFiles === files - excludedInNode` (`278 - 83 = 195`) agrees with the reading.
+   * Confirmed by a run: `O2_UNIT_ONLY=1 npx vitest run --project node` collected `Test Files
+   * 5 failed | 186 passed | 4 skipped (195)` and `Tests 5 failed | 3244 passed | 40 skipped
+   * (3289)`, `EXIT=1` read on the line after, host quiet (load/core 0.14 before, 0.21 after).
+   * The five failures are the same five dated ledger guards the `files` note names.
+   *
+   * `unitTests` is left at 3280 for the reason the `files` note gives for `tests`, and the
+   * arithmetic says the same thing: `3289 - 7 = 3282`, so the recorded figure was two behind
+   * before this file arrived.
    */
-  unitFiles: 194,
+  unitFiles: 195,
   unitTests: 3280,
   // 10.24 s against the 2026-08-25 layer's 6.95 s, on the same contended host as the
   // run above and for the same reason — a fast loop is where a foreign core shows most.
