@@ -112,6 +112,22 @@ Disposition key:
 | 18 | `demo/src/job.ts` | 236 | `answerOf`: which shards may supply a colouring | (c) Skipped as an unverified answer. The one in-tree caller (`main.ts:3124`) runs under KERNEL_RECORD |
 | 19 | `core/src/executor/task-worker.ts` | 72 | worker job partitions, else `-1` | (c) The spec has no `moduleRecord`, so `spec.moduleRecord?.wantsNetworkReach === true` is false |
 
+**Rows 13 to 16 corrected 2026-11-21 (47-GAPS A10, A20, A21).** Their disposition (c), "the
+record never declares reach", is **false** since `e2a4878f`. `TabNameRecord` now carries
+`wantsNetworkReach` and `wantedHosts`, and `runJob` reads its record through
+`nameRecordFromTab`. So a declaring record reaches `submitJob` from `runJob`, and since `657ecf3d`
+the bring-your-own form can build one. Each shard of such a job is `network-attested`. The
+corrected dispositions:
+- Rows 13 to 15 (partitions, agreeing ids, replica counts): **(a) via a new field.** They still
+  read a `network-attested` shard as not agreed (`-1`, `[]`, `0`), which is true. Since `8a9f07ae`,
+  `TabJobReport.statuses` names the class per shard, and the bring-your-own surface renders such
+  a shard as `network-attested` on all three rows.
+- Row 16 (failures): **the branch the row predicted is in and is plant-proven.** `failures` skips
+  a `network-attested` shard (`e2a4878f`). `two-tabs.e2e` drives a declaring module through
+  `runJob` with a refusing third tab. With that skip planted out, the case goes red, naming the
+  third tab's `not a pinned trust anchor` refusals (47-GAPS-3a-REPORT.md, A20-P1).
+The rows above are kept as written, because 47-23 re-checks this table against the tree.
+
 **Row 17 in detail.**
 - A sovereign network-attested shard reaches this site whenever a node answers a sovereign task of a declaring module. CAP-01 does not stop this on the requestor's side.
 - `submitJob` makes the whole job network-reaching (`submit.ts:2736`, `3365`), and 47-04 empties the carried map. So no shard of such a job is `agreed`.
