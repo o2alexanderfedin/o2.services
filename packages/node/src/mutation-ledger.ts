@@ -238,12 +238,20 @@ export const MUTATIONS: readonly Mutation[] = [
       "old line is no longer on the default path (V1a guards it); this entry now plants " +
       "into `readFramed`'s one `stream.abort(refusal)` line, shared by every oversized " +
       'arm. Planted that day: the reset case went red with the signature below, and the ' +
-      'log case and the shipped-default case went red with it.',
+      'log case and the shipped-default case went red with it. SIGNATURE MOVED 2026-11-21 by ' +
+      '47.1-04, on the bumped family (`@libp2p/utils` 7.4.5): the reset case no longer sees ' +
+      'this plant. Its 1 MiB send against a 128 KiB cap is refused by the overflow arm, and ' +
+      'on 7.4.5 the library aborts the stream itself on a `StreamBufferError`, so the sender ' +
+      'is told with or without this line. The declared-length arm still needs it. Planted ' +
+      'that day by the mutation script: four cases went red and the reset case stayed green. ' +
+      'They were the shipped-default case, whose sender is no longer told (the signature ' +
+      'below), the log case (`expected false to be true`), the before-body refusal, and ' +
+      'trap 2. The key stays a rendered assertion, for the reason the original one was.',
     file: 'packages/libp2p/src/libp2p-transport.ts',
     find: '        stream.abort(refusal)\n',
     replace: '',
     caughtBy: ['packages/node/src/transport-bounds.node.test.ts'],
-    signature: "expected 'resolved' not to be 'resolved'",
+    signature: "expected 'resolved' to be 'rejected'",
     signatureSource: 'rendered-at-runtime',
   },
   {
@@ -471,7 +479,10 @@ export const MUTATIONS: readonly Mutation[] = [
       'the shipped 8 MiB bound, and a legal message above 4 MiB is refused. Planted ' +
       '2026-11-21 by 47.1-03 (the property deleted): the 8 MiB case went red, refused by the ' +
       "overflow arm (7.3.0's plain `Error`, `Read buffer overflow`), which logged " +
-      '"overflowed the 8388612-byte read buffer — stream aborted".',
+      '"overflowed the 8388612-byte read buffer — stream aborted". RE-OBSERVED 2026-11-21 ' +
+      'by 47.1-04 on `@libp2p/utils` 7.4.5, where the 7.3.0 arm is gone and the overflow is ' +
+      'a `StreamBufferError`: the 8 MiB case went red with `expected StreamResetError: The ' +
+      'stream has been res… to be null`, and the trap 4 case went red with it.',
     file: 'packages/libp2p/src/libp2p-transport.ts',
     find: '        maxBufferSize: max + prefixMax,\n',
     replace: '',
