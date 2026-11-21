@@ -17,6 +17,7 @@ export {
   DEFAULT_SEND_TIMEOUT_MS,
   Libp2pTransport,
   O2_RPC_PROTOCOL,
+  O2_RPC_PROTOCOL_V1,
   PeerLimits,
 } from './libp2p-transport.ts'
 export type { AppProtocolRefusal, Libp2pTransportOptions } from './libp2p-transport.ts'
