@@ -1748,6 +1748,9 @@ async function realFabric(
         // Counted over every owner-labelled shard rather than read off the first, now that
         // there is more than one. The attestation line below still reads shard 0 — a
         // strength is per-shard and printing one of them is what VER-09 asked for.
+        // CAP-05: never `network-attested` in this leg, so the count and the refusal text below
+        // stand. Neither bench record declares network reach, and `submitJob` reads the class
+        // off the record. The shards are also sovereign, which CAP-01 refuses for a declaring one.
         const agreed = dispatched.ok
           ? dispatched.job.shards.filter((one) => one.verification.status === 'agreed').length
           : 0
@@ -2626,6 +2629,8 @@ function runnerOver(acquire: (nodes: number) => Promise<Fabric>, state: RunnerSt
       // where there is a fixture whose statuses mean something. A trivial rung's empty
       // vector is never handed to `fixtureUniformityViolations`, which reports an empty
       // vector as an unread instrument, correctly.
+      // CAP-05: never `network-attested` here (SATURATING_RECORD declares no network reach);
+      // if it were, `did-not-agree:` below would still name the class by its own word.
       rung.statuses =
         config.fixture === 'saturating'
           ? result.job.shards.map((shard) =>

@@ -2248,6 +2248,8 @@ if (values.coordinate !== undefined) {
               // own record of the nodes it went to.
               attempted: shard.attempted.length,
               status: shard.verification.status,
+              // CAP-05: never `network-attested` here. KERNEL_RECORD declares no network reach,
+              // and `submitJob` reads the class off that record. `status` above prints it by name.
               resultCid:
                 shard.verification.status === 'agreed'
                   ? shard.verification.resultCid.toString()
@@ -2595,6 +2597,9 @@ if (sovereignOwners.length > 0) {
   )
 
   const shards: readonly ShardResult[] = dispatched.ok ? dispatched.job.shards : []
+  // CAP-05: no shard of this leg is `network-attested`, so every `agreed` read in it stands.
+  // PRIMES_RECORD declares no network reach and `submitJob` reads the class off that record.
+  // The shards are also sovereign, which a CAP-01 node refuses for a declaring module.
   const agreed = shards.filter((one) => one.verification.status === 'agreed').length
 
   /**

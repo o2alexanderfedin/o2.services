@@ -2832,6 +2832,7 @@ const api: TabApi = {
     // returning a zero, and catching it here is what turns the throw into a named gap in the
     // row instead of a failed run. Deriving these from the total would make the surface's
     // per-shard table a decomposition of one number and its agreement with the total vacuous.
+    // CAP-05: never `network-attested` here. PRIMES_RECORD declares no network reach.
     const perShard = result.job.shards.map((shard) => {
       if (shard.verification.status !== 'agreed') return null
       try {
@@ -3115,6 +3116,8 @@ const api: TabApi = {
     const manifest = result.manifests[0]
     if (manifest === undefined) throw new Error('unreachable: no manifest for the sole guard')
 
+    // CAP-05: never `network-attested` here or in `agreeing` below. KERNEL_RECORD declares
+    // no network reach, and `submitJob` reads the class off that record.
     const statuses = result.job.shards.map((shard) =>
       shard.verification.status === 'agreed' ? readPartial(shard.verification.output).status : 'unagreed',
     )
@@ -3592,6 +3595,9 @@ const api: TabApi = {
     const manifest = result.manifests[0]
     if (manifest === undefined) throw new Error('unreachable: no manifest for the sole guard')
 
+    // CAP-05: no shard below is `network-attested`. `TabNameRecord` has no `wantsNetworkReach`
+    // field, so the record rebuilt above never declares reach, and `submitJob` reads the class
+    // off that record. Carrying the field is what would make these four reads renderers.
     return {
       complete: result.job.complete,
       partitions: result.job.shards.map((s) =>
