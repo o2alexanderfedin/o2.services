@@ -607,7 +607,18 @@ describe('the call graph: a path through functions, not through modules', () => 
     // interface says so, and an interface with one implementation named `mint` and another named
     // `mintViaProvider` is not one seam. Renaming to dodge this bound would distort a design to
     // please a guard, which is the objection this case's history already records three times.
-    expect(built.collisions.length).toBeLessThanOrEqual(18)
+    // **18 -> 20 on 2026-11-21 (Phase 47, plan 47-03), and both arrivals are one shape.**
+    // `packages/net/src/egress.ts#localId` and `#peers`. `EgressGuard.tap` returns an
+    // object-literal Transport whose getters `localId` and `peers` share the file and the names
+    // of `EgressGuard`'s own getters. `Transport` fixes both names, which is the same reason
+    // `core/transport/memory.ts#peers` is on this list. The two alternatives were weighed and
+    // refused. A snapshot `peers` breaks "delegates to inner". A computed-key getter only hides
+    // the declaration from the call-graph scan, which this case's history refuses three times.
+    // The third collision 47-03 first introduced (21) was removed by removing
+    // `PeerLimits.peakStreamsTo` (`e6772dfb`), not by raising the bound.
+    expect(built.collisions.length).toBeLessThanOrEqual(20)
+    expect(built.collisions).toContain('packages/net/src/egress.ts#localId')
+    expect(built.collisions).toContain('packages/net/src/egress.ts#peers')
     expect(built.collisions).toContain('packages/cloudflare/src/turn-credential.ts#mint')
     expect(built.collisions).toContain('packages/core/src/discovery.ts#providers')
     // The entries that moved the bound, pinned by name so a future raise cannot hide behind them.
