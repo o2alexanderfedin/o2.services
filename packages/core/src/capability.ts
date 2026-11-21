@@ -26,7 +26,7 @@
 
 import { ed25519 } from '@noble/curves/ed25519.js'
 import { NotEncodableError, encodeCanonical } from './canonical/encode.ts'
-import type { CanonicalValue } from './canonical/encode.ts'
+import type { CanonicalValue, EncodeError, EncodeResult } from './canonical/encode.ts'
 import { canonicalHostPatterns, describeHostListRefusal, isCanonicalHostList } from './reach-hosts.ts'
 import type { HostListRefusal } from './reach-hosts.ts'
 
@@ -164,6 +164,17 @@ function subjectValue(subject: ReachSubject): CanonicalValue {
 
 /** The bytes a delegation's signature covers — everything except the signature. */
 function payloadOf(delegation: Omit<Delegation, 'signature'>): Uint8Array<ArrayBuffer> {
+  const encoded = encodedPayload(delegation)
+  if (!encoded.ok) throw new NotEncodableError('delegation', encoded.error)
+  return encoded.bytes
+}
+
+/**
+ * {@link payloadOf}'s bytes, or the encoder's refusal, never a throw. Signing throws on a link it
+ * cannot encode, because the caller built it; {@link verifyChain} refuses one by name, because it
+ * arrived from somebody else (47-GAPS B4). One value builder, so the two cannot drift.
+ */
+function encodedPayload(delegation: Omit<Delegation, 'signature'>): EncodeResult {
   const value: CanonicalValue = {
     issuer: delegation.issuer,
     audience: delegation.audience,
@@ -180,9 +191,7 @@ function payloadOf(delegation: Omit<Delegation, 'signature'>): Uint8Array<ArrayB
     ...(delegation.hosts === undefined ? {} : { hosts: [...new Set(delegation.hosts)].sort() }),
     ...(delegation.subject === undefined ? {} : { subject: subjectValue(delegation.subject) }),
   }
-  const encoded = encodeCanonical(value)
-  if (!encoded.ok) throw new NotEncodableError('delegation', encoded.error)
-  return encoded.bytes
+  return encodeCanonical(value)
 }
 
 /**
@@ -367,6 +376,13 @@ export type ChainFailure =
    */
   | { readonly kind: 'malformed-link'; readonly index: number; readonly field: 'link' | 'abilities' | 'hosts' | 'subject' }
   /**
+   * 47-GAPS B4. A link the canonical encoder refuses: a non-finite `expiresAt`, or a field that
+   * is `undefined`. Its signature cannot be checked, because there are no bytes to check it over.
+   * Refused before the signature and by name, carrying the encoder's own reason, so it is never
+   * read as a forgery by the link's issuer.
+   */
+  | { readonly kind: 'not-encodable'; readonly index: number; readonly error: EncodeError }
+  /**
    * 47-GAPS A9. A link that verifies but whose reach scope no constructor would have signed:
    * `hosts` not in canonical form, `subject` not exactly one of `moduleCid` or `publisher` with a
    * non-empty string, or either field on a link without `'reach'`. Checked after the signature,
@@ -434,6 +450,14 @@ export function describeFailure(failure: ChainFailure): string {
       return failure.field === 'link'
         ? `link ${failure.index} is not a record, so it cannot be verified`
         : `link ${failure.index} has a ${failure.field} field of the wrong type, so it cannot be verified`
+    case 'not-encodable':
+      return (
+        `link ${failure.index} is refused by the canonical encoder (` +
+        (failure.error.kind === 'non-finite-float'
+          ? `non-finite-float at ${failure.error.path}: ${failure.error.value}`
+          : `codec-rejected: ${failure.error.detail}`) +
+        '), so its signature cannot be checked; this names the link, not its issuer'
+      )
     case 'bad-reach-scope':
       return failure.problem === 'without-reach'
         ? `link ${failure.index} carries ${failure.field} without the "reach" ability`
@@ -506,9 +530,9 @@ function reachScopeRefusal(
  * `'reach'`; nothing has expired; the requested ability survives to the end; and any link
  * past the first was re-delegated by someone actually granted `delegate`.
  *
- * Refuses rather than throws on a chain cast from JSON (47-GAPS A9, A19), with one
- * documented exception: a field the canonical encoder cannot encode, such as a non-finite
- * `expiresAt`, throws `NotEncodableError` from `payloadOf` (see the comment there).
+ * Refuses rather than throws on a chain cast from JSON (47-GAPS A9, A19). A link the canonical
+ * encoder refuses, such as one with a non-finite `expiresAt`, is refused as `not-encodable` and
+ * no longer throws `NotEncodableError` (47-GAPS B4, owner ruling 2026-11-21).
  */
 export function verifyChain(chain: readonly Delegation[], options: VerifyOptions): ChainResult {
   const fail = (failure: ChainFailure): ChainResult => ({
@@ -554,13 +578,15 @@ export function verifyChain(chain: readonly Delegation[], options: VerifyOptions
 
     // Signature before anything derived from the contents is trusted.
     //
-    // The payload is built above the `try` — `payloadOf` throws `NotEncodableError`
-    // by design, and a link this package cannot encode is not a link whose signature
-    // was forged. Inside, that throw read as `bad-signature` against `link.issuer`.
-    const payload = payloadOf(link)
+    // The payload is built above the `try`: a link this package cannot encode is not a link
+    // whose signature was forged, and inside the `try` it read as `bad-signature` against
+    // `link.issuer`. 47-GAPS B4: refused by name here rather than thrown. It is a type check,
+    // so it sits with the others before the signature, as A19 orders them.
+    const payload = encodedPayload(link)
+    if (!payload.ok) return fail({ kind: 'not-encodable', index: i, error: payload.error })
     let valid = false
     try {
-      valid = ed25519.verify(fromHex(link.signature), payload, fromHex(link.issuer))
+      valid = ed25519.verify(fromHex(link.signature), payload.bytes, fromHex(link.issuer))
     } catch {
       valid = false
     }

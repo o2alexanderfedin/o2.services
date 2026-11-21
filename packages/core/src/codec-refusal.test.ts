@@ -7,7 +7,7 @@ import type { PublicKeyHex } from './capability.ts'
 import { publishCapabilities, verifyCapabilityRecord } from './discovery.ts'
 import { EnrollmentAuthority, requestEnrollment, verifyCertificate } from './enrollment.ts'
 import type { NodeCertificate } from './enrollment.ts'
-import { SignedNameResolver, signName } from './naming.ts'
+import { SignedNameResolver, signName, signNameDelegation } from './naming.ts'
 
 /**
  * A record this package cannot encode is not a peer who forged a signature.
@@ -36,6 +36,13 @@ import { SignedNameResolver, signName } from './naming.ts'
  * The second is not ceremony. The obvious over-correction — hoisting the *verify*
  * out of the `try` along with the payload — would satisfy (1) and silently convert
  * every bad signature in the fabric into a thrown exception.
+ *
+ * **Amended 2026-11-21 (47-GAPS B4, owner ruling: refuse by name, never throw).** Half 1 no
+ * longer reads a throw for the two verifiers that take input from somebody else:
+ * `SignedNameResolver.accept` and `verifyChain` now return a `not-encodable` refusal carrying the
+ * encoder's own kind and path, and the helper is `expectNamedRefusal`. Half 2 is unchanged: the
+ * refusal must not be `bad-signature`. The certificate, capability-record and challenge cases
+ * below still read the throw, because B4 named only those two functions.
  *
  * The non-finite float is the natural probe rather than a contrived one: DAG-CBOR's
  * specification says NaN and the infinities "must not be accepted", and `expiresAt:
@@ -87,6 +94,27 @@ function expectNotEncodable(
   expect(outcome.error.error.kind).toBe('non-finite-float')
   if (outcome.error.error.kind !== 'non-finite-float') return
   expect(outcome.error.error.path).toBe(field)
+}
+
+/**
+ * 47-GAPS B4. A verifier's refusal of a value the codec will not encode: returned, never thrown,
+ * of kind `not-encodable`, naming the codec failure and the field, and never `bad-signature`.
+ */
+function expectNamedRefusal(outcome: ReturnType<typeof outcomeOf>, path: string): void {
+  expect(outcome.kind, `threw ${outcome.kind === 'threw' ? String(outcome.error) : ''}`).toBe('returned')
+  if (outcome.kind !== 'returned') return
+  const verdict = outcome.value as {
+    readonly ok: boolean
+    readonly failure?: { readonly kind: string; readonly error?: { readonly kind: string; readonly path?: string } }
+    readonly reason?: string
+  }
+  expect(verdict.ok).toBe(false)
+  expect(verdict.failure?.kind).toBe('not-encodable')
+  expect(verdict.failure?.error?.kind).toBe('non-finite-float')
+  expect(verdict.failure?.error?.path).toBe(path)
+  expect(verdict.reason).toContain('canonical encoder')
+  expect(verdict.reason).toContain(`non-finite-float at ${path}`)
+  expect(verdict.reason).not.toContain('invalid signature')
 }
 
 describe('a certificate that will not encode is not a certificate with a bad signature', () => {
@@ -147,7 +175,10 @@ describe('a name record that will not encode is not a name record with a bad sig
     })
     const record = { ...signed, expiresAt: Number.POSITIVE_INFINITY }
 
-    expectNotEncodable(outcomeOf(() => resolver().accept(record, NOW)), 'name record', 'expiresAt')
+    // 47-GAPS B4, owner ruling 2026-11-21: refused by name, never thrown. Both halves this file
+    // asks for still hold: the refusal names the codec and the field, and it does not accuse the
+    // signer. Before B4 this case read the throw instead (`expectNotEncodable`).
+    expectNamedRefusal(outcomeOf(() => resolver().accept(record, NOW)), 'expiresAt')
   })
 
   it('still calls a real forgery bad-signature', () => {
@@ -185,7 +216,8 @@ describe('a delegation that will not encode is not a link with a bad signature',
     })
     const link = { ...signed, expiresAt: Number.POSITIVE_INFINITY }
 
-    expectNotEncodable(outcomeOf(() => verifyChain([link], options)), 'delegation', 'expiresAt')
+    // 47-GAPS B4: as the name-record case above, a named refusal rather than a throw.
+    expectNamedRefusal(outcomeOf(() => verifyChain([link], options)), 'expiresAt')
   })
 
   it('still calls a real forgery bad-signature, naming the link index', () => {
@@ -300,5 +332,80 @@ describe('a challenge that will not encode is not a node failing to prove posses
     if (result.ok) return
     expect(result.refusal.kind).toBe('bad-owner-proof')
     expect(result.reason).toContain('did not consent to')
+  })
+})
+
+/**
+ * 47-GAPS B4: every field the encoder refuses, on both verifiers, measured 2026-11-21 before the
+ * fix. Each row threw `NotEncodableError` out of `accept` or `verifyChain`, except the delegate-
+ * signed record's delegation row, which read `bad-delegation-signature`: the delegation was
+ * encoded inside the `try`, so a codec refusal accused the root of a signature nobody could check.
+ */
+describe('47-GAPS B4 - a verifier refuses what the codec will not encode, by name, and never throws', () => {
+  const root = keypair(74)
+  const delegated = keypair(75)
+  const delegation = signNameDelegation(root.priv, { delegate: delegated.pub, expiresAt: NOW + 5_000 })
+  const anchorSigned = signName(root.priv, { name: 'b4', cid: FIXED_CID, version: 1, expiresAt: NOW + 1_000 })
+  const delegateSigned = signName(delegated.priv, {
+    name: 'b4',
+    cid: FIXED_CID,
+    version: 1,
+    expiresAt: NOW + 1_000,
+    delegation,
+  })
+  const accept = (record: unknown) => new SignedNameResolver([root.pub]).accept(record as never, NOW)
+
+  it('accept: refuses each one as not-encodable, naming the part and the encoder reason', () => {
+    const rows: readonly { readonly label: string; readonly record: unknown; readonly part: string; readonly codec: string }[] = [
+      { label: 'version NaN', record: { ...anchorSigned, version: Number.NaN }, part: 'record', codec: 'non-finite-float' },
+      { label: 'version undefined', record: { ...anchorSigned, version: undefined }, part: 'record', codec: 'codec-rejected' },
+      { label: 'name undefined', record: { ...anchorSigned, name: undefined }, part: 'record', codec: 'codec-rejected' },
+      {
+        label: 'anchor-signed, delegation.expiresAt Infinity',
+        record: { ...anchorSigned, delegation: { ...delegation, expiresAt: Number.POSITIVE_INFINITY } },
+        part: 'record',
+        codec: 'non-finite-float',
+      },
+      {
+        label: 'delegate-signed, delegation.expiresAt Infinity',
+        record: { ...delegateSigned, delegation: { ...delegation, expiresAt: Number.POSITIVE_INFINITY } },
+        part: 'delegation',
+        codec: 'non-finite-float',
+      },
+    ]
+    for (const row of rows) {
+      const outcome = outcomeOf(() => accept(row.record))
+      const got =
+        outcome.kind === 'threw'
+          ? `threw ${String(outcome.error)}`
+          : outcome.value.ok
+            ? 'ok'
+            : `${outcome.value.failure.kind}/${outcome.value.failure.kind === 'not-encodable' ? `${outcome.value.failure.part}/${outcome.value.failure.error.kind}` : ''}`
+      expect(got, row.label).toBe(`not-encodable/${row.part}/${row.codec}`)
+    }
+    // The controls: both records, untouched, are accepted.
+    expect(accept(anchorSigned).ok).toBe(true)
+    expect(accept(delegateSigned).ok).toBe(true)
+  })
+
+  it('verifyChain: refuses each one as not-encodable at its link index', () => {
+    const options = { ownerKey: owner.pub, ownerId: 'owner-1', audience: audience.pub, ability: 'execute' as const, now: NOW }
+    const link = delegate(owner.priv, { audience: audience.pub, ownerId: 'owner-1', abilities: ['execute'], expiresAt: NOW + 1_000 })
+    const rows: readonly { readonly label: string; readonly link: unknown; readonly codec: string }[] = [
+      { label: 'expiresAt NaN', link: { ...link, expiresAt: Number.NaN }, codec: 'non-finite-float' },
+      { label: 'expiresAt undefined', link: { ...link, expiresAt: undefined }, codec: 'codec-rejected' },
+      { label: 'audience undefined', link: { ...link, audience: undefined }, codec: 'codec-rejected' },
+    ]
+    for (const row of rows) {
+      const outcome = outcomeOf(() => verifyChain([row.link as never], options))
+      const got =
+        outcome.kind === 'threw'
+          ? `threw ${String(outcome.error)}`
+          : outcome.value.ok
+            ? 'ok'
+            : `${outcome.value.failure.kind}/${outcome.value.failure.kind === 'not-encodable' ? `${String(outcome.value.failure.index)}/${outcome.value.failure.error.kind}` : ''}`
+      expect(got, row.label).toBe(`not-encodable/0/${row.codec}`)
+    }
+    expect(verifyChain([link], options).ok).toBe(true)
   })
 })

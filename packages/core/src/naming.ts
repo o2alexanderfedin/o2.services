@@ -18,7 +18,7 @@
 import { ed25519 } from '@noble/curves/ed25519.js'
 import { CID } from 'multiformats/cid'
 import { NotEncodableError, encodeCanonical } from './canonical/encode.ts'
-import type { CanonicalValue } from './canonical/encode.ts'
+import type { CanonicalValue, EncodeError, EncodeResult } from './canonical/encode.ts'
 import { fromHex, toHex } from './capability.ts'
 import type { PublicKeyHex } from './capability.ts'
 import { canonicalHostPatterns, describeHostListRefusal, isCanonicalHostList } from './reach-hosts.ts'
@@ -80,14 +80,22 @@ export interface NameDelegation {
  * replayed as the other. The two payloads share no field ordering and no key set.
  */
 function delegationPayloadOf(delegation: Omit<NameDelegation, 'signature'>): Uint8Array<ArrayBuffer> {
+  const encoded = encodedDelegationPayload(delegation)
+  if (!encoded.ok) throw new NotEncodableError('delegation', encoded.error)
+  return encoded.bytes
+}
+
+/**
+ * {@link delegationPayloadOf}'s bytes, or the encoder's refusal, never a throw. The verifier's
+ * half (47-GAPS B4): a delegation offered to `accept` that will not encode is refused by name.
+ */
+function encodedDelegationPayload(delegation: Omit<NameDelegation, 'signature'>): EncodeResult {
   const value: CanonicalValue = {
     root: delegation.root,
     delegate: delegation.delegate,
     expiresAt: delegation.expiresAt,
   }
-  const encoded = encodeCanonical(value)
-  if (!encoded.ok) throw new NotEncodableError('delegation', encoded.error)
-  return encoded.bytes
+  return encodeCanonical(value)
 }
 
 /** Sign a delegation with the root's private half. */
@@ -234,6 +242,17 @@ function isListOfStrings(value: unknown): value is readonly string[] {
 }
 
 function payloadOf(record: Omit<NameRecord, 'signature'>): Uint8Array<ArrayBuffer> {
+  const encoded = encodedPayload(record)
+  if (!encoded.ok) throw new NotEncodableError('name record', encoded.error)
+  return encoded.bytes
+}
+
+/**
+ * {@link payloadOf}'s bytes, or the encoder's refusal, never a throw. Signing throws on a record
+ * it cannot encode, because that record was built by the caller; `accept` refuses one by name,
+ * because it arrived from somebody else (47-GAPS B4). One value builder, so the two cannot drift.
+ */
+function encodedPayload(record: Omit<NameRecord, 'signature'>): EncodeResult {
   const value: CanonicalValue = {
     name: record.name,
     cid: record.cid,
@@ -270,9 +289,7 @@ function payloadOf(record: Omit<NameRecord, 'signature'>): Uint8Array<ArrayBuffe
     // signature verifies (47-GAPS A3).
     ...(record.wantedHosts === undefined ? {} : { wantedHosts: [...new Set(record.wantedHosts)].sort() }),
   }
-  const encoded = encodeCanonical(value)
-  if (!encoded.ok) throw new NotEncodableError('name record', encoded.error)
-  return encoded.bytes
+  return encodeCanonical(value)
 }
 
 /** Sign a name → CID mapping. */
@@ -513,6 +530,18 @@ export type ResolveFailure =
    * Refused before any other check, because every other check reads a field.
    */
   | { readonly kind: 'malformed-record'; readonly field: 'record' | 'delegation' }
+  /**
+   * 47-GAPS B4. A record, or its delegation, that the canonical encoder refuses: a non-finite
+   * `expiresAt` or `version`, or a field that is `undefined`. Its signature cannot be checked,
+   * because there are no bytes to check it over. Refused before the signature and by name,
+   * carrying the encoder's own reason, so it is never read as a forgery by the signer.
+   */
+  | {
+      readonly kind: 'not-encodable'
+      readonly name: string
+      readonly part: 'record' | 'delegation'
+      readonly error: EncodeError
+    }
   | {
       readonly kind: 'bad-host-list'
       readonly name: string
@@ -584,6 +613,12 @@ export function describeResolveFailure(failure: ResolveFailure): string {
       return failure.field === 'record'
         ? 'a name record that is not an object was offered'
         : 'a name record carries a delegation that is not an object'
+    case 'not-encodable':
+      return (
+        `"${failure.name}" carries a ${failure.part === 'record' ? 'record' : 'delegation'} the canonical ` +
+        `encoder refuses (${describeEncodeError(failure.error)}), so its signature cannot be checked; ` +
+        'this names the record, not its signer'
+      )
     case 'bad-host-list':
       return failure.problem === 'not-a-list'
         ? `"${failure.name}" has a wantedHosts that is not a list of strings`
@@ -622,6 +657,13 @@ export function describeResolveFailure(failure: ResolveFailure): string {
         `that authorised it, which lapses at ${failure.delegationExpiresAt}`
       )
   }
+}
+
+/** The encoder's refusal in words: the field's path for a non-finite number, else its detail. */
+function describeEncodeError(error: EncodeError): string {
+  return error.kind === 'non-finite-float'
+    ? `non-finite-float at ${error.path}: ${error.value}`
+    : `codec-rejected: ${error.detail}`
 }
 
 export type ResolveResult =
@@ -685,13 +727,17 @@ export class SignedNameResolver {
       return this.#refuse({ kind: 'bad-host-list', name: record.name, problem: 'not-a-list' })
     }
 
-    // Above the `try` — `payloadOf` throws `NotEncodableError` by design, and a
-    // record this package cannot encode is not a record whose signature was forged.
-    const payload = payloadOf(record)
+    // 47-GAPS B4. Above the `try`, and refused rather than thrown: a record this package cannot
+    // encode is not a record whose signature was forged, and a verifier does not throw on input
+    // somebody else sent. A type check, so before the signature, as A19 orders them.
+    const payload = encodedPayload(record)
+    if (!payload.ok) {
+      return this.#refuse({ kind: 'not-encodable', name: record.name, part: 'record', error: payload.error })
+    }
 
     let valid = false
     try {
-      valid = ed25519.verify(fromHex(record.signature), payload, fromHex(record.signer))
+      valid = ed25519.verify(fromHex(record.signature), payload.bytes, fromHex(record.signer))
     } catch {
       valid = false
     }
@@ -801,11 +847,18 @@ export class SignedNameResolver {
       return { kind: 'untrusted-root', name: record.name, root: delegation.root }
     }
 
+    // 47-GAPS B4. Encoded above the `try`. Inside it, a delegation the encoder refuses read as
+    // `bad-delegation-signature`, accusing the root of a signature nobody could check.
+    const delegationPayload = encodedDelegationPayload(delegation)
+    if (!delegationPayload.ok) {
+      return { kind: 'not-encodable', name: record.name, part: 'delegation', error: delegationPayload.error }
+    }
+
     let valid = false
     try {
       valid = ed25519.verify(
         fromHex(delegation.signature),
-        delegationPayloadOf(delegation),
+        delegationPayload.bytes,
         fromHex(delegation.root),
       )
     } catch {
