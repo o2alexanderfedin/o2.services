@@ -174,7 +174,9 @@ function payloadOf(delegation: Omit<Delegation, 'signature'>): Uint8Array<ArrayB
     expiresAt: delegation.expiresAt,
     // CAP-02. Spread-omitted, so a link without them hashes exactly as it did before they
     // existed. Sorted and de-duplicated but never validated here: verifyChain calls this above
-    // its try on unverified links, and validation belongs to signing and to the parser.
+    // its try on unverified links. Validation belongs to signing, to the parser, and to
+    // verifyChain itself: the types before this is called, the canonical rule after the
+    // signature verifies (47-GAPS A9).
     ...(delegation.hosts === undefined ? {} : { hosts: [...new Set(delegation.hosts)].sort() }),
     ...(delegation.subject === undefined ? {} : { subject: subjectValue(delegation.subject) }),
   }
@@ -357,12 +359,13 @@ export type ChainFailure =
   | { readonly kind: 'wrong-audience'; readonly expected: PublicKeyHex; readonly found: PublicKeyHex }
   | { readonly kind: 'too-deep'; readonly depth: number; readonly limit: number }
   /**
-   * 47-GAPS A9. A link whose field has a type `payloadOf` cannot hash: `abilities` not a list of
-   * strings, `hosts` not a list of strings, or `subject` not a record of strings. A chain cast
-   * from JSON can carry any of these, and each one used to throw a `TypeError` out of
-   * {@link verifyChain}. Checked before the signature, because the payload cannot be built.
+   * 47-GAPS A9 and A19. A link that is not a record (`field: 'link'`), or whose field has a type
+   * `payloadOf` cannot hash: `abilities` not a list of strings, `hosts` not a list of strings,
+   * or `subject` not a record of strings. A chain cast from JSON can carry any of these, and
+   * each one used to throw a `TypeError` out of {@link verifyChain}. Checked before the
+   * signature, because the payload cannot be built.
    */
-  | { readonly kind: 'malformed-link'; readonly index: number; readonly field: 'abilities' | 'hosts' | 'subject' }
+  | { readonly kind: 'malformed-link'; readonly index: number; readonly field: 'link' | 'abilities' | 'hosts' | 'subject' }
   /**
    * 47-GAPS A9. A link that verifies but whose reach scope no constructor would have signed:
    * `hosts` not in canonical form, `subject` not exactly one of `moduleCid` or `publisher` with a
@@ -428,7 +431,9 @@ export function describeFailure(failure: ChainFailure): string {
     case 'too-deep':
       return `chain carries ${failure.depth} links, more than the ${failure.limit} allowed`
     case 'malformed-link':
-      return `link ${failure.index} has a ${failure.field} field of the wrong type, so it cannot be verified`
+      return failure.field === 'link'
+        ? `link ${failure.index} is not a record, so it cannot be verified`
+        : `link ${failure.index} has a ${failure.field} field of the wrong type, so it cannot be verified`
     case 'bad-reach-scope':
       return failure.problem === 'without-reach'
         ? `link ${failure.index} carries ${failure.field} without the "reach" ability`
@@ -494,11 +499,16 @@ function reachScopeRefusal(
 /**
  * Verify a delegation chain end to end.
  *
- * Checks, in order, that: the chain is non-empty; link 0 is issued by the owner; each
- * link is issued by the previous link's audience; every signature is valid; nothing
- * has expired; every link is scoped to this owner; the requested ability survives to
- * the end; and any link past the first was re-delegated by someone actually granted
- * `delegate`.
+ * Checks, in order, that: the chain is a non-empty list; every link is a record; link 0 is
+ * issued by the owner; each link is issued by the previous link's audience; every link is
+ * scoped to this owner; every field the signature covers has a type it can be hashed from;
+ * every signature is valid; every reach scope is canonical and rides on a link with
+ * `'reach'`; nothing has expired; the requested ability survives to the end; and any link
+ * past the first was re-delegated by someone actually granted `delegate`.
+ *
+ * Refuses rather than throws on a chain cast from JSON (47-GAPS A9, A19), with one
+ * documented exception: a field the canonical encoder cannot encode, such as a non-finite
+ * `expiresAt`, throws `NotEncodableError` from `payloadOf` (see the comment there).
  */
 export function verifyChain(chain: readonly Delegation[], options: VerifyOptions): ChainResult {
   const fail = (failure: ChainFailure): ChainResult => ({
@@ -507,7 +517,9 @@ export function verifyChain(chain: readonly Delegation[], options: VerifyOptions
     reason: describeFailure(failure),
   })
 
-  if (chain.length === 0) return fail({ kind: 'empty-chain' })
+  // 47-GAPS A19. A value that is not a list is no chain at all, and `chain.length` and
+  // `chain.reduce` would throw on it (or, for `{}`, read `undefined` and skip the loop).
+  if (!Array.isArray(chain) || chain.length === 0) return fail({ kind: 'empty-chain' })
 
   // Before any signature work: the length is attacker-supplied, and this is the cheapest
   // possible refusal. See MAX_CHAIN_DEPTH for why the bound exists and how it was sited.
@@ -519,6 +531,9 @@ export function verifyChain(chain: readonly Delegation[], options: VerifyOptions
 
   for (let i = 0; i < chain.length; i++) {
     const link = chain[i] as Delegation
+
+    // 47-GAPS A19. Before the first field read: `link.issuer` throws on a `null` link.
+    if (typeof link !== 'object' || link === null) return fail({ kind: 'malformed-link', index: i, field: 'link' })
 
     if (link.issuer !== expectedIssuer) {
       return fail(

@@ -568,9 +568,11 @@ describe('CAP-03 - a module declares the hosts it wants', () => {
 
   it('[47-GAPS A2] validates an xn-- label as Punycode by decoding it and encoding it back, with no engine table', () => {
     // Every row is a literal, not a call to `node:url`, because this file also runs on the
-    // browser lane. Each "decodes to" note was read from Node 24's `node:punycode` and
-    // `url.domainToUnicode` on 2026-11-20, which agree with every row except the two marked
-    // as the named limit.
+    // browser lane. Cross-checked on 2026-11-21 against Node 24, label by label: every "decodes
+    // to" note is what `node:punycode`'s `decode` returns, and every row refused here either
+    // throws in `node:punycode` or is left unchanged by `url.domainToUnicode`. The reverse does
+    // not hold: `domainToUnicode` also leaves `xn--6a`, `xn--dn32g` and `xn--a-ecp` unchanged,
+    // and this table accepts them. Those three rows are the named limit (47-GAPS B3).
     const rows: readonly (readonly [string, 'ok' | HostListRefusal['kind'], string])[] = [
       ['xn--bcher-kva.example', 'ok', 'decodes to bücher'],
       ['xn--mnchen-3ya.de', 'ok', 'decodes to münchen'],
@@ -579,15 +581,16 @@ describe('CAP-03 - a module declares the hosts it wants', () => {
       ['xn--de-jg4avhby1noc0d.com', 'ok', 'basic code points and inserted ones mixed'],
       ['xn--bcher-kva.xn--fiqs8s', 'ok', 'two A-labels in one name'],
       ['*.xn--fiqs8s.cn', 'ok', 'an A-label under a wildcard'],
-      ['xn--6a.example', 'ok', 'decodes to U+00A0, the first code point past the C1 range'],
+      ['xn--6a.example', 'ok', 'decodes to U+00A0, the first code point past the C1 range (IDNA disallows it: the named limit)'],
       ['xn--a.example', 'bad-a-label', 'decodes to U+0080, a C1 control'],
       ['xn--5a.example', 'bad-a-label', 'decodes to U+009F, the last C1 control'],
       ['xn--abc.example', 'bad-a-label', 'decodes to U+0082 U+0081 U+0080'],
       ['*.xn--a.example', 'bad-a-label', 'a C1 control under a wildcard'],
       ['xn--bcher-kva9.example', 'bad-a-label', 'ends inside a digit run'],
-      ['xn---x.example', 'bad-a-label', 'a leading "-" read as a digit, then the run ends inside a digit'],
-      ['xn---a.example', 'bad-a-label', 'a leading "-" read as a digit, in a run that ends'],
-      ['xn--zzzzzzzzzzzz.example', 'bad-a-label', 'overflows'],
+      ['xn---x.example', 'bad-a-label', 'a leading "-" where a digit belongs; without that check, the run ends inside a digit'],
+      ['xn---a.example', 'bad-a-label', 'a leading "-" where a digit belongs; without that check, it decodes and fails the round trip'],
+      ['xn--zzzzzzzzzzzz.example', 'bad-a-label', 'ends inside a digit run, after three complete ones'],
+      ['xn--99999999.example', 'bad-a-label', 'overflows first (node:punycode: "Overflow: input needs wider integers")'],
       ['xn--ib9b.example', 'bad-a-label', 'decodes to U+D800, a surrogate'],
       ['xn--zy0c.example', 'bad-a-label', 'decodes to U+DFFF, a surrogate'],
       ['xn--en32g.example', 'bad-a-label', 'decodes to U+110000, past the last code point'],
@@ -810,6 +813,36 @@ describe('CAP-03 - a module declares the hosts it wants', () => {
       } catch (error) {
         got = `threw ${String(error)}`
       }
+      return got === expected ? [] : [`${name}: got ${got}, expected ${expected}`]
+    })
+    expect(wrong).toEqual([])
+  })
+
+  it('[47-GAPS A19] refuses a record or a delegation that is not an object, by name and without throwing', async () => {
+    const cid = await cidFor('not-an-object')
+    const record = signName(seed, { name: 'object', cid, version: 1, expiresAt: LATER })
+    const signer = record.signer
+    const verdictOf = (offered: unknown): string => {
+      try {
+        const result = new SignedNameResolver([signer]).accept(offered as NameRecord, NOW)
+        return result.ok ? 'ok' : result.failure.kind === 'malformed-record' ? `malformed-record ${result.failure.field}` : result.failure.kind
+      } catch (error) {
+        return `threw ${String(error)}`
+      }
+    }
+    expect(verdictOf(record)).toBe('ok')
+    const rows: readonly (readonly [string, unknown, string])[] = [
+      ['null', null, 'malformed-record record'],
+      ['a string', 'object', 'malformed-record record'],
+      ['a list', [record], 'malformed-record record'],
+      ['delegation null', { ...record, delegation: null }, 'malformed-record delegation'],
+      ['delegation a string', { ...record, delegation: 'root' }, 'malformed-record delegation'],
+      ['delegation a list', { ...record, delegation: [] }, 'malformed-record delegation'],
+      // From a signer that is not an anchor, so `#authorise` reads the delegation first.
+      ['delegation null under a delegate', { ...record, signer: toHex(ed25519.getPublicKey(new Uint8Array(32).fill(32))), delegation: null }, 'malformed-record delegation'],
+    ]
+    const wrong = rows.flatMap(([name, offered, expected]) => {
+      const got = verdictOf(offered)
       return got === expected ? [] : [`${name}: got ${got}, expected ${expected}`]
     })
     expect(wrong).toEqual([])

@@ -507,6 +507,12 @@ export type ResolveFailure =
    * `without-network-reach` are refused after the signature verifies, so a host altered after
    * signing still reads as `bad-signature` and not as a format fault.
    */
+  /**
+   * 47-GAPS A19. A record that is not an object, or whose `delegation` is present and is not
+   * one. Either used to throw a `TypeError` out of `accept`, reading `signer` or `delegate`.
+   * Refused before any other check, because every other check reads a field.
+   */
+  | { readonly kind: 'malformed-record'; readonly field: 'record' | 'delegation' }
   | {
       readonly kind: 'bad-host-list'
       readonly name: string
@@ -574,6 +580,10 @@ export function describeResolveFailure(failure: ResolveFailure): string {
       return `"${failure.name}" expired at ${failure.expiresAt}, now ${failure.now}`
     case 'rollback':
       return `"${failure.name}" offered version ${failure.offered}, but ${failure.have} is already known`
+    case 'malformed-record':
+      return failure.field === 'record'
+        ? 'a name record that is not an object was offered'
+        : 'a name record carries a delegation that is not an object'
     case 'bad-host-list':
       return failure.problem === 'not-a-list'
         ? `"${failure.name}" has a wantedHosts that is not a list of strings`
@@ -652,6 +662,16 @@ export class SignedNameResolver {
 
   /** Offer a record. Accepted only if it verifies against a pinned anchor. */
   accept(record: NameRecord, now: number): ResolveResult {
+    // 47-GAPS A19. Before any field is read, for a record cast from JSON.
+    const offered: unknown = record
+    if (typeof offered !== 'object' || offered === null || Array.isArray(offered)) {
+      return this.#refuse({ kind: 'malformed-record', field: 'record' })
+    }
+    const delegation: unknown = record.delegation
+    if (delegation !== undefined && (typeof delegation !== 'object' || delegation === null || Array.isArray(delegation))) {
+      return this.#refuse({ kind: 'malformed-record', field: 'delegation' })
+    }
+
     // Who is allowed to have signed this — either the signer IS a pinned anchor, or it holds a
     // delegation from one. Kept as its own method so the record-integrity checks below read as
     // one sequence rather than being split around an authority branch.

@@ -532,6 +532,9 @@ describe('CAP-02 - an operator grants reach through an ordinary delegation', () 
     expect(verdictOf(handSigned(['reach'], { hosts: ['api.example.com'], subject: { moduleCid: MODULE } }))).toBe('ok')
 
     const rows: readonly (readonly [string, unknown, string])[] = [
+      // 47-GAPS A19: the link itself is not a record. Each threw a TypeError reading `issuer`.
+      ['link null', null, 'malformed-link link'],
+      ['link a string', 'link', 'malformed-link link'],
       // Cast from JSON. The first four threw a TypeError out of verifyChain before the fix.
       ['subject null', { ...good, subject: null }, 'malformed-link subject'],
       ['subject a string', { ...good, subject: MODULE }, 'malformed-link subject'],
@@ -564,6 +567,22 @@ describe('CAP-02 - an operator grants reach through an ordinary delegation', () 
       return got === expected ? [] : [`${name}: got ${got}, expected ${expected}`]
     })
     expect(wrong).toEqual([])
+
+    // 47-GAPS A19: a chain that is not a list. `null` threw reading `length`. `{}` read its
+    // length as `undefined`, skipped the loop with no link checked, and then either failed the
+    // audience check or, when the owner key IS the audience, threw from `chain.reduce`.
+    const selfAudience = { ...reachOptions, ownerKey: node.pub }
+    const notAList = [null, {}, 'chain', 7].flatMap((chain) => [reachOptions, selfAudience].flatMap((options) => {
+      let got: string
+      try {
+        const result = verifyChain(chain as never, options)
+        got = result.ok ? 'ok' : result.failure.kind
+      } catch (error) {
+        got = `threw ${String(error)}`
+      }
+      return got === 'empty-chain' ? [] : [`${JSON.stringify(chain)} (owner ${options.ownerKey === node.pub ? 'is' : 'is not'} the audience): got ${got}`]
+    }))
+    expect(notAList).toEqual([])
   })
 
   it('refuses a link whose hosts or subject were altered, added or stripped after signing, as bad-signature', () => {
