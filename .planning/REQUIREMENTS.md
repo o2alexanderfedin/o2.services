@@ -2270,6 +2270,25 @@ are taken rather than guessed at in advance.
       StackBlitz one is `o2alexanderfedin/o2-webcontainer`) live outside this repository. The
       acceptance criteria are #61's, with rule 2 replaced by CAP-04.
       *(Opened 2026-11-20, Phase 47, by owner choice.)*
+- [ ] **NET-16**: Every fabric and app message is **length-prefixed**. The receiver checks the
+      declared length against `MAX_INBOUND_MESSAGE_BYTES` **before** reading the body, and refuses
+      an oversized message by name. A stream that ends before the declared length is refused as
+      truncated, never delivered as complete. This holds on every transport, relayed or direct,
+      and on any libp2p version, because the bound is this project's and not the library's. The
+      framing ships under a new protocol version. A node offers both versions while the old one is
+      retired, and redeploying the hosted node is a separately triggered gate. The defect this
+      closes is our own: a message boundary of "the stream ended" makes any cut look complete
+      (`.planning/debug/2026-08-31-libp2p-bump-truncates-an-oversized-message.md`, amended
+      2026-09-02).
+      *(Opened 2026-11-21, Phase 47.1, by owner ruling: "sticking to limitations of the old lib
+      is not a smart move".)*
+- [ ] **NET-17**: The js-libp2p family moves to its **latest** releases together, `@libp2p/crypto`
+      5.2.0 included, with zero duplicated family members at typecheck. It is gated by
+      `transport-bounds.node.test.ts` green on a quiet host, with the 8 MiB + 1 probe refused by
+      name and never passed on. The node, browser and e2e lanes are each green, run separately.
+      `@libp2p/crypto` 5.1.22 (`dbfc59f3`) closed GHSA-rvfr-cqwq-rc4j beforehand, so this
+      requirement is about staying current, not about that advisory (#64).
+      *(Opened 2026-11-21, Phase 47.1.)*
 
 
 ---
@@ -2365,6 +2384,8 @@ sentence corrects — and a bare `:NNN` shorthand is a reading of its own date, 
 | CAP-05 | Phase 47 — Who May Grant Network Reach, and What Its Results Can Prove | Not started |
 | APP-01 | Phase 47 — Who May Grant Network Reach, and What Its Results Can Prove | Not started |
 | APP-02 | Phase 47 — Who May Grant Network Reach, and What Its Results Can Prove | Not started |
+| NET-16 | Phase 47.1 — Length-prefixed framing with our own size bound, then the libp2p family at latest | Not started |
+| NET-17 | Phase 47.1 — Length-prefixed framing with our own size bound, then the libp2p family at latest | Not started |
 | DATA-01 | Phase 1 — Portable Kernel & Loopback Map Slice | Done |
 | DATA-02 | Phase 3 — Browser Tier & Backbone Relay | Done |
 | DATA-03 | Phase 12 — Sovereignty-Pinned Placement | Done — `ShardSpec`/`Task.label`/`ownerId` carry the label through `submitJob`'s one placement path (`planPlacement`/`eligibleNodes`); proven under load pressure both in-process (12-02) and across three real `bin/agent.ts` operating-system processes (12-03) |

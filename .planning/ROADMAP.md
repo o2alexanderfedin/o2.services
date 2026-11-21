@@ -3141,3 +3141,32 @@ Plans:
 
 **Cross-cutting constraints:** <!-- gsd:generated -->
 - Every plant was restored by surgical inverse and verified with cmp; the commit touches only mutation-ledger.ts
+
+### Phase 47.1: Length-prefixed framing with our own size bound, then the libp2p family at latest (INSERTED)
+
+**Goal:** A node's message bound is this project's own, on every transport and every libp2p
+version. Then the libp2p family moves to latest, with that bound measured, not feared. Inserted
+2026-11-21 by owner ruling, to run **before Phase 47 resumes at 47-11**: Phase 47's remaining
+plans then build on the new framing and the current family, and nothing is redone afterwards.
+**Requirements**: NET-16, NET-17
+**Depends on:** Phase 47 plans 47-01..47-10 (executed); Phase 47 resumes after this phase
+**Success Criteria** (what must be TRUE):
+  1. A message whose declared length exceeds `MAX_INBOUND_MESSAGE_BYTES` is refused by name
+     before its body is read. A watched plant shows the refusal comes from this project's reader,
+     not from the transport.
+  2. A stream cut before its declared length is refused as truncated, on a direct connection and
+     on a relayed one that hits the Circuit Relay data cut. The 63 KiB and 64 KiB relayed readings
+     that used to arrive as "complete" now arrive as named truncations.
+  3. The new framing ships under a new protocol version. A node offers the old and new versions,
+     and an old-only peer still interoperates until retirement. No hosted node is redeployed by
+     this phase; that stays a separately triggered gate.
+  4. The libp2p family is at latest, `@libp2p/crypto` 5.2.0 included, and `npm ls` shows one copy
+     of `@libp2p/interface`. `tsc` exits 0.
+  5. `transport-bounds.node.test.ts` is green on a quiet host across repeated runs, with the
+     8 MiB + 1 probe refused by name. The node, browser and e2e lanes are green, each run
+     separately and read directly.
+  6. The 2026-08-31 debug note is closed with its readings, and #64 is closed.
+**Plans:** 0 plans
+
+Plans:
+- [ ] TBD (run /gsd-plan-phase 47.1 to break down)

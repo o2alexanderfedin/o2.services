@@ -471,11 +471,11 @@ last_activity: >-
   conversation -- his ruling was "as soon as we implement this, we continue discussing the next
   step". Full node lane read directly, EXIT=0, 271 files / 3925 cases.
 progress:
-  total_phases: 2
+  total_phases: 3
   completed_phases: 1
   total_plans: 31
-  completed_plans: 6
-  percent: 50
+  completed_plans: 16
+  percent: 33
 ---
 
 <!--
@@ -1194,6 +1194,13 @@ that straggler-dominated distributions have meaningless means.
 ## Accumulated Context
 
 ### Roadmap Evolution
+
+- **Phase 47.1 inserted 2026-11-21** — *Length-prefixed framing with our own size bound, then the
+  libp2p family at latest* (NET-16, NET-17). Owner ruling: "sticking to limitations of the old lib
+  is not a smart move." It runs after Phase 47's plans 47-01..47-10 and the gap-closure pass, and
+  before 47-11. `phase.insert` again put the checklist line into the v2.0 list, and it was removed
+  by hand. `@libp2p/crypto` was already pinned at 5.1.22 (`dbfc59f3`), which closed
+  GHSA-rvfr-cqwq-rc4j without moving the family.
 
 - **Phase 47 added 2026-11-20** — *Who May Grant Network Reach, and What Its Results Can
   Prove.* This phase takes the three items that Phase 46 recorded as unfixed: who may sign a
