@@ -626,13 +626,13 @@ describe('reduceJob names what it could not do, rather than presenting a partial
       expect(result.reason).toContain('shard 1')
     })
 
-    it('still reports an insufficient shard 0 exactly as before', async () => {
-      // A pin, not a proof: this case is green with or without the network-attested branch.
-      await expect(reduceJob(jobWith([insufficient(0)]), opts())).resolves.toEqual({
-        ok: false,
-        reason: 'no agreed shard produced a partial',
-      })
-    })
+    // 47-GAPS A11, 2026-11-21: the case `still reports an insufficient shard 0 exactly as before`
+    // is deleted, because it proved nothing. The branch reads only `network-attested`, so no job
+    // without such a shard can turn red when the branch is removed; the case above is the one
+    // that can, and does. What the deleted case could carry is that the branch does not fire on
+    // other classes, and two existing cases carry that: with the branch planted to fire on
+    // `!== 'agreed'`, `refuses a job in which no shard agreed` and `names every partition it
+    // skipped` both went red.
   })
 })
 
