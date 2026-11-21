@@ -66,6 +66,7 @@
  * composed sentence when it did and the module wrote no index.
  */
 
+import { isCanonicalHostList } from '@o2/core'
 import { KERNEL_RECORD, KERNEL_TRUST_ANCHOR, PI_RECORD, kernelBytes, piKernelBytes } from '@o2/demo'
 import { REGIONS } from '../../src/demo-regions.ts'
 import type { Region } from '../../src/demo-regions.ts'
@@ -171,6 +172,19 @@ export interface ByoForm {
    */
   readonly sovereign: boolean
   readonly ownerId: string
+  /**
+   * 47-GAPS A21. The record's reach declaration, as the form holds it: a checkbox and one text
+   * input of host patterns separated by commas or white space. Both are inside the signature, so
+   * a declaring record entered without them is refused as `bad-signature`. Optional on the form:
+   * a record that declares nothing leaves the checkbox clear and the list empty.
+   */
+  readonly wantsNetworkReach: boolean
+  readonly wantedHosts: string
+}
+
+/** The host list the form holds, split on commas and white space. Empty when nothing is typed. */
+function hostsOf(form: ByoForm): readonly string[] {
+  return form.wantedHosts.split(/[\s,]+/).filter((entry) => entry !== '')
 }
 
 /**
@@ -189,6 +203,8 @@ export const DEFAULT_FORM: ByoForm = {
   signature: KERNEL_RECORD.signature,
   sovereign: false,
   ownerId: '',
+  wantsNetworkReach: false,
+  wantedHosts: '',
 }
 
 /** Y1 — the anchor `start()` pins when none is supplied. */
@@ -270,6 +286,29 @@ export function validity(form: ByoForm): Validity {
     }
   }
 
+  // 47-GAPS A21. The reach pair, validated through 47-02's canonical form and never repaired:
+  // a record's signature covers the list exactly as signed, and `signName` signs only a canonical
+  // one, so a list that is not canonical cannot be a genuine record's. The decoder `runJob`
+  // reads through refuses the same two shapes; the form names them first. Digit-free, so the
+  // entry itself is not echoed.
+  const hosts = hostsOf(form)
+  if (hosts.length > 0 && !form.wantsNetworkReach) {
+    return {
+      ok: false,
+      missing: ['wanted hosts'],
+      reason:
+        'Not dispatchable — the record lists wanted hosts but does not declare network reach, and no signed record has that shape.',
+    }
+  }
+  if (hosts.length > 0 && !isCanonicalHostList(hosts)) {
+    return {
+      ok: false,
+      missing: ['wanted hosts'],
+      reason:
+        'Not dispatchable — the wanted hosts are not in canonical form (lower-case host names, sorted, no duplicates), and a record whose list is not canonical is refused rather than repaired.',
+    }
+  }
+
   // Two spellings of one fact are two things that can disagree; the form refuses the
   // disagreement rather than picking one of them on the visitor's behalf.
   if (form.cid.trim() !== form.moduleCid.trim()) {
@@ -306,8 +345,8 @@ export function recordOf(form: ByoForm): TabNameRecord {
   // about what this page knows, and the narrower rule is no harder to write.
   //
   // A visitor pasting a *third-party delegated* record cannot express its warrant here — the
-  // form is nine strings and a checkbox, and a delegation is four more fields nobody has asked
-  // for. Such a record is refused by name (`untrusted-signer`, naming the delegate) rather
+  // form is nine strings and a checkbox (ten and two since 47-GAPS A21 added the reach pair),
+  // and a delegation is four more fields nobody has asked for. Such a record is refused by name (`untrusted-signer`, naming the delegate) rather
   // than hanging, which is this surface's contract. `validity` is where the parse would go.
   //
   // **One rule and no override.** An earlier version also honoured a `delegation` carried on
@@ -316,6 +355,10 @@ export function recordOf(form: ByoForm): TabNameRecord {
   // set is a branch that cannot be exercised, so it is gone rather than left looking optional.
   const bundled = KERNEL_RECORD.delegation
   const warrant = bundled !== undefined && bundled.delegate === signer ? bundled : undefined
+  // 47-GAPS A21. Carried as entered, in the order entered: `validity` has already refused a list
+  // that is not canonical, so this is the list the record was signed over. Spread-omitted when
+  // absent, as `payloadOf` hashes them, so a record declaring nothing is unchanged.
+  const hosts = hostsOf(form)
   return {
     name: form.name.trim(),
     cid: form.cid.trim(),
@@ -324,6 +367,8 @@ export function recordOf(form: ByoForm): TabNameRecord {
     signer,
     signature: form.signature.trim(),
     ...(warrant === undefined ? {} : { delegation: warrant }),
+    ...(form.wantsNetworkReach ? { wantsNetworkReach: true as const } : {}),
+    ...(hosts.length === 0 ? {} : { wantedHosts: hosts }),
   }
 }
 

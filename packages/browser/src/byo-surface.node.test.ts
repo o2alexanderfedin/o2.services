@@ -1,9 +1,12 @@
+import { ed25519 } from '@noble/curves/ed25519.js'
+import { SignedNameResolver, signName, toHex } from '@o2/core'
 import type { EgressManifest } from '@o2/net'
 import { describe, expect, it } from 'vitest'
-import { DEFAULT_FORM, format, recordOf } from '../demo/surfaces/byo.ts'
-import type { ByoState } from '../demo/surfaces/byo.ts'
+import { DEFAULT_FORM, format, recordOf, validity } from '../demo/surfaces/byo.ts'
+import type { ByoForm, ByoState } from '../demo/surfaces/byo.ts'
 import { KERNEL_RECORD } from '@o2/demo'
 import { REGIONS } from './demo-regions.ts'
+import { nameRecordFromTab } from './tab-api.ts'
 import type { TabJobReport } from './tab-api.ts'
 
 /**
@@ -214,4 +217,97 @@ describe('#4 — recordOf recovers the delegation the form cannot carry', () => 
     expect('delegation' in foreign).toBe(false)
   })
 
+})
+
+/**
+ * 47-GAPS A21. The form could not express a declaring record: `recordOf` built nine fields and
+ * dropped `wantsNetworkReach` and `wantedHosts`, so a declaring record entered there was refused
+ * as `bad-signature` by every executor. The page pins an anchor whose private half nobody holds,
+ * so this lane signs with a fixture key and pins it, then reads the record exactly as `runJob`
+ * does: `nameRecordFromTab`, then `SignedNameResolver.accept`.
+ */
+describe('A21 — the bring-your-own form carries a reach declaration into the signed record', () => {
+  // Seed 54: distinct from every other fixture key in the repository (the list in
+  // demo-byo.e2e.test.ts ends at 53), so a mixed-up key reads untrusted-signer, not a pass.
+  const priv = new Uint8Array(32).fill(54)
+  const pub = toHex(ed25519.getPublicKey(priv))
+  const NOW = 1_800_000_000_000
+  const signed = signName(priv, {
+    name: 'byo-reacher',
+    cid: KERNEL_RECORD.cid,
+    version: 1,
+    expiresAt: NOW + 60_000,
+    wantsNetworkReach: true,
+    wantedHosts: ['*.cdn.example.org', 'api.example.org'],
+  })
+  const form = (overrides: Partial<ByoForm> = {}): ByoForm => ({
+    ...DEFAULT_FORM,
+    name: signed.name,
+    cid: signed.cid.toString(),
+    moduleCid: signed.cid.toString(),
+    version: String(signed.version),
+    expiresAt: String(signed.expiresAt),
+    signer: signed.signer,
+    signature: signed.signature,
+    wantsNetworkReach: true,
+    wantedHosts: '*.cdn.example.org, api.example.org',
+    ...overrides,
+  })
+  const verdictOf = (entered: ByoForm): string => {
+    const decoded = nameRecordFromTab(recordOf(entered))
+    if (decoded === null) return 'decoder refused'
+    const verdict = new SignedNameResolver([pub]).accept(decoded, NOW)
+    return verdict.ok ? 'accepted' : verdict.failure.kind
+  }
+
+  it('accepts a declaring record entered through the form, as declaring', () => {
+    expect(validity(form())).toEqual({ ok: true })
+    const record = recordOf(form())
+    expect(record.wantsNetworkReach).toBe(true)
+    expect(record.wantedHosts).toEqual(['*.cdn.example.org', 'api.example.org'])
+    expect(verdictOf(form())).toBe('accepted')
+    // One space or a newline separates entries as well as a comma does.
+    expect(verdictOf(form({ wantedHosts: '*.cdn.example.org\napi.example.org' }))).toBe('accepted')
+  })
+
+  it('refuses, by name and before dispatch, a list that is not canonical or has no declaration', () => {
+    const reordered = validity(form({ wantedHosts: 'api.example.org, *.cdn.example.org' }))
+    expect(reordered.ok).toBe(false)
+    if (!reordered.ok) {
+      expect(reordered.missing).toEqual(['wanted hosts'])
+      expect(reordered.reason).toContain('not in canonical form')
+      expect(reordered.reason).not.toMatch(/\d/)
+    }
+    const upper = validity(form({ wantedHosts: 'API.example.org' }))
+    expect(upper.ok).toBe(false)
+    const undeclared = validity(form({ wantsNetworkReach: false }))
+    expect(undeclared.ok).toBe(false)
+    if (!undeclared.ok) {
+      expect(undeclared.missing).toEqual(['wanted hosts'])
+      expect(undeclared.reason).toContain('does not declare network reach')
+      expect(undeclared.reason).not.toMatch(/\d/)
+    }
+  })
+
+  it('leaves a record that declares nothing exactly as it was, with no reach key', () => {
+    const plain = recordOf(DEFAULT_FORM)
+    expect('wantsNetworkReach' in plain).toBe(false)
+    expect('wantedHosts' in plain).toBe(false)
+    // Declaring with no host list is a shape a signer may produce, and the form allows it.
+    const bare = signName(priv, { name: 'bare', cid: KERNEL_RECORD.cid, version: 1, expiresAt: NOW + 60_000, wantsNetworkReach: true })
+    const entered = form({ name: 'bare', signature: bare.signature, wantedHosts: '' })
+    expect(validity(entered)).toEqual({ ok: true })
+    expect('wantedHosts' in recordOf(entered)).toBe(false)
+    expect(verdictOf(entered)).toBe('accepted')
+  })
+
+  it('reads the pre-fix form as the refusal A21 recorded', () => {
+    // The record as the form built it before A21: both reach fields dropped. The signature
+    // covers them, so the record is refused as bad-signature rather than run as non-declaring.
+    const { wantsNetworkReach: _w, wantedHosts: _h, ...stripped } = recordOf(form())
+    const decoded = nameRecordFromTab(stripped)
+    expect(decoded).not.toBeNull()
+    const verdict = new SignedNameResolver([pub]).accept(decoded as NonNullable<typeof decoded>, NOW)
+    expect(verdict.ok ? 'accepted' : verdict.failure.kind).toBe('bad-signature')
+  })
 })

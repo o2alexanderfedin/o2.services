@@ -97,6 +97,8 @@ interface ByoHook {
   readonly partitions: readonly number[]
   readonly agreeing: readonly (readonly string[])[]
   readonly replicas: readonly number[]
+  /** 47-GAPS A20: each shard's verification class, as `TabJobReport.statuses`. */
+  readonly statuses: readonly string[]
   readonly verificationMultiplier: number
   readonly fetched: number
   readonly rejected: number
@@ -256,6 +258,9 @@ async function restoreDefaults(page: Page): Promise<void> {
   await page.fill('#byo-record-signature', KERNEL_RECORD.signature)
   await page.uncheck('#byo-sovereign')
   await page.fill('#byo-owner-id', '')
+  // 47-GAPS A21's reach pair, back to a record that declares nothing.
+  await page.uncheck('#byo-wants-network-reach')
+  await page.fill('#byo-wanted-hosts', '')
 }
 
 beforeAll(async () => {
@@ -366,6 +371,7 @@ describe('bring your own — the record is required, and the refusal is read rat
             .map((input) => [input.id, input.value]),
         ),
         sovereignChecked: (document.getElementById('byo-sovereign') as HTMLInputElement).checked,
+        reachChecked: (document.getElementById('byo-wants-network-reach') as HTMLInputElement).checked,
       }
     })
 
@@ -380,7 +386,8 @@ describe('bring your own — the record is required, and the refusal is read rat
     expect(shape.placeholders, 'a placeholder is standing in for a label').toEqual([])
     // A floor: an empty input set would satisfy both of the above. Nine as of 2026-08-17 —
     // the seven record fields, the owner id, and `#byo-gateway`, which AOT-05's fetch added.
-    expect(Object.keys(shape.values).length).toBe(9)
+    // Ten as of 2026-11-21: 47-GAPS A21 added `#byo-wanted-hosts` (its checkbox is not counted).
+    expect(Object.keys(shape.values).length).toBe(10)
 
     // **One primary, and now exactly one secondary — changed 2026-08-17 from "no other button
     // at all", and the reason the sentence changed is worth keeping.** It read that way so P5
@@ -413,6 +420,9 @@ describe('bring your own — the record is required, and the refusal is read rat
     // carries the argument; this line is what stops one being added quietly.
     expect(shape.values['byo-gateway']).toBe('')
     expect(shape.sovereignChecked).toBe(false)
+    // 47-GAPS A21: the form opens on a record that declares nothing.
+    expect(shape.values['byo-wanted-hosts']).toBe('')
+    expect(shape.reachChecked).toBe(false)
 
     // Y1, on screen and equal to the anchor a stock tab pins.
     const regions = await byoRegions(tabA)
@@ -1053,4 +1063,110 @@ describe('bring your own — a module pulled from a gateway, verified, and refus
     // cannot overwrite what a visitor was told about where the module came from.
     expect(await tabC.textContent('#byo-fetch')).toContain('and verified them against')
   }, 900_000)
+})
+
+/**
+ * 47-GAPS A21 — a declaring record entered through the form, run, and reported as declaring.
+ *
+ * The page pins an anchor whose private half nobody holds, so no harness can sign a record
+ * this page would accept, and an unpinned signer reads `untrusted-signer` whether or not the
+ * reach fields arrive. So this tab is restarted once, through `window.o2.start`, pinning a key
+ * this harness holds: one named intervention, the same one `two-tabs.e2e.test.ts` makes for
+ * every tab. Everything after it goes through the page's own inputs and its own handler.
+ *
+ * **Its own relay, and the reason was measured.** On this file's shared relay the first run
+ * found tabs A, B and C by rendezvous and placed shards on them; they pin the demo's anchor, so
+ * they refused (`not a pinned trust anchor`) while the two shards tab D ran itself came back
+ * `network-attested`. Its own relay pins the harness key and carries no other tab, so nothing
+ * here can refuse the record for its signer.
+ *
+ * Before A21 the form had no reach inputs and `recordOf` dropped both fields, so the record
+ * reached every executor without them and was refused as `bad-signature`. Now the record is
+ * read as declaring: every shard is `network-attested` and nothing is reported as a failure.
+ */
+describe('bring your own — a record that declares network reach, entered through the form', () => {
+  // Seed 55: distinct from every other fixture key in the repository (53 is this file's
+  // unpinned key, 54 is byo-surface.node.test.ts's).
+  const harnessPriv = new Uint8Array(32).fill(55)
+  const harnessPub = toHex(ed25519.getPublicKey(harnessPriv))
+  let tabD: Page
+  let soloRelay: FabricNode | undefined
+
+  afterAll(async () => {
+    await soloRelay?.stop().catch(() => {})
+  }, 120_000)
+
+  it('runs it as a declaring module, every shard network-attested and none a failure', async () => {
+    soloRelay = await FabricNode.start({
+      relayAdmission: 'admits-any-peer',
+      startReporting: 'reports-its-own-start',
+      maxReservations: 16,
+      listen: ['/ip4/127.0.0.1/tcp/0/ws'],
+      trustAnchors: [harnessPub],
+    })
+    const soloAddr = soloRelay.browserDialableAddrs[0]
+    if (soloAddr === undefined) throw new Error('the solo relay produced no browser-dialable address')
+    tabD = await openPage('d', `?relay=${encodeURIComponent(soloAddr)}`)
+    await tabD.waitForFunction(
+      () => document.getElementById('state')?.dataset['tone'] === 'live',
+      null,
+      { timeout: 120_000 },
+    )
+    await tabD.evaluate(
+      async ([address, anchor]) => {
+        await window.o2.stop()
+        await window.o2.start({
+          relayAddrs: [address as string],
+          blockstoreName: 'o2-byo-reach',
+          trustAnchors: [anchor as string],
+        })
+      },
+      [soloAddr, harnessPub] as const,
+    )
+    await showByo(tabD)
+
+    const declaring = signName(harnessPriv, {
+      name: 'o2-byo-reach-fixture',
+      cid: KERNEL_RECORD.cid,
+      version: 1,
+      expiresAt: Date.now() + 600_000,
+      wantsNetworkReach: true,
+      wantedHosts: ['*.cdn.example.org', 'api.example.org'],
+    })
+    await tabD.fill('#byo-module-cid', KERNEL_RECORD.cid.toString())
+    await tabD.fill('#byo-record-name', declaring.name)
+    await tabD.fill('#byo-record-cid', declaring.cid.toString())
+    await tabD.fill('#byo-record-version', String(declaring.version))
+    await tabD.fill('#byo-record-expires', String(declaring.expiresAt))
+    await tabD.fill('#byo-record-signer', declaring.signer)
+    await tabD.fill('#byo-record-signature', declaring.signature)
+    await tabD.check('#byo-wants-network-reach')
+    await tabD.fill('#byo-wanted-hosts', '*.cdn.example.org, api.example.org')
+
+    const elapsed = await dispatch(tabD, 600_000)
+    const hook = await byoHook(tabD)
+    process.stderr.write(
+      `[A21] ${elapsed}ms complete=${String(hook.complete)} statuses=${hook.statuses.join(',')} ` +
+        `failures=${hook.failures.map((f) => f.reason).join(' | ')}\n`,
+    )
+    expect(hook.failures).toEqual([])
+    expect(hook.complete).toBe(true)
+    expect(hook.statuses.length).toBeGreaterThan(0)
+    for (const status of hook.statuses) expect(status).toBe('network-attested')
+
+    // A20 on this surface: the rows name the class and never say agreed.
+    const regions = await byoRegions(tabD)
+    for (const row of textOf(regions, 'byo/partitions').split('\n')) expect(row).toContain('network-attested')
+    expect(await tabD.textContent('#byo-report')).toContain('Every shard answered: true')
+  }, 900_000)
+
+  it('names a host list that is not canonical before anything is dispatched', async () => {
+    await tabD.fill('#byo-wanted-hosts', 'api.example.org, *.cdn.example.org')
+    const refused = await control(tabD)
+    expect(refused.disabled).toBe(true)
+    expect(refused.reason).toContain('not in canonical form')
+    await tabD.uncheck('#byo-wants-network-reach')
+    await tabD.fill('#byo-wanted-hosts', 'api.example.org')
+    expect((await control(tabD)).reason).toContain('does not declare network reach')
+  }, 120_000)
 })

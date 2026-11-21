@@ -1250,6 +1250,23 @@
             <label for="byo-owner-id">owner id</label>
             <input class="input mono" id="byo-owner-id" name="ownerId" type="text" autocomplete="off" spellcheck="false">
           </div>
+          <!--
+            47-GAPS A21. The record's reach declaration, a checkbox and a host list. Both are
+            inside the record's signature, so a declaring record entered without them is refused
+            as `bad-signature`. The list is validated in canonical form and never repaired:
+            `surfaces/byo.ts`'s `validity` names a list that is not canonical, or one without
+            the checkbox, before anything is dispatched.
+          -->
+          <div class="field">
+            <label class="check" for="byo-wants-network-reach">
+              <input type="checkbox" id="byo-wants-network-reach" name="wantsNetworkReach">
+              <span>declares network reach — the record was signed with wantsNetworkReach</span>
+            </label>
+          </div>
+          <div class="field">
+            <label for="byo-wanted-hosts">wanted hosts</label>
+            <input class="input mono" id="byo-wanted-hosts" name="wantedHosts" type="text" autocomplete="off" spellcheck="false">
+          </div>
           <p class="card-note">
             An owner-pinned shard is placed only on a node that declares the same owner, and
             no node in this fabric declares one for a visitor — so a sovereign dispatch from
@@ -2297,6 +2314,8 @@
         signer: 'byo-record-signer',
         signature: 'byo-record-signature',
         ownerId: 'byo-owner-id',
+        // 47-GAPS A21: the reach pair's list; its checkbox is read beside `sovereign` below.
+        wantedHosts: 'byo-wanted-hosts',
       }
 
       /** Digit-free, as every string written into `#byo-validity` must be — see P2. */
@@ -2306,7 +2325,10 @@
         'Not dispatchable — this tab’s node is stopped, so there is nothing to dispatch through.'
 
       const readByoForm = () => {
-        const form = { sovereign: $('byo-sovereign').checked }
+        const form = {
+          sovereign: $('byo-sovereign').checked,
+          wantsNetworkReach: $('byo-wants-network-reach').checked,
+        }
         for (const [key, id] of Object.entries(BYO_INPUTS)) form[key] = $(id).value
         return form
       }
@@ -2319,6 +2341,7 @@
       // arriving at them.
       for (const [key, id] of Object.entries(BYO_INPUTS)) $(id).value = DEFAULT_FORM[key]
       $('byo-sovereign').checked = DEFAULT_FORM.sovereign
+      $('byo-wants-network-reach').checked = DEFAULT_FORM.wantsNetworkReach
 
       const refreshByo = () => {
         const check = byoValidity(readByoForm())
