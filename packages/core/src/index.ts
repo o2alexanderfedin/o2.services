@@ -387,6 +387,15 @@ export {
 } from './naming.ts'
 export type { NameDelegation, NameRecord, ResolveFailure, ResolveResult } from './naming.ts'
 export { isCanonicalHostList } from './reach-hosts.ts'
+// A guest's network reach, the native ABI - CAP-04. Types and the four caps only: the
+// session store and the functions reach the barrel with their first production caller.
+export {
+  MAX_FETCH_LOG_BYTES,
+  MAX_FETCH_REQUEST_BYTES,
+  MAX_FETCH_RESPONSE_BYTES,
+  MAX_FETCHES_PER_TASK,
+} from './executor/guest-fetch.ts'
+export type { FetchSession, FetchStep, GuestFetchRequest, GuestFetchResponse } from './executor/guest-fetch.ts'
 
 // Decomposable tree-reduce — MR-02 through MR-07.
 export {

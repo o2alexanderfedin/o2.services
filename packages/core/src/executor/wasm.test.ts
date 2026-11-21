@@ -23,9 +23,28 @@ import {
   moduleEchoImportingMemory,
   moduleEchoWithMemory,
   fetchRequestBytes,
+  moduleFetching,
 } from './fixtures.ts'
-import { FetchSessions } from './guest-fetch.ts'
-import type { FetchSession, FetchStep, GuestFetchRequest, GuestFetchResponse } from './guest-fetch.ts'
+import {
+  FetchSessions,
+  MAX_FETCHES_PER_TASK,
+  MAX_FETCH_LOG_BYTES,
+  MAX_FETCH_REQUEST_BYTES,
+  appendFetchLog,
+  buildFetchImports,
+  describeGuestFetchRefusal,
+  encodeGuestFetchResponse,
+  fetchLogBytes,
+  fetchRunVerdict,
+} from './guest-fetch.ts'
+import type {
+  FetchLogEntry,
+  FetchSession,
+  FetchStep,
+  GuestFetchRefusal,
+  GuestFetchRequest,
+  GuestFetchResponse,
+} from './guest-fetch.ts'
 import { WasmExecutor } from './wasm.ts'
 
 /** The fixture emits its partition index as a 4-byte little-endian byte string. */
@@ -490,5 +509,313 @@ describe('CAP-04 - a guest fetches through trap-and-replay', () => {
       expect(out.reason).toContain('instantiation failed')
       expect(out.reason).toContain('fetch')
     }
+  })
+})
+
+/** Runs `moduleBytes` for one fresh task with `session` open on it, engine calls counted. */
+async function runFetching(
+  moduleBytes: Uint8Array<ArrayBuffer>,
+  session: FetchSession,
+  options: { readonly maxOutputBytes?: number } = {},
+) {
+  const { store, moduleCid, inputCid } = await setup(moduleBytes)
+  const task: Task = { moduleCid, inputCid, partitionIndex: 0, partitionCount: 1 }
+  const sessions = new FetchSessions()
+  sessions.open(task, session)
+  const exec = new WasmExecutor({ nodeId: 'n1', blockstore: store, fetchSessions: sessions, ...options })
+  return countingEngine(() => exec.execute(task))
+}
+
+/** A valid request of exactly `total` encoded bytes: the body is sized to fit. */
+function requestOfLength(total: number): Uint8Array<ArrayBuffer> {
+  let bodyLength = Math.max(0, total - 64)
+  for (let attempt = 0; attempt < 4; attempt++) {
+    const bytes = fetchRequestBytes('https://reach.o2.test/big', bodyLength)
+    if (bytes.length === total) return bytes
+    bodyLength += total - bytes.length
+  }
+  throw new Error(`no request encodes to exactly ${total} bytes`)
+}
+
+/** A response whose encoding is exactly `total` bytes. */
+function responseOfLength(total: number): GuestFetchResponse {
+  let bodyLength = Math.max(0, total - 64)
+  for (let attempt = 0; attempt < 4; attempt++) {
+    const response = { status: 200, headers: {}, body: new Uint8Array(bodyLength) }
+    const length = encodeGuestFetchResponse(response).length
+    if (length === total) return response
+    bodyLength += total - length
+  }
+  throw new Error(`no response encodes to exactly ${total} bytes`)
+}
+
+/** One run's imports over a two-page memory holding `bytes` at 0, and the fetch call's fate. */
+function callFetchOnce(bytes: Uint8Array, log: readonly FetchLogEntry[] = [], len = bytes.length) {
+  const memory = new WebAssembly.Memory({ initial: 3, maximum: 3 })
+  new Uint8Array(memory.buffer).set(bytes, 0)
+  const built = buildFetchImports(log, () => memory)
+  let returned: number | null = null
+  let threw = false
+  try {
+    returned = built.imports.fetch(0, len)
+  } catch {
+    threw = true
+  }
+  return { ...built, memory, returned, threw }
+}
+
+const encodeValue = (value: Parameters<typeof encodeCanonical>[0]): Uint8Array<ArrayBuffer> => {
+  const encoded = encodeCanonical(value)
+  if (!encoded.ok) throw new Error('encode failed')
+  return encoded.bytes
+}
+
+describe('CAP-04 - completeness, refusal and remote outcomes, decided by the host', () => {
+  it('returns the logged response to a guest that swallows the sentinel, never its catch value', async () => {
+    // Pitfall 6a. The first run's catch_all catches the sentinel and the guest returns
+    // normally with output 7. The host discards that run from its own state and replays.
+    const { session, asked } = recordingSession(() => ({ kind: 'response', response: responseOf('one') }))
+    const { result: out, compiles, instantiates } = await runFetching(MODULE_FETCH_SWALLOWS, session)
+    expect(out.ok, out.ok ? '' : out.reason).toBe(true)
+    if (!out.ok) return
+    expect(out.output).not.toBe(7)
+    expect(out.output).toStrictEqual(responseOf('one'))
+    expect(asked).toHaveLength(1)
+    expect(compiles).toBe(1)
+    expect(instantiates).toBe(2)
+  })
+
+  it('fetches twice in call order, from one compile and three instantiations, counting every fetch', async () => {
+    const { session, asked } = recordingSession((request) => ({
+      kind: 'response',
+      response: responseOf(request.url.slice(-3)),
+    }))
+    const { result: out, compiles, instantiates } = await runFetching(MODULE_FETCHES_TWICE, session)
+    expect(out.ok, out.ok ? '' : out.reason).toBe(true)
+    if (!out.ok) return
+    expect(asked.map((r) => r.url)).toStrictEqual(['https://reach.o2.test/one', 'https://reach.o2.test/two'])
+    // The output is the second response: request 1 was answered by log entry 1, not 0.
+    expect(out.output).toStrictEqual(responseOf('two'))
+    expect(compiles).toBe(1)
+    expect(instantiates).toBe(3)
+    // fetch, fetch, fetch_read, output_write - the final run's calls, both fetches counted.
+    expect(out.hostCalls).toBe(4)
+  })
+
+  it('ends the task on a session refusal with its reason, and never runs the guest again', async () => {
+    const reason = 'not granted on n1'
+    for (const moduleBytes of [MODULE_FETCHES_ONCE, MODULE_FETCH_SWALLOWS]) {
+      const { session, asked } = recordingSession(() => ({ kind: 'refused', reason }))
+      const { result: out, instantiates } = await runFetching(moduleBytes, session)
+      expect(out.ok).toBe(false)
+      if (out.ok) return
+      expect(out.reason).toContain(reason)
+      expect(out.reason).toContain('refused-by-node')
+      expect(asked).toHaveLength(1)
+      // One run: the one that asked. The swallowing guest returned 7 from it, and that is
+      // not a result either.
+      expect(instantiates).toBe(1)
+    }
+  })
+
+  it.each([
+    ['a timeout', { error: 'timeout' }],
+    ['a network failure', { error: 'network' }],
+    ['an HTTP 404', { status: 404, headers: {}, body: new Uint8Array([0x6e, 0x6f]) }],
+  ] satisfies [string, GuestFetchResponse][])('hands %s to the guest as data, and the task completes', async (_name, response) => {
+    const { session } = recordingSession(() => ({ kind: 'response', response }))
+    const { result: out } = await runFetching(MODULE_FETCHES_ONCE, session)
+    expect(out.ok, out.ok ? '' : out.reason).toBe(true)
+    if (out.ok) expect(out.output).toStrictEqual(response)
+  })
+
+  it('ends the task request-malformed when the guest sends bytes that are not DAG-CBOR', async () => {
+    const { session, asked } = recordingSession(() => ({ kind: 'response', response: responseOf('x') }))
+    const { result: out } = await runFetching(moduleFetching([new Uint8Array([0xff, 0x00])]), session)
+    expect(out.ok).toBe(false)
+    if (!out.ok) expect(out.reason).toMatch(/^request-malformed: /)
+    expect(asked).toHaveLength(0)
+  })
+
+  it.each([
+    ['not DAG-CBOR', new Uint8Array([0xff])],
+    ['not a map', encodeValue(['https://reach.o2.test/'])],
+    ['missing url', encodeValue({ method: 'GET', headers: {}, body: new Uint8Array(0) })],
+    ['an extra key', encodeValue({ url: 'https://x.o2.test/', method: 'GET', headers: {}, body: new Uint8Array(0), extra: 1 })],
+    ['url not text', encodeValue({ url: 7, method: 'GET', headers: {}, body: new Uint8Array(0) })],
+    ['an empty method', encodeValue({ url: 'https://x.o2.test/', method: '', headers: {}, body: new Uint8Array(0) })],
+    ['a header not text', encodeValue({ url: 'https://x.o2.test/', method: 'GET', headers: { a: 1 }, body: new Uint8Array(0) })],
+    ['body not bytes', encodeValue({ url: 'https://x.o2.test/', method: 'GET', headers: {}, body: 'text' })],
+  ])('refuses a request that is %s as request-malformed, recording nothing pending', (_name, bytes) => {
+    const run = callFetchOnce(bytes)
+    expect(run.threw).toBe(true)
+    expect(run.state.pending).toBeNull()
+    expect(run.state.refusal?.kind).toBe('request-malformed')
+    expect(fetchRunVerdict(run.state).kind).toBe('refused')
+  })
+
+  it('[probe CAP-04/boundary] serves the 16th fetch in a task and refuses a 17th fetch-limit', async () => {
+    expect(MAX_FETCHES_PER_TASK).toBe(16)
+    const request = fetchRequestBytes('https://reach.o2.test/one')
+    const at = recordingSession((_r, i) => ({ kind: 'response', response: responseOf(`r${i}`) }))
+    const { result: served } = await runFetching(moduleFetching(Array(16).fill(request)), at.session)
+    expect(served.ok, served.ok ? '' : served.reason).toBe(true)
+    if (served.ok) expect(served.output).toStrictEqual(responseOf('r15'))
+    expect(at.asked).toHaveLength(16)
+
+    const past = recordingSession((_r, i) => ({ kind: 'response', response: responseOf(`r${i}`) }))
+    const { result: refused } = await runFetching(moduleFetching(Array(17).fill(request)), past.session)
+    expect(refused.ok).toBe(false)
+    if (!refused.ok) expect(refused.reason).toMatch(/^fetch-limit: /)
+    // Sixteen answered, and the seventeenth refused by the host before the session saw it.
+    expect(past.asked).toHaveLength(16)
+  })
+
+  it('[probe CAP-04/boundary] accepts a request of MAX_FETCH_REQUEST_BYTES and refuses one byte more', async () => {
+    expect(MAX_FETCH_REQUEST_BYTES).toBe(65_536)
+    const atCap = requestOfLength(MAX_FETCH_REQUEST_BYTES)
+    const overCap = requestOfLength(MAX_FETCH_REQUEST_BYTES + 1)
+    expect([atCap.length, overCap.length]).toStrictEqual([65_536, 65_537])
+
+    // At the imports, over a memory with room for both: the cap, not the bounds, decides.
+    expect(callFetchOnce(atCap).state.pending?.bytes.length).toBe(65_536)
+    expect(callFetchOnce(overCap).state.refusal).toStrictEqual({
+      kind: 'request-too-large',
+      bytes: 65_537,
+      limit: 65_536,
+    })
+
+    // And through the executor, from a guest whose memory holds either.
+    const ok = recordingSession(() => ({ kind: 'response', response: responseOf('big') }))
+    const { result: accepted } = await runFetching(moduleFetching([atCap], 3), ok.session)
+    expect(accepted.ok, accepted.ok ? '' : accepted.reason).toBe(true)
+    expect(ok.asked).toHaveLength(1)
+    const no = recordingSession(() => ({ kind: 'response', response: responseOf('big') }))
+    const { result: refused } = await runFetching(moduleFetching([overCap], 3), no.session)
+    expect(refused.ok).toBe(false)
+    if (!refused.ok) expect(refused.reason).toMatch(/^request-too-large: /)
+    expect(no.asked).toHaveLength(0)
+  })
+
+  it('[probe CAP-04/boundary] accepts a log of MAX_FETCH_LOG_BYTES and refuses one byte more', async () => {
+    // Log bytes: every logged request plus every encoded response, as `fetchLogBytes` sums.
+    expect(MAX_FETCH_LOG_BYTES).toBe(4_194_304)
+    const request = fetchRequestBytes('https://reach.o2.test/one')
+    const fill = (total: number): FetchLogEntry => ({
+      request,
+      response: encodeGuestFetchResponse(responseOfLength(total - request.length)),
+    })
+    const log: FetchLogEntry[] = []
+    expect(appendFetchLog(log, fill(MAX_FETCH_LOG_BYTES))).toBeNull()
+    expect(fetchLogBytes(log)).toBe(MAX_FETCH_LOG_BYTES)
+    const full: FetchLogEntry[] = []
+    expect(appendFetchLog(full, fill(MAX_FETCH_LOG_BYTES + 1))).toStrictEqual({
+      kind: 'log-too-large',
+      bytes: MAX_FETCH_LOG_BYTES + 1,
+      limit: MAX_FETCH_LOG_BYTES,
+    })
+    expect(full).toHaveLength(0)
+
+    // Through the executor: a guest with 66 pages reads the whole response and writes it out.
+    const roomy = moduleFetching([request], 66)
+    const atCap = responseOfLength(MAX_FETCH_LOG_BYTES - request.length)
+    const { result: accepted } = await runFetching(
+      roomy,
+      recordingSession(() => ({ kind: 'response', response: atCap })).session,
+      { maxOutputBytes: MAX_FETCH_LOG_BYTES },
+    )
+    expect(accepted.ok, accepted.ok ? '' : accepted.reason).toBe(true)
+    // Compared by its encoding: a deep equality over four million elements takes seconds.
+    if (accepted.ok) {
+      const written = encodeValue(accepted.output)
+      const expected = encodeGuestFetchResponse(atCap)
+      expect(written.length).toBe(expected.length)
+      expect(written.every((b, i) => b === expected[i])).toBe(true)
+    }
+    const overCap = responseOfLength(MAX_FETCH_LOG_BYTES - request.length + 1)
+    const { result: refused, instantiates } = await runFetching(
+      roomy,
+      recordingSession(() => ({ kind: 'response', response: overCap })).session,
+      { maxOutputBytes: MAX_FETCH_LOG_BYTES },
+    )
+    expect(refused.ok).toBe(false)
+    if (!refused.ok) expect(refused.reason).toMatch(/^log-too-large: /)
+    expect(instantiates).toBe(1)
+  })
+
+  it('[probe CAP-04/adjacency] answers a byte-equal replayed request from the log, and refuses one differing in a byte', () => {
+    const request = fetchRequestBytes('https://reach.o2.test/one')
+    const response = encodeGuestFetchResponse(responseOf('one'))
+
+    const same = callFetchOnce(request, [{ request, response }])
+    expect(same.threw).toBe(false)
+    expect(same.returned).toBe(response.length)
+    expect(fetchRunVerdict(same.state)).toStrictEqual({ kind: 'complete' })
+    // The staged response is what fetch_read copies.
+    expect(same.imports.fetch_read(70_000, response.length)).toBe(response.length)
+    expect(new Uint8Array(same.memory.buffer, 70_000, response.length)).toStrictEqual(response)
+
+    const differs = request.slice()
+    differs[differs.length - 1] = differs[differs.length - 1]! ^ 0x01
+    const diverged = callFetchOnce(request, [{ request: differs, response }])
+    expect(diverged.threw).toBe(true)
+    // Recorded, then decided after the run: nothing pending, nothing refused, an index.
+    expect(diverged.state.divergedAt).toBe(0)
+    expect(diverged.state.pending).toBeNull()
+    expect(fetchRunVerdict(diverged.state)).toStrictEqual({
+      kind: 'refused',
+      refusal: { kind: 'not-replay-stable', at: 0 },
+    })
+    expect(describeGuestFetchRefusal({ kind: 'not-replay-stable', at: 0 })).toMatch(/^not-replay-stable: /)
+  })
+
+  it('[probe CAP-04/ordering] holds one fetch pending per run, and every later call throws unrecorded', () => {
+    const first = fetchRequestBytes('https://reach.o2.test/one')
+    const second = fetchRequestBytes('https://reach.o2.test/two')
+    const memory = new WebAssembly.Memory({ initial: 1, maximum: 1 })
+    new Uint8Array(memory.buffer).set(first, 0)
+    new Uint8Array(memory.buffer).set(second, 1000)
+    const { imports, state } = buildFetchImports([], () => memory)
+    expect(() => imports.fetch(0, first.length)).toThrow()
+    // A guest that swallowed the first sentinel asks again, for something else.
+    expect(() => imports.fetch(1000, second.length)).toThrow()
+    expect(() => imports.fetch(1000, 1)).toThrow()
+    expect(state.calls).toBe(1)
+    expect(state.pending?.request.url).toBe('https://reach.o2.test/one')
+    expect(state.refusal).toBeNull()
+    // Nothing staged for the void run to read.
+    expect(imports.fetch_read(2000, 10)).toBe(0)
+  })
+
+  it('names every refusal in ASCII only, so the egress tap cannot rewrite it', () => {
+    const all: GuestFetchRefusal[] = [
+      { kind: 'fetch-limit', limit: 16 },
+      { kind: 'request-too-large', bytes: 65_537, limit: 65_536 },
+      { kind: 'request-malformed', detail: 'the fetch request is not a map' },
+      { kind: 'log-too-large', bytes: 4_194_305, limit: 4_194_304 },
+      { kind: 'not-replay-stable', at: 3 },
+      { kind: 'refused-by-node', reason: 'not granted on n1' },
+    ]
+    for (const refusal of all) {
+      const text = describeGuestFetchRefusal(refusal)
+      expect(text.startsWith(`${refusal.kind}: `)).toBe(true)
+      expect(text).toMatch(/^[\x20-\x7e]+$/)
+    }
+  })
+
+  it('runs a module that imports the fetch pair and never calls it, once', async () => {
+    const { session, asked } = recordingSession(() => ({ kind: 'response', response: responseOf('x') }))
+    const { result: out, instantiates } = await runFetching(MODULE_IMPORTS_FETCH_NO_CALL, session)
+    expect(out.ok, out.ok ? '' : out.reason).toBe(true)
+    if (out.ok) expect(partitionOf(out.output)).toBe(0)
+    expect(asked).toHaveLength(0)
+    expect(instantiates).toBe(1)
+  })
+
+  it('reports a session that rejects as the task failing, and does not throw', async () => {
+    const session: FetchSession = { fetch: () => Promise.reject(new Error('socket gone')) }
+    const { result: out } = await runFetching(MODULE_FETCHES_ONCE, session)
+    expect(out.ok).toBe(false)
+    if (!out.ok) expect(out.reason).toBe('fetch session failed: socket gone')
   })
 })
