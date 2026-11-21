@@ -19,6 +19,31 @@ const IDENTITY_PROTECTION: IdentityProtection = {
 }
 
 /**
+ * The budget of the two cases that seal a key file — 47-GAPS A14, `fs-blockstore`. **A budget
+ * set from a measurement of CPU contention on a correct test, and nothing else.**
+ *
+ * The identity-files case failed vitest's 5 s default in most full node lanes and passed alone.
+ * Measured 2026-11-21 with `performance.now()` marks on each phase, and a calibration workload
+ * (40 SHA-256 passes over 1 MiB) at the start of the case, in the same run:
+ *
+ * | phase | alone | full node lane | ratio |
+ * |---|---|---|---|
+ * | calibration | 85.7 ms | 425.2 ms | 4.96 |
+ * | `import('./identity-store.ts')` | 338.8 ms | 315.0 ms | 0.93 |
+ * | seal the identity file (Argon2id) | 630.2 ms | 2407.5 ms | 3.82 |
+ * | seal the provider file (Argon2id) | 836.1 ms | 2459.4 ms | 2.94 |
+ * | everything else | 7.5 ms | 15.9 ms | |
+ *
+ * So 87% of the lane's 5.6 s is two Argon2id derivations at `DEFAULT_KDF_PARAMS` (19 MiB each),
+ * and they slow down no more than the calibration does: the cost is the host's, not the case's.
+ * The derivations are not the subject here, but they are the production writer, and the case
+ * reads that writer rather than restating its file names, so they stay. 30 s is about 15 times
+ * the 1.9 s the case takes on a quiet host, three times the slowdown that lane measured. A case
+ * that hangs still fails.
+ */
+const KDF_BUDGET_MS = 30_000
+
+/**
  * DATA-02, Node side.
  *
  * The same conformance checks `IdbBlockstore` runs in Chromium, against the same
@@ -131,7 +156,7 @@ describe('AUTH-01 — FsBlockstore.size counts blocks and only blocks', () => {
     // And the count is a count: put a fourth block and it moves.
     await reopened.put(BLOCK_VECTORS[3]!.bytes)
     expect((await FsBlockstore.open(dir)).size).toBe(4)
-  })
+  }, KDF_BUDGET_MS)
 
   /**
    * The widening must not start excluding real blocks. A block file name is
@@ -159,5 +184,5 @@ describe('AUTH-01 — FsBlockstore.size counts blocks and only blocks', () => {
     const reopened = await FsBlockstore.open(dir)
     expect(await reopened.get(cid)).toEqual(BLOCK_VECTORS[0]!.bytes)
     expect(reopened.size).toBe(1)
-  })
+  }, KDF_BUDGET_MS)
 })
