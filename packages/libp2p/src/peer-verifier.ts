@@ -519,6 +519,39 @@ export class PeerVerifier {
   }
 
   /**
+   * APP-01 (o2 #60) - whether an inbound message from `peerId` may be delivered to an app.
+   *
+   * {@link verifiedPeers} is a SELECTION gate: it decides which peers this node asks for
+   * things, and nothing inbound consults it. An app endpoint needs an INBOUND gate, and this
+   * is it.
+   *
+   * **Why `verify` alone is the wrong predicate.** `verify` never checks for an empty issuer
+   * set: it asks the peer for its records and runs `verifyCertificate` against the pinned
+   * issuers, and `verifyCertificate` refuses against an empty anchor set (the module comment
+   * says so). Gated on `verify(peerId).ok`, a node that pins nobody, which is the default
+   * node, would refuse every caller, and would send a records request to each new one.
+   *
+   * So this copies `verifiedPeers`' posture without editing it: a node that pins nobody
+   * admits every peer, and a node that pins issuers admits a peer whose verdict is an
+   * acceptance. A verdict still pending is awaited, not read as a refusal, because `verify`
+   * shares one request among concurrent callers and never rejects.
+   *
+   * **The standing verdict decides, not the memoised answer.** `verify` alone would hand back
+   * a settled acceptance for as long as its memo lives, including after the certificate it
+   * accepted has lapsed. So this takes `verifiedPeers`' per-peer step first, {@link #refresh},
+   * which demotes a lapsed acceptance and re-asks when re-asking could change the answer, and
+   * after the wait it admits only if the verdict standing for the peer is an acceptance. A
+   * demotion whose re-ask the retry floor holds back therefore refuses, and so does a peer
+   * that disconnected while its records request was in flight.
+   */
+  async admitsInbound(peerId: string): Promise<boolean> {
+    if (this.#trustedIssuers.size === 0) return true
+    this.#refresh(peerId)
+    await this.verify(peerId)
+    return this.#verdicts.get(peerId)?.ok === true
+  }
+
+  /**
    * Ask again about one peer, if asking again could change the answer.
    *
    * This exists because **a verdict is a fact with an expiry date and the first version of

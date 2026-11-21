@@ -136,6 +136,7 @@ import type {
   StartOutcome,
   StartReport,
   StartReportingConsent,
+  Transport,
 } from '@o2/core'
 import {
   CountingExecutor,
@@ -170,6 +171,7 @@ import {
   RecordPublisher,
   LIBP2P_MAX_CONNECTIONS,
   LIBP2P_MAX_INCOMING_PENDING_CONNECTIONS,
+  MAX_INBOUND_MESSAGES_IN_FLIGHT_PER_PEER,
   AppProtocolRefusedError,
   Libp2pTransport,
   O2_KAD_PROTOCOL,
@@ -1612,6 +1614,68 @@ async function sweepUnreadableKeychain(
     }
   }
   return removed
+}
+
+/**
+ * APP-01 (o2 #60) - an app transport that delivers an inbound message only to an admitted peer.
+ *
+ * `admits` is the node's `PeerVerifier.admitsInbound`. A message is handed to the app's
+ * endpoint only after it resolves true, and dropped when it resolves false or rejects. A
+ * message that arrives while its sender's verdict is still pending waits for that verdict: it
+ * is neither delivered early nor dropped for being early.
+ *
+ * **The wait has its own bound, because the transport's does not reach it.** The inbound
+ * backlog in `libp2p-transport.ts` counts the bytes of a peer's UNFINISHED reads, and a read
+ * gives its bytes back before the message is dispatched here. So a message held for a pending
+ * verdict is counted nowhere, and a peer that never answers its records request keeps its
+ * verdict pending for a whole RPC budget. Each peer may therefore hold at most `maxHeldBytes`
+ * here, which the caller sizes as the transport's own backlog budget (its per-message cap
+ * times `MAX_INBOUND_MESSAGES_IN_FLIGHT_PER_PEER`); a message past it is dropped. The bound is
+ * in bytes and not in messages on purpose: a count of four, tried first, dropped a burst of
+ * small requests on a node that pins nobody, whose verdicts settle a microtask later but
+ * whose messages can arrive several to a tick. Outbound is untouched: `send`, `peers` and
+ * `localId` are `inner`'s.
+ *
+ * Declared in both node factories with the same text, so the two tiers compose an app
+ * endpoint identically.
+ */
+function admittedOnly(
+  inner: Transport,
+  admits: (peer: string) => Promise<boolean>,
+  maxHeldBytes: number,
+): Transport {
+  return {
+    get localId(): string {
+      return inner.localId
+    },
+    get peers(): readonly string[] {
+      return inner.peers
+    },
+    send: (to, message) => inner.send(to, message),
+    onMessage: (handler) => {
+      const waiting = new Map<string, number>()
+      const release = (peer: string, bytes: number): void => {
+        const left = (waiting.get(peer) ?? bytes) - bytes
+        if (left > 0) waiting.set(peer, left)
+        else waiting.delete(peer)
+      }
+      return inner.onMessage((from, message) => {
+        const bytes = message.byteLength
+        const held = waiting.get(from) ?? 0
+        if (held + bytes > maxHeldBytes) return
+        waiting.set(from, held + bytes)
+        void admits(from).then(
+          (ok) => {
+            release(from, bytes)
+            if (ok) handler(from, message)
+          },
+          () => {
+            release(from, bytes)
+          },
+        )
+      })
+    },
+  }
 }
 
 export class FabricNode {
@@ -3660,8 +3724,11 @@ export class FabricNode {
    * `node.rpc.serve(...)` replaces the endpoint's only handler, and the fabric serves exec,
    * block fetch and enrolment on that handler, so an app that served there stopped the node
    * serving the fabric. This opens a second endpoint instead, over the same libp2p node and
-   * its connections, with the same bounds and the same egress tap:
+   * its connections, with the same admission, the same bounds and the same egress tap:
    *
+   * - **the same admission**: an inbound app message reaches the endpoint only once this
+   *   node's verifier admits its sender (`PeerVerifier.admitsInbound`); a node that pins no
+   *   issuers admits every peer, as its `verifiedPeers` does;
    * - **the same bounds**: a second `Libp2pTransport` started with the fabric transport's own
    *   `limits` object and `maxMessageBytes`, so the two protocols count their streams toward
    *   one peer together and an oversized app message is refused by the fabric's bound;
@@ -3670,7 +3737,8 @@ export class FabricNode {
    *
    * Any id starting with `/o2/` is refused with {@link AppProtocolRefusedError} before anything
    * is registered, and so is a second endpoint on an id this node already holds. The returned
-   * endpoint is never `this.rpc`. {@link stop} closes it.
+   * endpoint is never `this.rpc`. {@link stop} closes it. `browser-node.ts` carries the same
+   * method with the same body.
    */
   async openAppEndpoint(protocol: string, options: { readonly timeoutMs?: number } = {}): Promise<RpcEndpoint> {
     if (protocol.startsWith('/o2/')) throw new AppProtocolRefusedError(protocol, 'reserved-for-the-fabric')
@@ -3684,7 +3752,11 @@ export class FabricNode {
         maxMessageBytes: this.transport.maxMessageBytes,
       })
       entry.transport = transport
-      const admitted = transport
+      const admitted = admittedOnly(
+        transport,
+        (peer) => this.#verifier.admitsInbound(peer),
+        transport.maxMessageBytes * MAX_INBOUND_MESSAGES_IN_FLIGHT_PER_PEER,
+      )
       const rpc = new RpcEndpoint(this.egress.tap(admitted), options)
       entry.rpc = rpc
       return rpc

@@ -3,8 +3,14 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { encodeCanonical } from '@o2/core'
 import type { CanonicalValue } from '@o2/core'
-import { AppProtocolRefusedError } from '@o2/libp2p'
-import { encodeRequest, parseResponse } from '@o2/net'
+import {
+  AppProtocolRefusedError,
+  MAX_CONCURRENT_STREAMS_PER_PEER,
+  MAX_INBOUND_MESSAGE_BYTES,
+  SEED_BYTES,
+} from '@o2/libp2p'
+import type { PeerVerdict } from '@o2/libp2p'
+import { RpcFailure, encodeRequest, parseResponse } from '@o2/net'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 // Test-only relative import, the same one `execution-deadline.node.test.ts` takes.
 import { MODULE_ECHOES_INPUT } from '../../core/src/executor/fixtures.ts'
@@ -22,6 +28,29 @@ import { FabricNode } from './fabric-node.ts'
 
 /** The photo app's protocol id, from o2alexanderfedin/photo-compression#19. */
 const APP = '/spic/rpc/1.0.0'
+
+const USER_SEED = new Uint8Array(SEED_BYTES).fill(0xa7)
+
+/**
+ * Wait until `predicate` holds, or fail after `timeoutMs`. Local for the reason
+ * `peer-gate.node.test.ts` gives: importing it from another spec would run that spec twice.
+ */
+async function until(predicate: () => boolean, timeoutMs: number, what: string): Promise<void> {
+  const deadline = Date.now() + timeoutMs
+  while (Date.now() < deadline) {
+    if (predicate()) return
+    await new Promise((r) => setTimeout(r, 20))
+  }
+  throw new Error(`timed out waiting for ${what}`)
+}
+
+/** What a failed request settled with, or `null` when it was answered. */
+async function failureOf(request: Promise<unknown>): Promise<unknown> {
+  return request.then(
+    () => null,
+    (cause: unknown) => cause,
+  )
+}
 
 let workdir: string
 const running: FabricNode[] = []
@@ -101,6 +130,10 @@ describe('APP-01 - an app endpoint beside the fabric (o2 #60)', () => {
     expect(reply).toEqual(body)
     expect(handled).toBe(1)
 
+    // A pins no issuers, so it admitted B, which holds no certificate, without computing a
+    // verdict at all: the open posture `verifiedPeers` has, and no records request sent.
+    expect(a.verdictFor(b.peerId)).toBeUndefined()
+
     // The app's outbound reply is in A's ONE manifest. B's endpoint is fresh, so its first
     // request carries id 1, and A's reply frame is `{k:'res', id:1, body}`.
     expect(a.egress.manifest.entries).toContainEqual({ to: b.peerId, bytes: replyFrameBytes(1, body) })
@@ -139,5 +172,117 @@ describe('APP-01 - an app endpoint beside the fabric (o2 #60)', () => {
     )
     expect(second).toBeInstanceOf(AppProtocolRefusedError)
     expect((second as AppProtocolRefusedError).protocol).toBe(APP)
+  }, 60_000)
+
+  it('delivers to a peer the pinned issuer certified, waiting for its verdict, and never to one it did not', async () => {
+    const provider = await startNode('provider', { issuesCertificates: 'issues-without-an-aggregate-budget' })
+    const a = await startNode('a', { trustedIssuers: [provider.issuerKey as string] })
+    const b = await startNode('b')
+    const c = await startNode('c', {
+      enrollment: { userPrivateKey: USER_SEED, providerAddr: provider.multiaddrs[0]! },
+    })
+    expect(c.certificate).not.toBeNull()
+    expect(b.certificate).toBeNull()
+
+    const served = await a.openAppEndpoint(APP)
+    const delivered: { readonly from: string; readonly verdict: PeerVerdict | undefined }[] = []
+    served.serve(async (from, body) => {
+      delivered.push({ from, verdict: a.verdictFor(from) })
+      return body
+    })
+    const fromC = await c.openAppEndpoint(APP)
+    const fromB = await b.openAppEndpoint(APP, { timeoutMs: 3_000 })
+
+    // Each asks the moment its dial resolves, so its request can arrive while A's records
+    // round trip for it is still in flight. That is the window the wait exists for.
+    await c.dial(a.multiaddrs[0]!)
+    const cPendingAtSend = a.verdictFor(c.peerId) === undefined
+    const cReply = fromC.request(a.peerId, { from: 'c' })
+    await b.dial(a.multiaddrs[0]!)
+    const bPendingAtSend = a.verdictFor(b.peerId) === undefined
+    const bFailure = failureOf(fromB.request(a.peerId, { from: 'b' }))
+
+    // C's request waited for its verdict and was then delivered: not early, not dropped.
+    // Read before B's outcome, so a gate that delivers before the verdict fails here.
+    expect(await cReply).toEqual({ from: 'c' })
+    expect(delivered[0]?.from).toBe(c.peerId)
+    expect(delivered[0]?.verdict?.ok).toBe(true)
+    // B's request reached nothing. It is dropped, so B learns only by its own timeout.
+    const refused = await bFailure
+    expect(refused).toBeInstanceOf(RpcFailure)
+    expect((refused as RpcFailure).detail.kind).toBe('timeout')
+
+    await until(() => a.verdictFor(b.peerId) !== undefined, 15_000, "A's verdict on B")
+    expect(a.verdictFor(b.peerId)?.ok).toBe(false)
+    expect(delivered.map((d) => d.from)).toEqual([c.peerId])
+    // The window is reported rather than assumed: whether each request left before A's
+    // verdict on its sender existed is a race this case does not control.
+    console.info(`APP-01 verdict pending at send: c=${cPendingAtSend} b=${bPendingAtSend}`)
+  }, 60_000)
+
+  it('refuses an app message over the bound the fabric transport applies, and the connection survives', async () => {
+    // A small cap, so the case ships kilobytes: the app transport must apply THIS node's
+    // configured bound, which a second default would not.
+    const cap = 64 * 1024
+    const [small, plain, b] = await Promise.all([
+      startNode('small', { maxMessageBytes: cap }),
+      startNode('plain'),
+      startNode('b'),
+    ])
+    expect(small.transport.maxMessageBytes).toBe(cap)
+    expect(plain.transport.maxMessageBytes).toBe(MAX_INBOUND_MESSAGE_BYTES)
+
+    let handled = 0
+    for (const node of [small, plain]) {
+      const served = await node.openAppEndpoint(APP)
+      served.serve(async (_from, body) => {
+        handled += 1
+        return { bytes: (body as { readonly blob: Uint8Array }).blob.byteLength }
+      })
+    }
+    const asking = await b.openAppEndpoint(APP, { timeoutMs: 2_000 })
+    await b.dial(small.multiaddrs[0]!)
+    await b.dial(plain.multiaddrs[0]!)
+
+    // Over the small node's cap, and over the shipped default on the plain one.
+    const refusals = await Promise.all([
+      failureOf(asking.request(small.peerId, { blob: new Uint8Array(cap + 1) })),
+      failureOf(asking.request(plain.peerId, { blob: new Uint8Array(MAX_INBOUND_MESSAGE_BYTES + 1) })),
+    ])
+    for (const refused of refusals) expect(refused).toBeInstanceOf(RpcFailure)
+    expect(handled).toBe(0)
+
+    // An in-limit message sent straight after a refusal is delivered, as on the fabric
+    // protocol in `transport-bounds.node.test.ts`.
+    expect(await asking.request(small.peerId, { blob: new Uint8Array(cap / 2) })).toEqual({ bytes: cap / 2 })
+    expect(handled).toBe(1)
+  }, 60_000)
+
+  it('counts app and fabric streams toward one peer against one ceiling', async () => {
+    const [a, b] = await Promise.all([startNode('a'), startNode('b')])
+    await b.dial(a.multiaddrs[0]!)
+    const served = await a.openAppEndpoint(APP)
+    served.serve(async (_from, body) => body)
+    const asking = await b.openAppEndpoint(APP)
+    const shared = b.transport
+
+    // App requests alone: the FABRIC transport's peak reading records their streams, which it
+    // could not if the app transport had a limits object of its own.
+    const burst = MAX_CONCURRENT_STREAMS_PER_PEER * 3
+    await Promise.all(Array.from({ length: burst }, (_, i) => asking.request(a.peerId, { i })))
+    expect(shared.peakStreamsTo(a.peerId)).toBe(MAX_CONCURRENT_STREAMS_PER_PEER)
+
+    // Both protocols at once: every request is answered, so no connection was aborted, and
+    // the combined streams toward A never passed the one ceiling.
+    const offers = Array.from({ length: burst }, (_, i) =>
+      b.rpc.request(a.peerId, encodeRequest({ kind: 'offer', shardId: `beside-the-app-${i}` })),
+    )
+    const apps = Array.from({ length: burst }, (_, i) => asking.request(a.peerId, { i }))
+    const answered = await Promise.all([...offers, ...apps])
+    expect(answered).toHaveLength(burst * 2)
+    expect(answered.slice(0, burst).map((reply) => parseResponse(reply)?.kind)).toEqual(
+      Array.from({ length: burst }, () => 'offer'),
+    )
+    expect(shared.peakStreamsTo(a.peerId)).toBe(MAX_CONCURRENT_STREAMS_PER_PEER)
   }, 60_000)
 })

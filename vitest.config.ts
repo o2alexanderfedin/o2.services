@@ -1203,8 +1203,19 @@ const NODE_MEASUREMENT = {
    * untouched-tree run are all dated ledger guards — `acceptance-traceability`, `audit-gate`
    * (`today is 2026-11-21`), `readme-status`, `requirements-ledger`, `state-frontmatter` — and
    * none of them reads this file.
+   *
+   * ## 2026-11-20 (Phase 47, plan 03, APP-01): 278 -> 279, and `tests` again does NOT follow
+   *
+   * `packages/node/src/app-endpoint.node.test.ts` arrives with 6 cases: #60's node-side
+   * acceptance criteria at real `FabricNode`s. Measured by collection, not derived:
+   * `npx vitest list --project node --filesOnly` read 278 before the file existed (47-01's
+   * reading above, the tree unchanged since) and **279** with it in the tree, and the one path
+   * that appeared is this file. It starts real nodes and clears `SLOW_CUTOFF_MS` by a wide
+   * margin, so it is a `MEASURED_NODE_SPANS` row (see the entry there), not a unit file.
+   * `tests` stays at 4055 for the reason 47-01 gives above: a `tests` move is a full-lane
+   * reading, and this plan took none.
    */
-  files: 278,
+  files: 279,
   tests: 4055,
   /**
    * Sum of the per-file costs the table below records, over **every** file of **both**
@@ -1266,7 +1277,15 @@ const NODE_MEASUREMENT = {
    * stale by one more layer and is still left standing rather than quietly corrected, for
    * the reason that entry gives.
    */
-  sumOfFileSpansMs: 2_438_795,
+  /**
+   * **2 438 795 -> 2 451 097 on 2026-11-20 (Phase 47, plan 03, APP-01), a FIFTH contribution
+   * stated as such.** One file, `app-endpoint.node.test.ts`, at **12 302 ms** by the
+   * module-lifecycle instrument (`prepareDuration + collectDuration + setupDuration +
+   * duration`), the median of three solo runs; see its `MEASURED_NODE_SPANS` row for the three
+   * readings and the conditions. It is a listed row, so the listed total and this field move by
+   * the same 12 302 and the slack over the listed rows does not change.
+   */
+  sumOfFileSpansMs: 2_451_097,
   /**
    * What `--reporter=json` alone said the same two runs summed to: 979 703 ms for the
    * `node` project plus **343 313** ms for the eleven `aot` files as the `aot` run's own
@@ -1738,6 +1757,13 @@ const NODE_MEASUREMENT = {
    * `unitTests` is left at 3280 for the reason the `files` note gives for `tests`, and the
    * arithmetic says the same thing: `3289 - 7 = 3282`, so the recorded figure was two behind
    * before this file arrived.
+   *
+   * **`unitFiles` does NOT move on 2026-11-20 (Phase 47, plan 03, APP-01), and that is the
+   * identity holding.** `app-endpoint.node.test.ts` arrived with `files` 278 -> 279 and joined
+   * `MEASURED_NODE_SPANS` above the cutoff, so `excludedInNode` moved 83 -> 84 by the same
+   * file and `279 - 84 = 195`. Measured by collection as well:
+   * `O2_UNIT_ONLY=1 npx vitest list --project node --filesOnly` reads 195 with this row in
+   * place, the new file absent from the list.
    */
   unitFiles: 195,
   unitTests: 3280,
@@ -2296,6 +2322,16 @@ const MEASURED_NODE_SPANS: readonly (readonly [string, number])[] = [
   ['packages/node/src/transport-bounds.node.test.ts', 13_231],
   ['packages/node/src/churn-agents.node.test.ts', 12_552],
   ['packages/node/src/owner-domain-agents.node.test.ts', 12_482],
+  // Added 2026-11-20 (Phase 47, plan 03, APP-01). Module-lifecycle instrument
+  // (`prepare + collect + setup + duration` off `TestModule.diagnostic()`), three solo runs on
+  // a 32-core host: 12 302, 11 514 and 12 480 ms, recorded at the median. 1-minute load 14.04
+  // at the start and 20.34 at the end (load/core 0.44 to 0.64; peak not polled), `real` 13.82,
+  // 12.66 and 14.00 s at `(user+sys)/real` 0.77, 0.73 and 0.79. The file starts up to three
+  // real `FabricNode`s per case, one of them an enrolment provider, and two cases wait out an
+  // RPC timeout on purpose, so the cost is real-node wall clock rather than CPU. A second
+  // reader (vitest `Duration`, three solo runs at load/core about 0.2) gave 11 210, 11 370 and
+  // 11 500 ms. Either way it clears `SLOW_CUTOFF_MS` about elevenfold.
+  ['packages/node/src/app-endpoint.node.test.ts', 12_302],
   ['packages/node/src/provider-expiry.node.test.ts', 11_750],
   ['packages/node/src/bench-process-ladder.node.test.ts', 11_708],
   ['packages/node/src/trust-anchors.node.test.ts', 9_189],
