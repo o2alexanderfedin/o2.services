@@ -822,7 +822,9 @@ function describeShards(job: JobResult): string {
           ? `agreed x${v.replicas}`
           : v.status === 'disagreed'
             ? `disagreed`
-            : `insufficient: ${v.reason}${v.failures.map((f) => ` | ${f.nodeId}: ${f.reason}`).join('')}`
+            : v.status === 'network-attested'
+              ? `network-attested by ${v.answeredBy.nodeId} after ${v.attempts}`
+              : `insufficient: ${v.reason}${v.failures.map((f) => ` | ${f.nodeId}: ${f.reason}`).join('')}`
       return `#${shard.partitionIndex} ${shard.ending} [${shard.attempted.join(' ')}] ${detail}`
     })
     .join('\n')

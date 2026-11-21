@@ -269,7 +269,7 @@ import {
   isCommitting,
 } from './commit-reveal.ts'
 import type { CommittingExecutor } from './commit-reveal.ts'
-import { executeVerified } from './verify.ts'
+import { executeNetworkAttested, executeVerified } from './verify.ts'
 import type { AgreeingReplica, VerificationResult } from './verify.ts'
 
 /** One shard's input, carrying the sovereignty label that constrains where it may run. */
@@ -756,6 +756,12 @@ export type ShardEnding =
    * {@link JobResult.complete}.
    */
   | 'carried-from-checkpoint'
+  /**
+   * The module declared network reach and one executor answered — CAP-05. See the
+   * `'network-attested'` arm of `VerificationResult`. An ending, never a re-dispatch
+   * trigger: a second answer would be a second fetch, and it would never be compared.
+   */
+  | 'network-attested'
 
 export interface ShardResult {
   readonly partitionIndex: number
@@ -992,7 +998,10 @@ export interface JobResult {
   readonly attestation: ShardAttestation
   /**
    * True only if every shard reached `agreed` at its full requested redundancy, with no
-   * copy of it disagreeing.
+   * copy of it disagreeing — or, for a module that declared network reach, came back
+   * `network-attested` (CAP-05, owner decision 2026-11-20). Such a shard answered and was
+   * never compared; its class is named on the shard, so `complete` is not a claim that it
+   * agreed.
    *
    * The last clause arrived with speculation. **A disagreement is a failed run, not a run
    * with a footnote** — the same rule `executeVerified` and `executeReduce` already
@@ -1752,6 +1761,22 @@ const platformClock: JobClock = {
  * answer — every later replica recomputed the same bytes.
  */
 function mergeVerifications(first: VerificationResult, second: VerificationResult): VerificationResult {
+  // CAP-05: a network-attested answer is never compared with anything, so it is not grouped
+  // by CID below. The first answer stands — a later one is a second fetch, which the owner's
+  // decision of 2026-11-20 says is reported never. Earlier attempts that failed are folded
+  // in: their failures unioned in attempt order, their gross figures summed.
+  if (first.status === 'network-attested') return first
+  if (second.status === 'network-attested') {
+    const spent = first.status === 'insufficient' ? null : first
+    return {
+      ...second,
+      failures: [...first.failures, ...second.failures],
+      grossFuel: second.grossFuel + (spent?.grossFuel ?? 0),
+      grossExecMs: second.grossExecMs + (spent?.grossExecMs ?? 0),
+      grossHostCalls: second.grossHostCalls + (spent?.grossHostCalls ?? 0),
+      grossPeakMemoryPages: second.grossPeakMemoryPages + (spent?.grossPeakMemoryPages ?? 0),
+    }
+  }
   const nodesByCid = new Map<string, string[]>()
   const agreeing: AgreeingReplica[] = []
   const failures: { nodeId: string; reason: string }[] = []
@@ -2384,6 +2409,15 @@ async function compareOutstanding(
               resultCid: settled.partitions.map((partition) => partition.resultCid).join(', '),
             }
           }
+          if (settled.status === 'network-attested') {
+            // CAP-05: never compared. Unreachable today — a network-reaching shard starts no
+            // copy and has no winner CID — and refused by name so that stays true.
+            return {
+              nodeIds: copy.nodeIds,
+              outcome: 'uncompared',
+              reason: 'a network-attested answer is never compared with another',
+            }
+          }
           const resultCid = settled.resultCid.toString()
           // Compared directly rather than through `settleRace`, and the reason is written
           // down because that function looks like the right tool. It re-derives the winner
@@ -2687,6 +2721,16 @@ export async function submitJob(
   if (!Number.isInteger(spec.redundancy) || spec.redundancy < 1) {
     return { ok: false, error: { kind: 'bad-redundancy', redundancy: spec.redundancy } }
   }
+  // ── CAP-05: is this a network-reaching job? ───────────────────────────────────────
+  //
+  // Read off the requestor's own signed record — the declaration the publisher signed and
+  // this requestor was handed — and off nothing any executor said. A node cannot make its
+  // answer network-attested, and cannot make a network-attested answer agreed. Every shard
+  // of such a job runs on one executor at a time, is never compared, never goes through
+  // commit-reveal, never gets a speculative copy, and is never checkpointed as agreed.
+  const networkReaching = spec.moduleRecord?.wantsNetworkReach === true
+  /** The redundancy each placement asks for: one for a network-reaching job. */
+  const placedRedundancy = networkReaching ? 1 : spec.redundancy
 
   const execByNodeId = new Map(spec.executors.map((e) => [e.nodeId, e] as const))
   // Beside it, and for the receipt rather than for placement: the descriptor is where
@@ -2992,6 +3036,21 @@ export async function submitJob(
       : candidateNodes
 
   const gates = spec.shards.map((shard): ShardGate => {
+    if (networkReaching) {
+      // Before the label: a network-reaching shard is never compared, so no quorum is
+      // composed for it, and a shortfall in one must neither refuse it nor degrade it.
+      return {
+        quorum: {
+          kind: 'not-attempted',
+          reason:
+            'a network-reaching shard runs on one executor and is never compared, so there is ' +
+            'no quorum to compose',
+        },
+        pool: candidateNodes,
+        degraded: false,
+        refusal: null,
+      }
+    }
     if (shard.label !== 'public') {
       return {
         quorum: {
@@ -3088,7 +3147,7 @@ export async function submitJob(
         continue
       }
       const shard = spec.shards[i] as ShardSpec
-      const request = requestFor(shard, String(i), spec.redundancy)
+      const request = requestFor(shard, String(i), placedRedundancy)
       const nodesForShard = gate.pool.map((n) => ({
         ...n,
         load: n.load + (dispatchCount.get(n.nodeId) ?? 0),
@@ -3137,7 +3196,7 @@ export async function submitJob(
     const rejectionsByShard: (readonly Rejection[])[] = spec.shards.map(() => [])
     for (const [pool, indices] of byPool) {
       const requests = indices.map((i) =>
-        requestFor(spec.shards[i] as ShardSpec, String(i), spec.redundancy),
+        requestFor(spec.shards[i] as ShardSpec, String(i), placedRedundancy),
       )
       const offered = await planWithOffers(requests, pool, { admit: spec.admit })
       for (const [k, shardIndex] of indices.entries()) {
@@ -3290,6 +3349,9 @@ export async function submitJob(
       // no second verification path appears.
       const runOn = (on: readonly string[]): Promise<VerificationResult> => {
         const chosen = on.map((nodeId) => execByNodeId.get(nodeId) as Executor)
+        // CAP-05, before either verification path is considered: one executor, never a
+        // ceremony and never a comparison. Placement asked for one, so `chosen` has one.
+        if (networkReaching) return executeNetworkAttested(task, chosen[0] as Executor)
         // ── VER-02: which of the two verification paths this dispatch takes ─────────
         //
         // Three conditions, and each one is a separate refusal to over-claim:
@@ -3332,7 +3394,9 @@ export async function submitJob(
       // it. Absent, `dispatchUnderLease` keeps Plan 20-01's two-wake schedule exactly.
       // `requestFor(…, 1)` because a duplicate is one extra copy — `eligibleNodes`, which
       // is all `speculativeCandidates` consults, does not read redundancy at all.
-      const speculation: ShardSpeculation | null = speculationEnabled
+      // Never for a network-reaching shard: a copy would be a second fetch, and comparing it
+      // afterwards would set `disagreed` on an honest pair.
+      const speculation: ShardSpeculation | null = speculationEnabled && !networkReaching
         ? {
             ledger,
             completed: completedDurations,
@@ -3379,7 +3443,9 @@ export async function submitJob(
         judgedAt ??= dispatched.judgedAt
 
         if (dispatched.kind === 'answered') {
-          outstanding.push(...dispatched.outstanding)
+          // Empty for a network-reaching shard, since it never speculates; dropped by name
+          // anyway, because a leftover copy of one is a second fetch and is never compared.
+          if (!networkReaching) outstanding.push(...dispatched.outstanding)
           // What this generation cost, for the median every other shard is judged
           // against. Only a generation that produced a **result** counts: how long a
           // dispatch took to fail everywhere says nothing about how long the work takes,
@@ -3399,6 +3465,15 @@ export async function submitJob(
             ending = 'disagreed'
             break
           }
+          if (verification.status === 'network-attested') {
+            // CAP-05: one answer, and the loop stops on it. Placing it again would be a
+            // second fetch. `attempts` is every generation this shard used, the answering
+            // one included, because the earlier ones may have reached the network too.
+            verification = { ...verification, attempts: generations }
+            leases.complete(shardId, holderId, clock.now())
+            ending = 'network-attested'
+            break
+          }
           if (verification.status === 'agreed' && verification.replicas >= spec.redundancy) {
             leases.complete(shardId, holderId, clock.now())
             ending = 'agreed'
@@ -3414,13 +3489,18 @@ export async function submitJob(
           // shard's loop would expire a sibling's live lease and its perfectly good
           // completion would then be refused as stale.
           leases.reap(clock.now(), shardId)
+          // For a network-reaching shard the silent attempt may still be fetching. Its late
+          // answer is never read: `dispatchUnderLease` returned without it and nothing holds
+          // its promise, so it cannot reach `mergeVerifications` or `compareOutstanding`.
+          // At-least-once, stated openly — the owner's decision of 2026-11-20.
         }
 
         // How much is still missing. A shard that agreed at 1 of 2 needs one more
         // replica, not two: asking for the full redundancy again would place a second
         // complete copy and report a verification tax nobody spent.
-        const wanted =
-          verification !== null && verification.status === 'agreed'
+        const wanted = networkReaching
+          ? 1
+          : verification !== null && verification.status === 'agreed'
             ? spec.redundancy - verification.replicas
             : spec.redundancy
         const again = await placeAgain(
@@ -3609,13 +3689,18 @@ export async function submitJob(
     // Gross is what was spent, so a shard that disagreed counts: its replicas did the
     // work. Useful is what bought the answer, so only an agreed shard has any. Time is
     // tallied on the same two rules as fuel, term for term.
-    if (s.verification.status === 'agreed' || s.verification.status === 'disagreed') {
+    if (
+      s.verification.status === 'agreed' ||
+      s.verification.status === 'disagreed' ||
+      s.verification.status === 'network-attested'
+    ) {
       gross += s.verification.grossFuel
       grossExecMs += s.verification.grossExecMs
       grossHostCalls += s.verification.grossHostCalls
       grossPeakMemoryPages += s.verification.grossPeakMemoryPages
     }
-    if (s.verification.status === 'agreed') {
+    // A network-attested answer was bought by its one run, so that run is useful too.
+    if (s.verification.status === 'agreed' || s.verification.status === 'network-attested') {
       useful += s.verification.usefulFuel
       usefulExecMs += s.verification.usefulExecMs
       usefulHostCalls += s.verification.usefulHostCalls
@@ -3632,8 +3717,13 @@ export async function submitJob(
       // A disagreement is a failed run, not a run with a footnote — the same rule
       // `executeVerified` and `executeReduce` apply, and the reason `disagreed` is read
       // here beside the verification status rather than left for a caller to remember.
+      // CAP-05: a network-attested shard answered, and a job whose shards all answered is
+      // complete — with the class named on each shard, so nobody reads it as agreed.
       complete: shards.every(
-        (s) => s.verification.status === 'agreed' && !s.degraded && !s.disagreed,
+        (s) =>
+          (s.verification.status === 'agreed' || s.verification.status === 'network-attested') &&
+          !s.degraded &&
+          !s.disagreed,
       ),
       grossFuel: gross,
       usefulFuel: useful,

@@ -2704,9 +2704,15 @@ export const MUTATIONS: readonly Mutation[] = [
       'incomplete — including a pre-existing Phase 19 case, which means the tree already held an ' +
       'independent guard against this collapse.',
     file: 'packages/core/src/job/submit.ts',
+    // `find` updated by 47-04 (2026-11-20) to the edited expression, which now also counts a
+    // network-attested shard (CAP-05); `replace` and `signature` unchanged. The signature has
+    // NOT been re-observed against this `find`: re-observation is scheduled in 47-21.
     find:
       '      complete: shards.every(\n' +
-      "        (s) => s.verification.status === 'agreed' && !s.degraded && !s.disagreed,\n" +
+      '        (s) =>\n' +
+      "          (s.verification.status === 'agreed' || s.verification.status === 'network-attested') &&\n" +
+      '          !s.degraded &&\n' +
+      '          !s.disagreed,\n' +
       '      ),',
     replace: "      complete: coverage === 'defines-no-owners' ? true : coverage.complete,",
     caughtBy: ['packages/core/src/job/submit.test.ts'],
