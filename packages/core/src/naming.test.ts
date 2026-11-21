@@ -591,6 +591,7 @@ describe('CAP-03 - a module declares the hosts it wants', () => {
       ['xn---a.example', 'bad-a-label', 'a leading "-" where a digit belongs; without that check, it decodes and fails the round trip'],
       ['xn--zzzzzzzzzzzz.example', 'bad-a-label', 'ends inside a digit run, after three complete ones'],
       ['xn--99999999.example', 'bad-a-label', 'overflows first (node:punycode: "Overflow: input needs wider integers")'],
+      ['xn--9999999999a.example', 'bad-a-label', 'overflows inside a run that ends, so only the three bounds stand between it and a decode that never returns'],
       ['xn--ib9b.example', 'bad-a-label', 'decodes to U+D800, a surrogate'],
       ['xn--zy0c.example', 'bad-a-label', 'decodes to U+DFFF, a surrogate'],
       ['xn--en32g.example', 'bad-a-label', 'decodes to U+110000, past the last code point'],
