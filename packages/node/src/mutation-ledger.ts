@@ -399,6 +399,39 @@ export const MUTATIONS: readonly Mutation[] = [
     signatureSource: 'test-title',
   },
   {
+    id: 'NF5',
+    why:
+      'NET-16 / D-06: the dial order, new id first, which is what makes two current nodes ' +
+      'speak the length-prefixed framing. With the old id first every pair would settle on ' +
+      'the stream-end framing and its silent relay cut, and every exchange would still ' +
+      'succeed. Planted 2026-11-21 by 47.1-02 (the two ids swapped): the tracer case read ' +
+      '`/o2/rpc/1.0.0` where it expects `/o2/rpc/2.0.0`; the log case and the shipped-default ' +
+      'case went red too, because the old reader names a reached length. The old-only ' +
+      'interop case stayed green, as it should.',
+    file: 'packages/libp2p/src/libp2p-transport.ts',
+    find: 'return [O2_RPC_PROTOCOL, O2_RPC_PROTOCOL_V1]',
+    replace: 'return [O2_RPC_PROTOCOL_V1, O2_RPC_PROTOCOL]',
+    caughtBy: ['packages/node/src/transport-bounds.node.test.ts'],
+    signature: 'a default pair negotiates /o2/rpc/2.0.0 and delivers a message byte-identical, refusing nothing',
+    signatureSource: 'test-title',
+  },
+  {
+    id: 'NF6',
+    why:
+      'NET-16 / D-06, T-47.1-07: the old id in a default node\'s list, which both registers ' +
+      'its handler and lets the node dial it. Without it a peer of an older build, the ' +
+      'deployed hosted node until its redeploy, can no longer talk to a current node. ' +
+      'Planted 2026-11-21 by 47.1-02 (the old id dropped): the interop case failed with ' +
+      '"Protocol selection failed - could not negotiate /o2/rpc/2.0.0"; the old-id cases ' +
+      'that V1a, V1b and V1c plant into went red with it.',
+    file: 'packages/libp2p/src/libp2p-transport.ts',
+    find: 'return [O2_RPC_PROTOCOL, O2_RPC_PROTOCOL_V1]',
+    replace: 'return [O2_RPC_PROTOCOL]',
+    caughtBy: ['packages/node/src/transport-bounds.node.test.ts'],
+    signature: 'a /o2/rpc/1.0.0-only peer and a default peer answer each other’s requests in both directions',
+    signatureSource: 'test-title',
+  },
+  {
     id: 'M4',
     why:
       "NET-09's per-peer send gate. With the condition always true every send takes a slot " +

@@ -989,6 +989,60 @@ describe('NET-16 — /o2/rpc/1.0.0 is still offered, and still bounded (D-07)', 
   }, 60_000)
 })
 
+/**
+ * NET-16 (D-06, D-17; SC3) — a default node offers both ids, so a peer that offers only
+ * `/o2/rpc/1.0.0` still exchanges requests with it in both directions.
+ *
+ * The `rpcVersions: 'v1-only'` peer stands in for the deployed hosted node until it is
+ * redeployed on the new id (D-08). No hosted node is contacted or redeployed here: every
+ * peer in these cases is a loopback node this file starts.
+ */
+describe('NET-16 — both versions are offered, so an /o2/rpc/1.0.0-only peer still interoperates', () => {
+  /** An `RpcEndpoint` on `p` that echoes every request, closed in teardown. */
+  function echoing(p: Peer): RpcEndpoint {
+    const rpc = new RpcEndpoint(p.transport, { timeoutMs: 10_000 })
+    rpc.serve(async (_from, body) => body)
+    started.push({ stop: () => rpc.close() })
+    return rpc
+  }
+
+  it('a /o2/rpc/1.0.0-only peer and a default peer answer each other’s requests in both directions', async () => {
+    const [old, current] = await Promise.all([peer({ rpcVersions: 'v1-only' }), peer()])
+    const oldId = await dial(current, old)
+    const currentId = current.libp2p.peerId.toString()
+    // Both sides, because each reply is a stream its responder dials.
+    const dialledByOld = recordDials(old)
+    const dialledByCurrent = recordDials(current)
+    const [oldRpc, currentRpc] = [echoing(old), echoing(current)]
+
+    expect(await currentRpc.request(oldId, { from: 'current' })).toEqual({ from: 'current' })
+    expect(await oldRpc.request(currentId, { from: 'old' })).toEqual({ from: 'old' })
+
+    // A request and a reply in each direction: two streams dialled by each side, every one
+    // of them negotiated on the old id.
+    expect(dialledByCurrent).toEqual([O2_RPC_PROTOCOL_V1, O2_RPC_PROTOCOL_V1])
+    expect(dialledByOld).toEqual([O2_RPC_PROTOCOL_V1, O2_RPC_PROTOCOL_V1])
+  }, 60_000)
+
+  it('a default node offers both ids', async () => {
+    const node = await peer()
+    expect(node.libp2p.getProtocols()).toContain(O2_RPC_PROTOCOL)
+    expect(node.libp2p.getProtocols()).toContain(O2_RPC_PROTOCOL_V1)
+  }, 60_000)
+
+  it('a /o2/rpc/2.0.0-only peer reaches a default peer on the new id', async () => {
+    const [fresh, current] = await Promise.all([peer({ rpcVersions: 'v2-only' }), peer()])
+    const currentId = await dial(fresh, current)
+    const dialledByFresh = recordDials(fresh)
+    const dialledByCurrent = recordDials(current)
+    const [freshRpc] = [echoing(fresh), echoing(current)]
+
+    expect(await freshRpc.request(currentId, { from: 'fresh' })).toEqual({ from: 'fresh' })
+    expect(dialledByFresh).toEqual([O2_RPC_PROTOCOL])
+    expect(dialledByCurrent).toEqual([O2_RPC_PROTOCOL])
+  }, 60_000)
+})
+
 describe('NET-09 — a per-peer send gate, and the tear-down it exists to stop', () => {
   /**
    * The tear-down, reproduced. **This is the instrument the negative reading below
