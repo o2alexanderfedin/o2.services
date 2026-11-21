@@ -3345,6 +3345,11 @@ export class BrowserNode {
    * - **the same bounds**: a second `Libp2pTransport` started with the fabric transport's own
    *   `limits` object and `maxMessageBytes`, so the two protocols count their streams toward
    *   one peer together and an oversized app message is refused by the fabric's bound;
+   * - **the same framing as the fabric's new id** (NET-16, D-16): every message on `protocol`
+   *   is one length-prefixed frame, checked against that bound before its body is read, and
+   *   a frame that ends early is refused as truncated. `protocol` is the only id registered:
+   *   app endpoints are unreleased, so no peer speaks the old stream-end framing on an app id
+   *   and there is no second, old-framing id to fall back to;
    * - **the same tap**: the endpoint is built over `this.egress.tap(...)`, so every app frame
    *   is recorded in this node's one manifest and scanned against the same sovereign payloads.
    *
@@ -3393,8 +3398,9 @@ export class BrowserNode {
    *
    * Kept because nothing else names the drop: the sender learns only by its own timeout, and
    * a sender the verifier refuses sees that same timeout. The transport's own refusals are
-   * `Libp2pTransport.refusedInbound` and `refusedOverBudget`; this is the third, and it is
-   * per endpoint. `undefined` when this node has no app endpoint open on `protocol`.
+   * `Libp2pTransport.refusedInbound`, `refusedOverBudget`, `refusedTruncated` and
+   * `refusedTrailing` (the last two since Phase 47.1); this counter sits beside them, and it
+   * is per endpoint. `undefined` when this node has no app endpoint open on `protocol`.
    * `fabric-node.ts` carries the same method.
    */
   appRefusedAwaitingVerdict(protocol: string): number | undefined {

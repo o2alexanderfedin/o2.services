@@ -12,6 +12,7 @@ import {
 } from '@o2/libp2p'
 import type { PeerVerdict } from '@o2/libp2p'
 import { RpcFailure, encodeRequest, parseResponse } from '@o2/net'
+import { peerIdFromString } from '@libp2p/peer-id'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 // Test-only relative import, the same one `execution-deadline.node.test.ts` takes.
 import { MODULE_ECHOES_INPUT } from '../../core/src/executor/fixtures.ts'
@@ -43,6 +44,21 @@ async function until(predicate: () => boolean, timeoutMs: number, what: string):
     await new Promise((r) => setTimeout(r, 20))
   }
   throw new Error(`timed out waiting for ${what}`)
+}
+
+/**
+ * An unsigned LEB128 (varint) encoding of `n`, the length prefix an app endpoint's frames
+ * carry since Phase 47.1. Local for the reason {@link until} is.
+ */
+function varintPrefix(n: number): Uint8Array {
+  const out: number[] = []
+  let rest = n
+  while (rest >= 0x80) {
+    out.push((rest & 0x7f) | 0x80)
+    rest = Math.floor(rest / 0x80)
+  }
+  out.push(rest)
+  return Uint8Array.from(out)
 }
 
 /** What a failed request settled with, or `null` when it was answered. */
@@ -150,7 +166,7 @@ describe('APP-01 - an app endpoint beside the fabric (o2 #60)', () => {
     await b.dial(a.multiaddrs[0]!)
     const before = [...a.libp2p.getProtocols()].sort()
 
-    for (const id of ['/o2/rpc/1.0.0', '/o2/anything']) {
+    for (const id of ['/o2/rpc/1.0.0', '/o2/rpc/2.0.0', '/o2/anything']) {
       const refusal = await a.openAppEndpoint(id).then(
         () => null,
         (cause: unknown) => cause,
@@ -164,6 +180,57 @@ describe('APP-01 - an app endpoint beside the fabric (o2 #60)', () => {
     expect([...a.libp2p.getProtocols()].sort()).toEqual(before)
     expect(a.libp2p.getProtocols()).not.toContain('/o2/anything')
     expect(await fabricExec(b, a)).toBe(true)
+  }, 60_000)
+
+  /**
+   * D-16 (and D-04): an app endpoint is length-prefixed on the id the app chose, and that is
+   * the only id it registers. No old-framing app peer exists anywhere, so there is no
+   * fallback id. The raw streams below write what any peer can write on that id: a framed
+   * request, which is served, and a valid request frame whose prefix declares ten bytes more
+   * than are sent, which a reader that delivered what arrived would serve too.
+   *
+   * The raw requests carry ids far from 1, because `b`'s own endpoint numbers its requests
+   * from 1 and a stray reply must not resolve one of them.
+   */
+  it('NET-16 — an app endpoint frames on its own id and registers no second one', async () => {
+    const [a, b] = await Promise.all([startNode('a'), startNode('b')])
+    await b.dial(a.multiaddrs[0]!)
+    const before = new Set(a.libp2p.getProtocols())
+
+    const served = await a.openAppEndpoint(APP)
+    expect(a.libp2p.getProtocols().filter((id) => !before.has(id))).toEqual([APP])
+    let handled = 0
+    served.serve(async (_from, body) => {
+      handled += 1
+      return body
+    })
+    const asking = await b.openAppEndpoint(APP)
+
+    const requestFrame = (id: number): Uint8Array => {
+      const encoded = encodeCanonical({ k: 'req', id, body: { raw: id } })
+      if (!encoded.ok) throw new Error('request frame does not encode')
+      return encoded.bytes
+    }
+    const rawStream = async (declared: number, body: Uint8Array): Promise<void> => {
+      const stream = await b.libp2p.dialProtocol(peerIdFromString(a.peerId), APP)
+      const prefix = varintPrefix(declared)
+      const bytes = new Uint8Array(prefix.byteLength + body.byteLength)
+      bytes.set(prefix, 0)
+      bytes.set(body, prefix.byteLength)
+      stream.send(bytes)
+      await stream.close()
+    }
+
+    const whole = requestFrame(1_000_001)
+    await rawStream(whole.byteLength, whole)
+    await until(() => handled === 1, 10_000, 'the raw framed request to be served')
+
+    const cut = requestFrame(1_000_002)
+    await rawStream(cut.byteLength + 10, cut)
+
+    // The connection still serves the app afterwards, and the cut request was not served.
+    expect(await asking.request(a.peerId, { after: 'the cut' })).toEqual({ after: 'the cut' })
+    expect(handled).toBe(2)
   }, 60_000)
 
   it('opens one endpoint per protocol id per node, and refuses a second by name', async () => {

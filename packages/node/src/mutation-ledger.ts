@@ -432,6 +432,38 @@ export const MUTATIONS: readonly Mutation[] = [
     signatureSource: 'test-title',
   },
   {
+    id: 'NF7',
+    why:
+      'NET-16 / D-16, T-47.1-08: an app endpoint reads and writes length-prefixed frames on ' +
+      'its own id. Planted 2026-11-21 by 47.1-02 (the app id treated as a stream-end id): a ' +
+      'raw framed request on the app id went unserved and the case failed with "timed out ' +
+      'waiting for the raw framed request to be served". The first APP-01 case stayed green, ' +
+      'because two planted endpoints agree with each other: only a raw frame can see this.',
+    file: 'packages/libp2p/src/libp2p-transport.ts',
+    find: 'protocols.includes(O2_RPC_PROTOCOL_V1) ? O2_RPC_PROTOCOL_V1 : null',
+    replace:
+      'protocols.includes(O2_RPC_PROTOCOL_V1) ? O2_RPC_PROTOCOL_V1 : ' +
+      'protocols[0] === O2_RPC_PROTOCOL ? null : (protocols[0] ?? null)',
+    caughtBy: ['packages/node/src/app-endpoint.node.test.ts'],
+    signature: 'NET-16 — an app endpoint frames on its own id and registers no second one',
+    signatureSource: 'test-title',
+  },
+  {
+    id: 'NF8',
+    why:
+      'NET-16 / D-03: the declared length, not the bytes that arrived, decides where a frame ' +
+      'ends. A reader that takes the smaller of the two delivers a cut frame as if it were ' +
+      'whole, which is the old id\'s weakness on the new one. Planted 2026-11-21 by 47.1-02: ' +
+      'a valid request frame whose prefix declared ten bytes more than were sent was served, ' +
+      'and the app case read "expected 3 to be 2" on the handled count.',
+    file: 'packages/libp2p/src/libp2p-transport.ts',
+    find: 'const length = varint.decode(buf)',
+    replace: 'const length = Math.min(varint.decode(buf), arrived - buf.byteLength)',
+    caughtBy: ['packages/node/src/app-endpoint.node.test.ts'],
+    signature: 'NET-16 — an app endpoint frames on its own id and registers no second one',
+    signatureSource: 'test-title',
+  },
+  {
     id: 'M4',
     why:
       "NET-09's per-peer send gate. With the condition always true every send takes a slot " +
