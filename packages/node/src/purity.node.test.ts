@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process'
-import { readFileSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { readdir } from 'node:fs/promises'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -384,6 +384,183 @@ describe('the scanner can fail — proved against planted source, not assumed', 
     // as of the `demo` root, so the false positive it would have caused is written
     // down here rather than discovered by a confusing red.
     expect(violationsIn('planted.ts', 'let node: BrowserNode | null = null\n', FORBIDDEN)).toEqual([])
+  })
+})
+
+// ---------------------------------------------------------------------------
+// APP-02: no StackBlitz code under packages/ (o2 #61)
+// ---------------------------------------------------------------------------
+
+/**
+ * The WebContainer API is a proprietary product, and using it in production needs a
+ * StackBlitz licence. Keeping it out of this repository keeps O2's own licence track
+ * unaffected; the provider that wraps it lives in the separate `o2-webcontainer`
+ * repository. "Kept out" is checked here rather than remembered.
+ *
+ * **The family's names are assembled from parts, and that is load-bearing.** This file is
+ * under `packages/` and is scanned like every other tracked file — no path is exempt — so
+ * a family specifier written literally anywhere in it, a planted control included, would
+ * redden the guard against itself. The variable names avoid the family word too, because a
+ * template such as `${NAME}/x` puts the variable's *name* into the source text the scanner
+ * reads.
+ */
+const FAMILY_SCOPES: readonly string[] = [
+  ['@', 'web', 'container', '/'].join(''),
+  ['@', 'stack', 'blitz', '/'].join(''),
+]
+const FAMILY_WORD = ['stack', 'blitz'].join('')
+const [WC_SCOPE = '', SB_SCOPE = ''] = FAMILY_SCOPES
+
+/** Tracked files under `packages/` this guard reads as source. */
+const SOURCE_EXTENSION = /\.(?:ts|tsx|js|mjs|cjs)$/
+
+/** Whether a module specifier or a dependency name belongs to the family. */
+function inFamily(name: string): boolean {
+  const lowered = name.toLowerCase()
+  return FAMILY_SCOPES.some((scope) => lowered.startsWith(scope)) || lowered.includes(FAMILY_WORD)
+}
+
+/**
+ * One line with its comment text blanked, so a family name in prose is not read as code.
+ *
+ * Per line, and conservative in the direction that matters: only a line that BEGINS as a
+ * comment is blanked, and code after a `*\/` on such a line is kept. A comment that does
+ * not begin its line is scanned as code, which can only produce a visible false red, never
+ * a silent pass. `/// <reference types=…>` is kept, because it pulls in a package's types.
+ */
+function codeOf(line: string): string {
+  const trimmed = line.trimStart()
+  if (trimmed.startsWith('///') && trimmed.includes('<reference')) return line
+  if (trimmed.startsWith('//')) return ''
+  if (trimmed.startsWith('/*') || trimmed.startsWith('*')) {
+    const close = trimmed.indexOf('*/', trimmed.startsWith('/*') ? 2 : 0)
+    return close === -1 ? '' : trimmed.slice(close + 2)
+  }
+  return line
+}
+
+/**
+ * `from '…'`, bare `import '…'`, `import('…')`, `require('…')`, `require.resolve('…')`,
+ * `import.meta.resolve('…')` and a triple-slash type reference — over the whole text, so a
+ * specifier a formatter moved to the next line is still reached.
+ */
+const MODULE_REFERENCE =
+  /\b(?:from|import|require|require\.resolve|import\.meta\.resolve)\s*\(?\s*['"`]([^'"`\n]+)['"`]|\/\/\/\s*<reference\s+(?:types|path)\s*=\s*['"]([^'"\n]+)['"]/g
+
+/** Every module reference in one source text, with the 1-based line its keyword is on. */
+function moduleReferencesOf(source: string): { line: number; specifier: string }[] {
+  const code = source.split('\n').map(codeOf).join('\n')
+  const found: { line: number; specifier: string }[] = []
+  let line = 1
+  let counted = 0
+  for (const match of code.matchAll(MODULE_REFERENCE)) {
+    for (let at = counted; at < match.index; at++) if (code[at] === '\n') line++
+    counted = match.index
+    const specifier = match[1] ?? match[2]
+    if (specifier !== undefined) found.push({ line, specifier })
+  }
+  return found
+}
+
+/** The family specifiers one source text references, rendered `<path>:<line> imports <specifier>`. */
+function familyReferencesIn(label: string, source: string): string[] {
+  return moduleReferencesOf(source)
+    .filter(({ specifier }) => inFamily(specifier))
+    .map(({ line, specifier }) => `${label}:${line} imports ${specifier}`)
+}
+
+describe('APP-02 - no StackBlitz code under packages/ (o2 #61)', () => {
+  it('flags a static import, a dynamic import and a require, each with its line', () => {
+    const source = [
+      `import { WebContainer } from '${WC_SCOPE}api'`,
+      'const unrelated = 1',
+      `const lazy = await import("${SB_SCOPE}sdk")`,
+      `const sdk = require('${FAMILY_WORD}-sdk')`,
+      // A formatter may break a long call, so the specifier can sit on the next line.
+      'const split = require(',
+      `  '${WC_SCOPE}api'`,
+      ')',
+      `const tpl = await import(\`${SB_SCOPE}sdk\`)`,
+      `export * from '${WC_SCOPE}api'`,
+    ].join('\n')
+    expect(familyReferencesIn('planted.ts', source)).toEqual([
+      `planted.ts:1 imports ${WC_SCOPE}api`,
+      `planted.ts:3 imports ${SB_SCOPE}sdk`,
+      `planted.ts:4 imports ${FAMILY_WORD}-sdk`,
+      `planted.ts:5 imports ${WC_SCOPE}api`,
+      `planted.ts:8 imports ${SB_SCOPE}sdk`,
+      `planted.ts:9 imports ${WC_SCOPE}api`,
+    ])
+  })
+
+  it('flags the resolve forms and a triple-slash type reference', () => {
+    const source = [
+      `const where = require.resolve('${WC_SCOPE}api')`,
+      `const url = import.meta.resolve('${SB_SCOPE}sdk')`,
+      `/// <reference types="${WC_SCOPE}api" />`,
+    ].join('\n')
+    expect(familyReferencesIn('planted.ts', source)).toEqual([
+      `planted.ts:1 imports ${WC_SCOPE}api`,
+      `planted.ts:2 imports ${SB_SCOPE}sdk`,
+      `planted.ts:3 imports ${WC_SCOPE}api`,
+    ])
+  })
+
+  it('flags a specifier containing the family word in any case, not only the two scopes', () => {
+    expect(inFamily(`${WC_SCOPE}api`)).toBe(true)
+    expect(inFamily(`${SB_SCOPE}sdk`)).toBe(true)
+    expect(inFamily(`some-${FAMILY_WORD.toUpperCase()}-wrapper`)).toBe(true)
+    expect(inFamily('@o2/core')).toBe(false)
+    expect(inFamily('webcontainer-lookalike')).toBe(false)
+  })
+
+  it('reports nothing when the family is named only in a comment or a plain string', () => {
+    const source = [
+      `// we never import '${WC_SCOPE}api' here`,
+      '/**',
+      ` * nor import { x } from '${SB_SCOPE}sdk'`,
+      ' */',
+      `/* require('${FAMILY_WORD}') */`,
+      `const name = '${WC_SCOPE}api'`,
+      `const label = "the ${FAMILY_WORD} provider lives elsewhere"`,
+      "import { publicNodes } from '@o2/core'",
+    ].join('\n')
+    expect(familyReferencesIn('planted.ts', source)).toEqual([])
+  })
+
+  it('still sees an import that follows a closed comment on the same line', () => {
+    // Blanking comments is the one place this scanner can fail open, so the two forms
+    // where code shares a line with a comment are pinned.
+    const source = [`/* lead */ import a from '${WC_SCOPE}api'`, ` */ import b from '${SB_SCOPE}sdk'`].join('\n')
+    expect(familyReferencesIn('planted.ts', source)).toEqual([
+      `planted.ts:1 imports ${WC_SCOPE}api`,
+      `planted.ts:2 imports ${SB_SCOPE}sdk`,
+    ])
+  })
+
+  it('finds no family specifier in any tracked source file under packages/', () => {
+    const population = [...trackedPaths(ROOT)].filter(
+      (path) => path.startsWith('packages/') && SOURCE_EXTENSION.test(path),
+    )
+    // An empty or truncated walk would pass the verdict below, so the population is
+    // asserted first — and this file must be in it, or "no path is exempt" is not true.
+    expect(population.length).toBeGreaterThan(500)
+    expect(population).toContain('packages/node/src/purity.node.test.ts')
+
+    const findings: { paths: string[]; line: string }[] = []
+    let references = 0
+    for (const path of population) {
+      const absolute = join(ROOT, path)
+      // A tracked file deleted in the working tree holds no import; reading it would
+      // redden this guard for somebody else's in-flight delete.
+      if (!existsSync(absolute)) continue
+      const source = readFileSync(absolute, 'utf8')
+      references += moduleReferencesOf(source).length
+      findings.push(...familyReferencesIn(path, source).map((line) => ({ paths: [path], line })))
+    }
+    // Files read is not imports read, and the verdict is computed from the imports.
+    expect(references, 'read the tree but extracted almost no imports').toBeGreaterThan(1000)
+    expect(blocking('purity/app-02/source', findings, SCOPE)).toEqual([])
   })
 })
 
