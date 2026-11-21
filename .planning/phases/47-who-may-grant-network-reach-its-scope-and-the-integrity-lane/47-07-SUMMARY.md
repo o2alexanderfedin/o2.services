@@ -36,7 +36,7 @@ decisions:
   - "DelegationScopeRefusal has three arms: without-reach (names the field), hosts (carries the HostListRefusal), bad-subject"
   - "The DelegationSigner docblock said capability.ts has 'exactly three imports'. It now has two more import lines, both from reach-hosts.ts, which imports nothing; the comment says so"
 metrics:
-  duration: "about 9 min of commits (base 21:50, first commit 21:53, last code commit 21:58 local, 2026-11-20), plus two full node lanes and this summary"
+  duration: "no start time was recorded; base commit 8ed62871 21:50:24 to last code commit 718f419b 21:58:30 is 8 min 06 s, first to last code commit (21:53:57 to 21:58:30) is 4 min 33 s, local, 2026-11-20; plus two full node lanes and this summary"
   completed: 2026-11-20
 actuals:
   size_chars_over_4: 7707  # 30829 chars of `git diff 8ed62871 718f419b -- packages` / 4; key renamed because the vocabulary guard refuses the template's word
@@ -128,7 +128,7 @@ plants below stand in for that RED.
 |---|-------|---------|
 | P1 | `payloadOf`: `hosts === undefined \|\| true` | EXIT=1, 2 failed: alter/add/strip case, wire round trip |
 | P2 | `payloadOf`: `subject === undefined \|\| true` | EXIT=1, 1 failed: alter/add/strip case |
-| P3 | `subjectValue` drops `publisher` when `moduleCid` is present | EXIT=1, 1 failed: alter/add/strip case ("publisher added beside the moduleCid") |
+| P3 | `subjectValue` drops `publisher` when `moduleCid` is present | EXIT=1, 1 failed: alter/add/strip case. Re-planted to read the row: `expected 'publisher added beside the moduleCid:…' to be 'publisher added beside the moduleCid:…'`, `CMP=0` again |
 | P4 | `payloadOf` hashes hosts as given (no sort, no de-duplication) | EXIT=1, 1 failed: the same-set-reordered control |
 | P5 | `parseDelegation`: no reach check on `hosts` | EXIT=1, 1 failed: hosts alone / subject alone without reach |
 | P6 | `delegationToValue` drops `hosts` | EXIT=1, 3 failed: control, wire round trip, without-reach split |
@@ -153,10 +153,11 @@ plants below stand in for that RED.
 
 | Command | Result |
 |---------|--------|
-| `npx tsc --noEmit -p .` | EXIT 0 (at each commit) |
+| `npx tsc --noEmit -p .` | EXIT 0 at `a58b4035` and at `718f419b`. Not run at the RED commit `e4163387`, which cannot typecheck: its test names `hosts` and `subject` before the type had them |
 | `npx vitest run --project node packages/net/src/protocol.test.ts packages/core/src/capability.test.ts packages/node/src/mutation-guard.node.test.ts` | EXIT 0, 244 passed at `a58b4035`; 255 passed at `718f419b` (verbose run, the title `CAP-02 - an operator grants reach through an ordinary delegation` is in the output) |
 | `grep -c "'reach'"` capability.ts / protocol.ts | 7 / 3 (needed >=1 each) |
-| `grep -c 120550c1 packages/core/src/capability.test.ts` | >=1 |
+| `grep -c 120550c1 packages/core/src/capability.test.ts` | 3 |
+| Second `Delegation` codec? `grep -rn "as Delegation\|as readonly Delegation\|parseDelegation\|delegationToValue" packages/*/src`, non-test files | Only `protocol.ts` (the codec) and two `as Delegation` reads inside `verifyChain`. Every other non-test file that names `abilities` with a delegation calls `delegate(...)` (`capability-fixture.ts`, `bin/bench.ts`, `bin/agent.ts`, `dispatch-chain.ts`). No second codec rebuilds a `Delegation` field by field |
 | `git status --porcelain packages/core/src/` after capture | empty |
 | Full node lane, run 1 at `718f419b` | **EXIT=1**: `1 failed / 4101 passed / 46 skipped (4148)`. The failure is `fs-blockstore.node.test.ts` "does not count the identity, provider or certificate files as blocks", `Test timed out in 5000ms`. Re-run alone: EXIT 0, 6/6. `real 118.78 user 1824.35 sys 532.86` |
 | Full node lane, run 2 at `718f419b` | **EXIT=0**: `274 passed / 5 skipped` files, `4101 passed / 47 skipped (4148)` tests. `real 119.17 user 1828.43 sys 550.47`, `(user+sys)/real` 19.9; host load/core 1.53 before, 2.07 after |
@@ -168,7 +169,10 @@ plants below stand in for that RED.
   passed alone. That makes it
   load-sensitive. It is not proof that this plan did not cause it.
 - **The skip count moved.** Run 2 counts 47 skipped against run 1's 46, with 4101 passed in
-  both. One case that ran in run 1 was skipped in run 2. I did not identify which.
+  both. A diff of the two logs' per-file lines names it: `speculation-agents.node.test.ts` reads
+  `(6 tests)` in run 1 and `(6 tests | 1 skipped)` in run 2. That file has a `ctx.skip()` behind
+  its "reconstruction drifted" gate. I did not read why the gate tripped
+  in run 2.
 
 ## What was NOT met, or is not this plan's
 
@@ -180,6 +184,11 @@ plants below stand in for that RED.
 - **No caller.** No node yet consumes a reach chain. Nothing in `fabric-node.ts` or
   `browser-node.ts` reads `hosts` or `subject`.
 - **The browser and e2e lanes were not run.** This plan's files run in the node project.
+- **Caveat for 47-13: build reach links only through `delegate` or `parseDelegation`.**
+  `payloadOf` uses `in` on `subject`. A `subject` that is not an object, such as `null` or a
+  string, therefore makes `verifyChain` throw a `TypeError` above its `try`, where a
+  `bad-signature` refusal would be expected. Both constructors refuse such a subject. A chain
+  cast straight from loaded JSON does not go through either of them.
 
 ## Deviations from Plan
 
