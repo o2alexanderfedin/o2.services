@@ -464,6 +464,58 @@ export const MUTATIONS: readonly Mutation[] = [
     signatureSource: 'test-title',
   },
   {
+    id: 'NF9',
+    why:
+      'NET-16 / D-19 trap 1 (47.1-RESEARCH Pitfall 1): `maxBufferSize` raised to the bound ' +
+      "plus its prefix. Without it the library's 4 194 304-byte read buffer applies, half " +
+      'the shipped 8 MiB bound, and a legal message above 4 MiB is refused. Planted ' +
+      '2026-11-21 by 47.1-03 (the property deleted): the 8 MiB case went red, refused by the ' +
+      "overflow arm (7.3.0's plain `Error`, `Read buffer overflow`), which logged " +
+      '"overflowed the 8388612-byte read buffer — stream aborted".',
+    file: 'packages/libp2p/src/libp2p-transport.ts',
+    find: '        maxBufferSize: max + prefixMax,\n',
+    replace: '',
+    caughtBy: ['packages/node/src/transport-bounds.node.test.ts'],
+    signature: 'delivers exactly MAX_INBOUND_MESSAGE_BYTES at the shipped default',
+    signatureSource: 'test-title',
+  },
+  {
+    id: 'NF10',
+    why:
+      'NET-16 / D-19 trap 2 (47.1-RESEARCH Pitfall 2): the length guard in the ' +
+      '`lengthDecoder`. The varint decoder throws `RangeError` for an incomplete prefix and ' +
+      "for an endless one alike, and `lpStream` reads every `RangeError` as 'read another " +
+      "byte'. Planted 2026-11-21 by 47.1-03 (the guard deleted, the decode kept): 64 KiB of " +
+      '`0x80` was not refused within 2 s, and the case read `refusedInbound` 0 where it ' +
+      'expects 1.',
+    file: 'packages/libp2p/src/libp2p-transport.ts',
+    find:
+      '          if (buf.byteLength > prefixMax) {\n' +
+      '            throw new InboundTooLarge(\n' +
+      '              `inbound message from ${from} has a length prefix longer than the ${prefixMax} bytes a ${max}-byte bound needs — stream aborted`,\n' +
+      '            )\n' +
+      '          }\n',
+    replace: '',
+    caughtBy: ['packages/node/src/transport-bounds.node.test.ts'],
+    signature: 'refuses a length prefix longer than the bound can need',
+    signatureSource: 'test-title',
+  },
+  {
+    id: 'NF11',
+    why:
+      'NET-16 / D-19 trap 3 (47.1-RESEARCH Pitfall 3): our own budget abort, recorded in ' +
+      '`ours` and checked ahead of every other arm. Once this node aborts the stream, ' +
+      "`lp.read()` rejects with the library's end-of-stream error, not the reason. Planted " +
+      '2026-11-21 by 47.1-03 (arm 1 deleted): the accumulation case read `refusedOverBudget` ' +
+      '0 and `refusedTruncated` 10.',
+    file: 'packages/libp2p/src/libp2p-transport.ts',
+    find: '    } catch (cause) {\n      if (ours !== null) throw ours\n',
+    replace: '    } catch (cause) {\n',
+    caughtBy: ['packages/node/src/transport-bounds.node.test.ts'],
+    signature: 'counts an accumulation it aborted itself as over budget, never as truncated',
+    signatureSource: 'test-title',
+  },
+  {
     id: 'NF15',
     why:
       '47.1-GAPS G1: the one exit of `send` that turns a stream event into an `Error`. ' +

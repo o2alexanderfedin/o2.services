@@ -1298,6 +1298,106 @@ describe('NET-09 — a gate refusal and a dead peer, told apart over the real tr
 })
 
 /**
+ * NET-16 / D-19 — the five `lpStream` traps (47.1-RESEARCH "Common Pitfalls" 1-3 and 9),
+ * each with its own case. `readFramed` configures around each one rather than trusting the
+ * library default; each case below is the one that goes red when that mitigation is removed.
+ */
+describe('NET-16 — the five lpStream traps, each closed and each watched (D-19)', () => {
+  /**
+   * Trap 1 (Pitfall 1): the library's read buffer defaults to 4 194 304 bytes, half the
+   * shipped bound, so a legal message above 4 MiB would be refused as an overflow.
+   */
+  it('delivers exactly MAX_INBOUND_MESSAGE_BYTES at the shipped default', async () => {
+    const receiverErrors = new ErrorCapture()
+    const [sender, receiver] = await Promise.all([peer(), peer({}, receiverErrors)])
+    const to = await dial(sender, receiver)
+
+    const whole = frame(MAX_INBOUND_MESSAGE_BYTES)
+    const failed = await sender.transport.send(to, whole).then(
+      () => null,
+      (cause: unknown) => cause,
+    )
+    const counted = (): number =>
+      Object.values(refusals(receiver)).reduce((sum, n) => sum + n, 0)
+    await settles(() => receiver.received.length === 1 || counted() > 0, 20_000)
+    // Read first, so a red names the refusal that fired rather than only the send outcome.
+    expect(
+      receiverErrors.errors.filter((e) => e.name === 'InboundTooLarge').map((e) => e.message),
+    ).toEqual([])
+    expect(failed).toBeNull()
+    expect(refusals(receiver)).toEqual({
+      refusedInbound: 0,
+      refusedOverBudget: 0,
+      refusedTruncated: 0,
+      refusedTrailing: 0,
+    })
+    expect(receiver.received[0]!.byteLength).toBe(MAX_INBOUND_MESSAGE_BYTES)
+    // Compared as buffers: `toEqual` walks 8 MiB element by element and took 22 s, while the
+    // send and the delivery together took 94 ms (measured 2026-11-21).
+    expect(Buffer.from(receiver.received[0]!).equals(Buffer.from(whole))).toBe(true)
+  }, 60_000)
+
+  /**
+   * Trap 2 (Pitfall 2): the varint decoder throws `RangeError` for "incomplete" and "too
+   * long" alike, and `lpStream` reads every `RangeError` as "read another byte". A run of
+   * `0x80` bytes would wait for the read deadline (20 s by default), not 2 s.
+   */
+  it('refuses a length prefix longer than the bound can need', async () => {
+    const receiverErrors = new ErrorCapture()
+    const [sender, receiver] = await Promise.all([peer(), peer({}, receiverErrors)])
+    const to = await dial(sender, receiver)
+
+    const stream = await openRaw(sender, to, O2_RPC_PROTOCOL)
+    await writeOpen(stream, new Uint8Array(64 * 1024).fill(0x80))
+
+    await settles(() => receiver.transport.refusedInbound === 1, 2_000)
+    expect(refusals(receiver)).toEqual({
+      refusedInbound: 1,
+      refusedOverBudget: 0,
+      refusedTruncated: 0,
+      refusedTrailing: 0,
+    })
+    expect(receiver.received).toEqual([])
+    const named = receiverErrors.errors.filter((e) => e.name === 'InboundTooLarge')
+    expect(named).toHaveLength(1)
+    expect(named[0]!.message).toContain('length prefix longer than')
+  }, 60_000)
+
+  /**
+   * Trap 3 (Pitfall 3): once the budget listener aborts the stream, `lp.read()` rejects
+   * with the library's end-of-stream error, not with the reason. Without the local record
+   * checked first, every over-budget refusal would be counted as a truncation.
+   *
+   * The arrangement is the accumulation case's: prefixed `holdOpen` streams, 200 KiB each
+   * against a 256 KiB cap. The counters are read before teardown closes the held streams.
+   */
+  it('counts an accumulation it aborted itself as over budget, never as truncated', async () => {
+    const CAP = 256 * 1024
+    const PER_STREAM = 200 * 1024
+    const BUDGET = CAP * MAX_INBOUND_MESSAGES_IN_FLIGHT_PER_PEER
+    const [sender, receiver] = await Promise.all([peer(), peer({ maxMessageBytes: CAP })])
+    const to = await dial(sender, receiver)
+
+    const streams = Math.ceil((BUDGET * 3) / PER_STREAM)
+    for (let i = 0; i < streams; i++) await holdOpen(sender, to, PER_STREAM)
+
+    // Either count ends the wait, so a misclassification reads red at once, not at 20 s.
+    await settles(
+      () => receiver.transport.refusedOverBudget > 0 || receiver.transport.refusedTruncated > 0,
+      20_000,
+    )
+    // One object, so a red shows the truncation count that took the refusals instead.
+    const read = refusals(receiver)
+    expect({ ...read, refusedOverBudget: read.refusedOverBudget > 0 }).toEqual({
+      refusedInbound: 0,
+      refusedOverBudget: true,
+      refusedTruncated: 0,
+      refusedTrailing: 0,
+    })
+  }, 60_000)
+})
+
+/**
  * 47.1-GAPS G1 — every rejection of `send` is an `Error`, never a stream event.
  *
  * An enrolment request once failed with `rpc send … failed: [object Event]`. Several awaits
