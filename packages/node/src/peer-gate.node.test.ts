@@ -266,8 +266,17 @@ describe('AUTH-02 — stopping a node removes its verifier’s listeners', () =>
    * correct through libp2p's own counter and done nothing. If a future release fixes this,
    * this test fails and the `#stopped` flag can be reconsidered — which is the whole reason
    * to write the finding down as an assertion rather than as a comment.
+   *
+   * **AMENDED 2026-11-21 (Phase 47.1, plan 04) — the release came, and this test failed as it
+   * was written to.** The js-libp2p family bump moved `main-event` 1.0.4 -> 1.0.5, whose
+   * `TypedEventEmitter` now keeps a map from each caller's listener to its wrapper
+   * (`main-event/dist/src/index.js`, `#listeners`) and removes the wrapper. Measured on the
+   * bumped tree: `calls` read 1 after removal, not 2 (`expected 1 to be 2`). The case now pins
+   * the fixed reading, so a regression back to the old shape reds it. The `#stopped` flag in
+   * `PeerVerifier` is kept: it is still correct, and whether to drop it is a separate decision
+   * (47.1-GAPS G2).
    */
-  it('pins the upstream defect: libp2p keeps calling a listener it reports as removed', async () => {
+  it('pins the upstream fix: libp2p stops calling a listener it reports as removed', async () => {
     const node = await start({ blockstoreDir: join(workdir, 'pin') })
 
     let calls = 0
@@ -282,8 +291,9 @@ describe('AUTH-02 — stopping a node removes its verifier’s listeners', () =>
     node.libp2p.removeEventListener('peer:connect', listener)
     node.libp2p.dispatchEvent(new CustomEvent('peer:connect', { detail: peerIdFromString(node.peerId) }))
 
-    // The two readings that disagree. If `calls` ever reads 1 here, the package was fixed.
-    expect(calls).toBe(2)
+    // Until 2026-11-21 these two readings disagreed: `calls` read 2 while the count read 0.
+    // On `main-event` 1.0.5 they agree.
+    expect(calls).toBe(1)
     expect(node.libp2p.listenerCount('peer:connect')).toBe(0)
   }, 40_000)
 })

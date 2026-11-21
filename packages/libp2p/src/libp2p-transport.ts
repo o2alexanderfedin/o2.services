@@ -542,7 +542,8 @@ async function readFramed(
       }
       if (refusal !== null) {
         // The library throws and does not abort, so without this the sender keeps writing
-        // into a peer that has stopped reading and is never told.
+        // into a peer that has stopped reading and is never told. 2026-11-21 (47.1-04): on
+        // 7.4.5 that holds for the declared-length arm only; the overflow arm aborts itself.
         stream.abort(refusal)
         throw refusal
       }

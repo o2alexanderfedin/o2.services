@@ -576,6 +576,13 @@ describe('NET-08 — a peer cannot make this node allocate an unbounded buffer',
    * `refusedInbound` 1 and `refusedOverBudget` 0 (load 13.57). With the cap arm's single
    * `stream.abort(refusal)` line deleted, the same send `resolved` 4/4 on a stream that
    * read `status === 'closed'`.
+   *
+   * **AMENDED 2026-11-21 (Phase 47.1, plan 04).** That last reading was taken on
+   * `@libp2p/utils` 7.3.0. On 7.4.5 this 1 MiB send is refused by the overflow arm, and the
+   * library aborts the stream itself on a `StreamBufferError`, so the sender is told with or
+   * without this project's abort line. Ledger `M3a` planted that day: this case stayed green.
+   * The abort line is now seen by the shipped-default case and the log case, which take the
+   * declared-length arm.
    */
   it('resets the stream, so a sender still holding a window to write is told', async () => {
     // 128 KiB since Phase 47.1, not 16 KiB; see the dated note at the end of the docblock.
