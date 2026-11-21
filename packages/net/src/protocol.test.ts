@@ -256,6 +256,90 @@ describe('DET-03 — a signed module record crosses the wire and still verifies'
     expect(swapped.failure.kind).toBe('bad-signature')
   })
 
+  it('refuses the WHOLE frame for a malformed host list rather than parsing a record with the list dropped', () => {
+    // CAP-03, wire half, refusal side. Every frame below is a genuinely signed record's encoded
+    // value with ONE edit to `wantedHosts` (or to the reach declaration beside it) — never a
+    // record assembled by hand that nobody signed — so the only thing that can make the parse
+    // fail is the edit. The assertion is `null` for the whole request: a parser that dropped
+    // the field instead would hand the resolver a record the publisher never signed, and the
+    // refusal would arrive later as `bad-signature`, a parsing choice wearing a forgery's name.
+    const declared = signName(publisher.priv, {
+      name: 'hosts-malformed',
+      cid: record.cid,
+      version: 1,
+      expiresAt: record.expiresAt,
+      wantsNetworkReach: true,
+      wantedHosts: ['a.example.com', 'b.example.com'],
+    })
+    const frame = (moduleRecord: NameRecord) =>
+      encodeRequest({
+        kind: 'exec',
+        task: {
+          moduleCid,
+          inputCid: moduleCid,
+          partitionIndex: 0,
+          partitionCount: 1,
+          label: 'public',
+          moduleRecord,
+        },
+      })
+    const edited = (edit: (moduleRecord: Record<string, CanonicalValue>) => void): CanonicalValue => {
+      // An `exec` frame is flat: the record sits at its top level beside `moduleCid`.
+      const value = frame(declared) as Record<string, CanonicalValue>
+      const moduleRecord = { ...(value['moduleRecord'] as Record<string, CanonicalValue>) }
+      edit(moduleRecord)
+      return { ...value, moduleRecord }
+    }
+
+    // The control: the same frame, unedited, parses and the record still verifies.
+    const control = parseRequest(edited(() => {}))
+    expect(control).not.toBeNull()
+    if (control === null || control.kind !== 'exec') return
+    expect(control.task.moduleRecord?.wantedHosts).toEqual(['a.example.com', 'b.example.com'])
+    expect(new SignedNameResolver([publisher.pub]).accept(control.task.moduleRecord as NameRecord, NOW).ok).toBe(true)
+
+    const malformed: readonly (readonly [string, (moduleRecord: Record<string, CanonicalValue>) => void])[] = [
+      ['a string', (r) => { r['wantedHosts'] = 'a.example.com' }],
+      ['contains a number', (r) => { r['wantedHosts'] = ['a.example.com', 7] }],
+      ['empty', (r) => { r['wantedHosts'] = [] }],
+      ['unsorted', (r) => { r['wantedHosts'] = ['b.example.com', 'a.example.com'] }],
+      ['duplicated', (r) => { r['wantedHosts'] = ['a.example.com', 'a.example.com', 'b.example.com'] }],
+      ['upper-case', (r) => { r['wantedHosts'] = ['A.example.com', 'b.example.com'] }],
+      ['a wildcard over one label', (r) => { r['wantedHosts'] = ['*.com', 'a.example.com'] }],
+      ['an IP literal', (r) => { r['wantedHosts'] = ['127.0.0.1', 'a.example.com'] }],
+      ['without wantsNetworkReach', (r) => { delete r['wantsNetworkReach'] }],
+    ]
+    for (const [what, edit] of malformed) {
+      expect(parseRequest(edited(edit)), what).toBeNull()
+    }
+  })
+
+  it('still parses and verifies a record that declares nothing, with no wantedHosts key on either side', () => {
+    const encoded = encodeRequest({
+      kind: 'exec',
+      task: {
+        moduleCid,
+        inputCid: moduleCid,
+        partitionIndex: 0,
+        partitionCount: 1,
+        label: 'public',
+        moduleRecord: record,
+      },
+    })
+    const moduleRecord = (encoded as Record<string, CanonicalValue>)['moduleRecord']
+    expect(moduleRecord).toBeDefined()
+    expect(Object.hasOwn(moduleRecord as object, 'wantedHosts')).toBe(false)
+
+    const parsed = parseRequest(encoded)
+    expect(parsed).not.toBeNull()
+    if (parsed === null || parsed.kind !== 'exec') return
+    const carried = parsed.task.moduleRecord
+    expect(carried).toBeDefined()
+    if (carried === undefined) return
+    expect(Object.hasOwn(carried, 'wantedHosts')).toBe(false)
+    expect(new SignedNameResolver([publisher.pub]).accept(carried, NOW).ok).toBe(true)
+  })
+
   it('encodes no moduleRecord key at all for a task that has none', () => {
     const encoded = encodeRequest({
       kind: 'exec',
