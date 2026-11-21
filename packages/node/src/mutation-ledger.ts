@@ -464,6 +464,22 @@ export const MUTATIONS: readonly Mutation[] = [
     signatureSource: 'test-title',
   },
   {
+    id: 'NF15',
+    why:
+      '47.1-GAPS G1: the one exit of `send` that turns a stream event into an `Error`. ' +
+      "`AbstractStream.close()` and `lpStream`'s write both wait through `pEvent` with " +
+      "`rejectionEvents: ['close']`, so a stream that closes first rejects with the event, " +
+      'and an rpc failure read `[object Event]`. Planted 2026-11-21 by 47.1-03 (the ' +
+      'conversion replaced by a bare rethrow): both G1 cases went red, the first with ' +
+      '"expected Event { type: \'close\', … } to be Error: the receiver reset the stream".',
+    file: 'packages/libp2p/src/libp2p-transport.ts',
+    find: '      throw writeFailure(cause)\n',
+    replace: '      throw cause\n',
+    caughtBy: ['packages/node/src/transport-bounds.node.test.ts'],
+    signature: 'rejects with the error a close event carries, not with the event',
+    signatureSource: 'test-title',
+  },
+  {
     id: 'M4',
     why:
       "NET-09's per-peer send gate. With the condition always true every send takes a slot " +

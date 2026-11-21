@@ -579,19 +579,25 @@ async function readFramed(
 }
 
 /**
- * The framed writer's failure, as an `Error`.
+ * A failure of `send`, as an `Error`, whichever await it came from.
  *
- * `lpStream`'s write waits on the stream's `drain` event and rejects with the stream's
- * `close` **event** when the stream closes first — measured in Phase 47.1, where a receiver
- * that refuses the frame and resets the stream made `send` reject with a
- * `StreamResetEvent`. Callers of `send` are owed an `Error`, so the event's own `error` is
- * surfaced when it has one.
+ * Several awaits in `send` wait on a stream event through `pEvent` with
+ * `rejectionEvents: ['close']`, and such a wait rejects with the `close` **event**, not an
+ * error, when the stream closes first. `lpStream`'s write does this (measured in Phase 47.1:
+ * a receiver that refused the frame and reset the stream made `send` reject with a
+ * `StreamResetEvent`), and so does `AbstractStream.close()`, which waits on `idle` and then
+ * `drain` the same way (read in `@libp2p/utils` 7.3.0, `abstract-stream.js`), on both ids.
+ * An enrolment request once failed with `rpc send … failed: [object Event]` (47.1-GAPS G1).
+ * Callers of `send` are owed an `Error`, so the event's own `error`, or its `reason`, is
+ * surfaced when it has one, and its type is named when it has neither.
  */
 function writeFailure(cause: unknown): Error {
   if (cause instanceof Error) return cause
-  const inner: unknown = (cause as { error?: unknown } | null)?.error
-  if (inner instanceof Error) return inner
-  return new Error(`the stream closed while a framed message was being written (${String(cause)})`)
+  const carried = cause as { error?: unknown; reason?: unknown; type?: unknown } | null
+  if (carried?.error instanceof Error) return carried.error
+  if (carried?.reason instanceof Error) return carried.reason
+  const what = typeof carried?.type === 'string' ? `a '${carried.type}' event` : String(cause)
+  return new Error(`the stream failed while a message was being sent, with ${what} and no error`)
 }
 
 /** The ids a transport offers, in dial order. See `Libp2pTransportOptions.rpcVersions`. */
@@ -824,11 +830,7 @@ export class Libp2pTransport implements Transport {
           // One frame: the prefix and the body. The library waits on the stream's own
           // drain event, and the stream splits its write buffer at the transport's
           // message size (16 KiB on WebRTC).
-          try {
-            await lpStream(stream).write(message, { signal })
-          } catch (cause) {
-            throw writeFailure(cause)
-          }
+          await lpStream(stream).write(message, { signal })
         }
         // On the old id closing the write end is what tells the reader the message is
         // complete. On the new id the prefix says so, and the stream still closes cleanly.
@@ -844,9 +846,13 @@ export class Libp2pTransport implements Transport {
           )
         }
       } catch (cause) {
-        stream.abort(cause instanceof Error ? cause : new Error(String(cause)))
+        stream.abort(writeFailure(cause))
         throw cause
       }
+    } catch (cause) {
+      // The one exit every failure after the gate leaves by — the dial, the write, the drain
+      // and the close — so each one reaches the caller as an `Error` (47.1-GAPS G1).
+      throw writeFailure(cause)
     } finally {
       this.#release(to)
     }

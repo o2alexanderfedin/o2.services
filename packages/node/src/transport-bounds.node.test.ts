@@ -1296,3 +1296,64 @@ describe('NET-09 — a gate refusal and a dead peer, told apart over the real tr
     }
   }, 60_000)
 })
+
+/**
+ * 47.1-GAPS G1 — every rejection of `send` is an `Error`, never a stream event.
+ *
+ * An enrolment request once failed with `rpc send … failed: [object Event]`. Several awaits
+ * in `send` wait on a stream event through `pEvent` with `rejectionEvents: ['close']`, and
+ * such a wait rejects with the `close` event itself when the stream closes first:
+ * `lpStream`'s write (47.1-01, measured) and `AbstractStream.close()`, which waits on `idle`
+ * and `drain` (read in `@libp2p/utils` 7.3.0, `abstract-stream.js`). The lane occurrence was
+ * under host load and was not reproduced, so these cases drive the two shapes directly: the
+ * dialled stream's `close` rejects with an event that carries an error, which is the shape
+ * of `@libp2p/interface`'s `StreamCloseEvent` (`events.js`), and the dial rejects with an
+ * event that carries none.
+ */
+describe('47.1-GAPS G1 — send rejects with an Error, never with a stream event', () => {
+  it('rejects with the error a close event carries, not with the event', async () => {
+    const [sender, receiver] = await Promise.all([peer(), peer()])
+    const to = await dial(sender, receiver)
+    const inner = new Error('the receiver reset the stream')
+    const original = sender.libp2p.dialProtocol.bind(sender.libp2p)
+    sender.libp2p.dialProtocol = (async (...args: Parameters<Libp2p['dialProtocol']>) => {
+      const stream = await original(...args)
+      stream.close = async (): Promise<void> =>
+        Promise.reject(Object.assign(new Event('close'), { error: inner }))
+      return stream
+    }) as Libp2p['dialProtocol']
+
+    const cause = await sender.transport.send(to, frame(1_024)).then(
+      () => null,
+      (c: unknown) => c,
+    )
+    expect(cause).toBe(inner)
+  }, 60_000)
+
+  it('names an event that carries no error, so an rpc failure never reads [object Event]', async () => {
+    const [sender, receiver] = await Promise.all([peer(), peer()])
+    const to = await dial(sender, receiver)
+    sender.libp2p.dialProtocol = (async () =>
+      Promise.reject(new Event('close'))) as unknown as Libp2p['dialProtocol']
+
+    const cause = await sender.transport.send(to, frame(1_024)).then(
+      () => null,
+      (c: unknown) => c,
+    )
+    expect(cause).toBeInstanceOf(Error)
+    expect((cause as Error).message).toContain("a 'close' event")
+
+    const rpc = new RpcEndpoint(sender.transport, { timeoutMs: 10_000 })
+    try {
+      const failure = await rpc.request(to, { probe: true }).then(
+        () => null,
+        (c: unknown) => c,
+      )
+      expect(failure).toBeInstanceOf(RpcFailure)
+      expect((failure as RpcFailure).message).not.toContain('[object Event]')
+      expect((failure as RpcFailure).message).toContain("a 'close' event")
+    } finally {
+      rpc.close()
+    }
+  }, 60_000)
+})
