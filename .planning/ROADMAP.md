@@ -3110,10 +3110,10 @@ choice 2026-11-20** as APP-01 and APP-02. Decisions are in `47-CONTEXT.md`.
   7. Each new guard has a mutation-ledger entry whose signature was read off a real planted run.
      Each plant is restored by surgical inverse and verified with `cmp`.
 **Depends on:** Phase 46
-**Plans:** 25 plans in 11 waves
+**Plans:** 1/25 plans executed in 11 waves
 
 Plans:
-- [ ] `47-01-PLAN.md` — install, the per-plan worktree decision, and the hermetic HTTPS harness with its decision rule (wave 1)
+- [x] `47-01-PLAN.md` — install, the per-plan worktree decision, and the hermetic HTTPS harness with its decision rule (wave 1)
 - [ ] `47-02-PLAN.md` — CAP-03: `NameRecord.wantedHosts` inside the signature, three codecs, wildcard canonical form, a 120550c1 literal (wave 2)
 - [ ] `47-03-PLAN.md` — APP-01: `openAppEndpoint` on both factories, shared per-peer limits, `EgressGuard.tap`, `PeerVerifier.admitsInbound`, `/o2/` refused; its barrel exports registered in the commit that adds them (wave 2)
 - [ ] `47-04-PLAN.md` — CAP-05: the `network-attested` arm, one executor at a time, at-least-once with attempts counted, never compared (wave 2)
