@@ -101,7 +101,27 @@ function labelRefusal(entry: string, name: string): HostListRefusal | null {
   return null
 }
 
-/** One entry against the canonical form. `null` when it holds. */
+/**
+ * Whether a dotted name is one a URL parser reads as an IPv4 address. WHATWG URL's host parser
+ * treats a host whose LAST label is a number — all decimal digits, or `0x` followed by hex — as
+ * IPv4, which is why `127.1`, `2130706433` and `0x7f.0.0.1` all parse to `127.0.0.1` (measured
+ * with `new URL('https://…/').hostname` on Node 24). A dotted-quad check alone would sign a
+ * loopback address spelled one of those other ways.
+ */
+function endsInANumber(name: string): boolean {
+  const last = name.slice(name.lastIndexOf('.') + 1)
+  if (last.length === 0) return false
+  if (/^[0-9]+$/.test(last)) return true
+  return /^0x[0-9a-f]*$/.test(last)
+}
+
+/**
+ * One entry against the canonical form. `null` when it holds.
+ *
+ * The checks run in a fixed order, because `:` belongs to three different refusals: a bracket or
+ * two colons is an IPv6 literal, and any other `:` is a port or a scheme. Each later check may
+ * assume every earlier one held.
+ */
 function entryRefusal(entry: string): HostListRefusal | null {
   for (const character of entry) {
     const code = character.charCodeAt(0)
@@ -109,9 +129,27 @@ function entryRefusal(entry: string): HostListRefusal | null {
     // refused here rather than folded, so the two are one arm.
     if (code > 0x7e || (code >= 0x41 && code <= 0x5a)) return { kind: 'not-lower-case-ascii', entry }
   }
+  if (entry.includes('[') || entry.includes(']')) return { kind: 'ip-literal', entry }
+  if (entry.split(':').length > 2) return { kind: 'ip-literal', entry }
+  for (const marker of [':', '/', '@', '?', '#']) {
+    if (entry.includes(marker)) return { kind: 'has-scheme-port-path-or-userinfo', entry }
+  }
+
   const isWildcard = entry.startsWith(WILDCARD_PREFIX)
   const name = isWildcard ? entry.slice(WILDCARD_PREFIX.length) : entry
-  return labelRefusal(entry, name)
+  // `name` is the whole entry when it is not a wildcard, so this one test refuses a `*` anywhere
+  // but a single leading `*.` label.
+  if (name.includes('*')) return { kind: 'bad-wildcard', entry }
+  // Counted over the whole entry, `*.` included: the shortest host `*.base` can match is one
+  // character and a dot longer than `base`, so a longer entry could match no valid host at all.
+  if (entry.length > MAX_NAME) return { kind: 'name-too-long', entry }
+
+  const labels = labelRefusal(entry, name)
+  if (labels !== null) return labels
+  if (endsInANumber(name)) return { kind: 'ip-literal', entry }
+  if (name === 'localhost' || name.endsWith('.localhost')) return { kind: 'loopback-name', entry }
+  if (isWildcard && name.split('.').length < 2) return { kind: 'wildcard-too-broad', entry }
+  return null
 }
 
 /**

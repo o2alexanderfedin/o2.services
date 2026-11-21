@@ -21,7 +21,7 @@ import { NotEncodableError, encodeCanonical } from './canonical/encode.ts'
 import type { CanonicalValue } from './canonical/encode.ts'
 import { fromHex, toHex } from './capability.ts'
 import type { PublicKeyHex } from './capability.ts'
-import { canonicalHostPatterns, describeHostListRefusal } from './reach-hosts.ts'
+import { canonicalHostPatterns, describeHostListRefusal, isCanonicalHostList } from './reach-hosts.ts'
 import type { HostListRefusal } from './reach-hosts.ts'
 
 /**
@@ -341,6 +341,10 @@ export function encodeNameRecord(record: NameRecord): string {
       // Emitted only when present, matching `payloadOf`. A `"wantsNetworkReach": false` in
       // the file would decode to a record that is not the one that was signed.
       ...(record.wantsNetworkReach === undefined ? {} : { wantsNetworkReach: record.wantsNetworkReach }),
+      // CAP-03. Emitted only when present, matching `payloadOf`, and as the list the record
+      // carries: `signName` stored it in canonical form, and re-sorting it here would hide a
+      // record whose field and payload disagree.
+      ...(record.wantedHosts === undefined ? {} : { wantedHosts: [...record.wantedHosts] }),
       signature: record.signature,
     },
     null,
@@ -458,6 +462,19 @@ export function decodeNameRecord(text: string): NameRecord | null {
     wantsNetworkReach = true
   }
 
+  // CAP-03, on the same rule. Absent means the module declares no host and decodes fine.
+  // Present without `wantsNetworkReach: true`, or present and not an already-canonical list —
+  // empty, unsorted, duplicated, upper-case, a wildcard over one label, an IP literal, not an
+  // array of strings — refuses the whole record. Never repaired: sorting, de-duplicating or
+  // lower-casing a received list would hand the resolver a payload the publisher never signed.
+  const wantedHostsValue = value['wantedHosts']
+  let wantedHosts: readonly string[] | undefined
+  if (wantedHostsValue !== undefined) {
+    if (wantsNetworkReach !== true) return null
+    if (!isCanonicalHostList(wantedHostsValue)) return null
+    wantedHosts = [...wantedHostsValue]
+  }
+
   return {
     name,
     cid,
@@ -468,6 +485,7 @@ export function decodeNameRecord(text: string): NameRecord | null {
     ...(translationKeyCid === undefined ? {} : { translationKeyCid }),
     ...(delegation === undefined ? {} : { delegation }),
     ...(wantsNetworkReach === undefined ? {} : { wantsNetworkReach }),
+    ...(wantedHosts === undefined ? {} : { wantedHosts }),
   }
 }
 

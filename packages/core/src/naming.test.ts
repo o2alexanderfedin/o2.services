@@ -743,7 +743,7 @@ describe('CAP-03 - a module declares the hosts it wants', () => {
       { ...good, wantedHosts: null },
       withoutReach,
     ]) {
-      expect(decodeNameRecord(JSON.stringify(rewritten)), JSON.stringify(rewritten.wantedHosts)).toBeNull()
+      expect(decodeNameRecord(JSON.stringify(rewritten)), JSON.stringify(rewritten['wantedHosts'])).toBeNull()
     }
   })
 })
