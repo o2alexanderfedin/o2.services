@@ -1,6 +1,7 @@
 import { ed25519 } from '@noble/curves/ed25519.js'
 import { describe, expect, it } from 'vitest'
 import {
+  DelegationScopeError,
   DelegationSignerMismatchError,
   MAX_CHAIN_DEPTH,
   delegate,
@@ -402,5 +403,192 @@ describe('delegateWith — signing through a port, for a key the caller cannot r
       },
     }
     await expect(delegateWith(broken, fields)).rejects.toThrow(DelegationSignerMismatchError)
+  })
+})
+
+/**
+ * CAP-02 — the operator's reach grant is an ordinary delegation: the ability `'reach'` and two
+ * optional signed fields, `hosts` and `subject`. These cases pin the format only. The chain
+ * policy over it (every link carries hosts, the intersection over links, link 0 names a subject)
+ * belongs to a separate verifier, so a link without either field is still a link here.
+ */
+describe('CAP-02 - an operator grants reach through an ordinary delegation', () => {
+  const operator = keypair(41)
+  const fleet = keypair(42)
+  const node = keypair(43)
+  const MODULE = 'bafkreigh2akiscaildcqabsyg3dfr6chu3fgpregiymsck7e7aqa4s52zy'
+  const reachOptions = {
+    ownerKey: operator.pub,
+    ownerId: operator.pub,
+    audience: node.pub,
+    ability: 'reach' as const,
+    now: NOW,
+  }
+  const reachBase = { ownerId: operator.pub, expiresAt: LATER }
+
+  function reachLink(extra: Partial<Pick<Delegation, 'hosts' | 'subject'>> = {}): Delegation {
+    return delegate(operator.priv, {
+      ...reachBase,
+      audience: node.pub,
+      abilities: ['reach'],
+      hosts: ['api.example.com', '*.cdn.example.com'],
+      subject: { moduleCid: MODULE },
+      ...extra,
+    })
+  }
+
+  function failureOf(chain: readonly Delegation[]): string {
+    const result = verifyChain(chain, reachOptions)
+    return result.ok ? 'ok' : result.failure.kind
+  }
+
+  it('signs a delegation with no hosts and no subject to the exact bytes signed before the fields existed', () => {
+    // Comparing two calls to today's `delegate` would prove only that it agrees with itself, so
+    // the signature below is a LITERAL, captured on 2026-11-20 by running `delegate` from
+    // `capability.ts` as it stood at commit 120550c1 — before `hosts`, `subject` and `'reach'`
+    // existed in it (`grep -c "hosts\|subject\|'reach'"` on that file is 0) — against the
+    // fixture built here. Route taken, naming.test.ts's 707ec0e route: `git show
+    // 120550c1:packages/core/src/capability.ts` written to a temporary file inside
+    // `packages/core/src/`, `delegate` imported from it by a temporary script run once under
+    // Node's `--experimental-strip-types`, the signature printed and pasted below, then both
+    // files deleted and `git status --porcelain packages/core/src/` confirmed empty.
+    // `git diff --stat 120550c1 HEAD -- packages/core/src/capability.ts packages/core/src/canonical`
+    // was empty that day, before 47-07 touched `capability.ts`, so the old `delegate` ran
+    // against today's `encodeCanonical` and ed25519.
+    const issuer = new Uint8Array(32).fill(0x2b)
+    const audience = toHex(ed25519.getPublicKey(new Uint8Array(32).fill(0x2c)))
+    const link = delegate(issuer, {
+      audience,
+      ownerId: 'pre-reach-fixture',
+      abilities: ['execute', 'delegate'],
+      expiresAt: 2_000_000_000_000,
+    })
+
+    expect(link.issuer).toBe('4508a07aa941707f3eb2db94c8897a80b2c1197476b6de213ac273df7d86c4ff')
+    expect(link.signature).toBe(
+      '797f443c5c7c00b19b298d65416228ea227d2f8154961dd66c4a895eaa4194b6f4043df131110ab1fa5bad1cbaf0d48db96021a985850ad54461054678054301',
+    )
+    expect(Object.hasOwn(link, 'hosts')).toBe(false)
+    expect(Object.hasOwn(link, 'subject')).toBe(false)
+  })
+
+  it('verifies a reach link with hosts and a subject through the ordinary chain verifier', () => {
+    const link = reachLink()
+    expect(failureOf([link])).toBe('ok')
+    // The canonical list is what is stored on the link, not the caller's order.
+    expect(link.hosts).toEqual(['*.cdn.example.com', 'api.example.com'])
+    expect(link.subject).toEqual({ moduleCid: MODULE })
+  })
+
+  it('stores the canonical host list, de-duplicated and sorted, and the same set in another order verifies', () => {
+    const link = reachLink({ hosts: ['b.example.com', 'a.example.com', 'b.example.com'] })
+    expect(link.hosts).toEqual(['a.example.com', 'b.example.com'])
+    // The control a "hash the list as given" payload would fail: the same set, reordered and
+    // duplicated in memory, is the same signed bytes.
+    expect(failureOf([{ ...link, hosts: ['b.example.com', 'a.example.com', 'a.example.com'] }])).toBe('ok')
+  })
+
+  it('refuses a link whose hosts or subject were altered, added or stripped after signing, as bad-signature', () => {
+    const link = reachLink()
+    const { hosts: _hosts, ...withoutHosts } = link
+    const { subject: _subject, ...withoutSubject } = link
+    const bare = delegate(operator.priv, { ...reachBase, audience: node.pub, abilities: ['reach'] })
+    expect(failureOf([bare])).toBe('ok')
+
+    const tampered: readonly [string, Delegation][] = [
+      ['host altered', { ...link, hosts: ['*.cdn.example.com', 'evil.example.com'] }],
+      ['host added', { ...link, hosts: ['*.cdn.example.com', 'api.example.com', 'evil.example.com'] }],
+      ['host removed', { ...link, hosts: ['api.example.com'] }],
+      ['hosts stripped', withoutHosts],
+      ['hosts added to a link signed without them', { ...bare, hosts: ['api.example.com'] }],
+      ['subject altered', { ...link, subject: { moduleCid: `${MODULE}x` } }],
+      ['subject switched to a publisher', { ...link, subject: { publisher: operator.pub } }],
+      ['publisher added beside the moduleCid', { ...link, subject: { moduleCid: MODULE, publisher: operator.pub } as never }],
+      ['subject stripped', withoutSubject],
+      ['subject added to a link signed without one', { ...bare, subject: { moduleCid: MODULE } }],
+    ]
+    for (const [name, chainLink] of tampered) {
+      expect(`${name}: ${failureOf([chainLink])}`).toBe(`${name}: bad-signature`)
+    }
+  })
+
+  it('refuses to sign a malformed scope, or a scope on a link without reach, naming DelegationScopeError', () => {
+    const cases: readonly [string, () => unknown, string][] = [
+      ['upper-case host', () => reachLink({ hosts: ['API.example.com'] }), 'hosts'],
+      ['empty host list', () => reachLink({ hosts: [] }), 'hosts'],
+      ['wildcard over one label', () => reachLink({ hosts: ['*.com'] }), 'hosts'],
+      ['host with a port', () => reachLink({ hosts: ['api.example.com:443'] }), 'hosts'],
+      ['subject with both keys', () => reachLink({ subject: { moduleCid: MODULE, publisher: operator.pub } as never }), 'bad-subject'],
+      ['subject with neither key', () => reachLink({ subject: {} as never }), 'bad-subject'],
+      ['subject with an empty value', () => reachLink({ subject: { publisher: '' } }), 'bad-subject'],
+      [
+        'hosts without reach',
+        () => delegate(operator.priv, { ...reachBase, audience: node.pub, abilities: ['execute'], hosts: ['api.example.com'] }),
+        'without-reach',
+      ],
+      [
+        'subject without reach',
+        () => delegate(operator.priv, { ...reachBase, audience: node.pub, abilities: ['read', 'delegate'], subject: { moduleCid: MODULE } }),
+        'without-reach',
+      ],
+    ]
+    for (const [name, sign, kind] of cases) {
+      let thrown: unknown
+      try {
+        sign()
+      } catch (error) {
+        thrown = error
+      }
+      expect(thrown, name).toBeInstanceOf(DelegationScopeError)
+      expect(`${name}: ${(thrown as DelegationScopeError).reason.kind}`).toBe(`${name}: ${kind}`)
+    }
+  })
+
+  it('refuses the same malformed scope through the signer arm', async () => {
+    const signer: DelegationSigner = {
+      userKey: operator.pub,
+      sign: async (message) => ed25519.sign(message, operator.priv),
+    }
+    await expect(
+      delegateWith(signer, { ...reachBase, audience: node.pub, abilities: ['execute'], hosts: ['api.example.com'] }),
+    ).rejects.toBeInstanceOf(DelegationScopeError)
+    const minted = await delegateWith(signer, {
+      ...reachBase,
+      audience: node.pub,
+      abilities: ['reach'],
+      hosts: ['b.example.com', 'a.example.com'],
+      subject: { publisher: fleet.pub },
+    })
+    expect(minted.hosts).toEqual(['a.example.com', 'b.example.com'])
+    expect(failureOf([minted])).toBe('ok')
+  })
+
+  it('verifies a two-link reach chain re-delegated through a fleet, and refuses it as not-delegable without delegate on link 0', () => {
+    const first = delegate(operator.priv, {
+      ...reachBase,
+      audience: fleet.pub,
+      abilities: ['reach', 'delegate'],
+      hosts: ['*.example.com'],
+      subject: { publisher: fleet.pub },
+    })
+    const second = delegate(fleet.priv, {
+      ...reachBase,
+      audience: node.pub,
+      abilities: ['reach'],
+      hosts: ['api.example.com'],
+    })
+    expect(failureOf([first, second])).toBe('ok')
+
+    const undelegable = delegate(operator.priv, {
+      ...reachBase,
+      audience: fleet.pub,
+      abilities: ['reach'],
+      hosts: ['*.example.com'],
+      subject: { publisher: fleet.pub },
+    })
+    const refused = verifyChain([undelegable, second], reachOptions)
+    expect(refused.ok).toBe(false)
+    if (refused.ok) return
+    expect(refused.failure).toEqual({ kind: 'not-delegable', index: 1 })
   })
 })

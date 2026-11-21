@@ -825,4 +825,70 @@ describe('CAP-02 - a reach delegation crosses the wire and still verifies', () =
     if (refused.ok) return
     expect(refused.failure.kind).toBe('bad-signature')
   })
+
+  /** The encoded frame with link 0's encoded value edited, so every case starts from a genuinely signed link. */
+  function editedFrame(edit: (link: { [k: string]: CanonicalValue }) => void): CanonicalValue {
+    const frame = reachFrame([reachLink()]) as { [k: string]: CanonicalValue }
+    const links = frame['capability'] as { [k: string]: CanonicalValue }[]
+    const link = { ...links[0]! }
+    edit(link)
+    return { ...frame, capability: [link] }
+  }
+
+  it('admits the unedited frame these refusals are built from, and it re-verifies', () => {
+    // The control: every refusal below would pass against a parser that refused every frame.
+    const parsed = parseRequest(editedFrame(() => {}))
+    expect(parsed).not.toBeNull()
+    if (parsed === null || parsed.kind !== 'exec') return
+    expect(verifyChain(parsed.capability ?? [], reachOptions).ok).toBe(true)
+  })
+
+  it('refuses the whole frame for a malformed reach field, never repairing it', () => {
+    const cases: readonly [string, (link: { [k: string]: CanonicalValue }) => void][] = [
+      ['hosts unsorted', (link) => void (link['hosts'] = ['b.example.com', 'a.example.com'])],
+      ['hosts duplicated', (link) => void (link['hosts'] = ['api.example.com', 'api.example.com'])],
+      ['an upper-case host', (link) => void (link['hosts'] = ['API.example.com'])],
+      ['hosts empty', (link) => void (link['hosts'] = [])],
+      ['hosts not an array', (link) => void (link['hosts'] = 'api.example.com')],
+      ['a host that is not a string', (link) => void (link['hosts'] = [7])],
+      ['a wildcard over one label', (link) => void (link['hosts'] = ['*.com'])],
+      ['subject with an unknown key', (link) => void (link['subject'] = { module: moduleCid.toString() })],
+      ['subject with both keys', (link) => void (link['subject'] = { moduleCid: moduleCid.toString(), publisher: publisher.pub })],
+      ['subject with no key', (link) => void (link['subject'] = {})],
+      ['subject with an empty value', (link) => void (link['subject'] = { publisher: '' })],
+      ['subject not a record', (link) => void (link['subject'] = moduleCid.toString())],
+      ['an unknown ability', (link) => void (link['abilities'] = ['reach', 'fetch'])],
+      ['hosts and subject on a link whose reach was edited out', (link) => void (link['abilities'] = ['execute'])],
+    ]
+    for (const [name, edit] of cases) {
+      expect(`${name}: ${parseRequest(editedFrame(edit)) === null ? 'refused' : 'admitted'}`).toBe(`${name}: refused`)
+    }
+  })
+
+  it('refuses hosts alone and subject alone on a link without reach', () => {
+    const withoutReach = (field: 'hosts' | 'subject') =>
+      editedFrame((link) => {
+        link['abilities'] = ['execute']
+        delete link[field === 'hosts' ? 'subject' : 'hosts']
+      })
+    expect(parseRequest(withoutReach('hosts'))).toBeNull()
+    expect(parseRequest(withoutReach('subject'))).toBeNull()
+    // And the same link with both fields removed is an ordinary execute link again: the refusal
+    // above is about the fields, not about the edited ability.
+    const ordinary = editedFrame((link) => {
+      link['abilities'] = ['execute']
+      delete link['hosts']
+      delete link['subject']
+    })
+    expect(parseRequest(ordinary)).not.toBeNull()
+  })
+
+  it('encodes a link signed without reach fields with no hosts or subject key at all', () => {
+    const frame = reachFrame([
+      delegate(operator.priv, { audience: node.pub, ownerId: operator.pub, abilities: ['execute'], expiresAt: EXPIRES }),
+    ]) as { [k: string]: CanonicalValue }
+    const link = (frame['capability'] as { [k: string]: CanonicalValue }[])[0]!
+    expect(Object.hasOwn(link, 'hosts')).toBe(false)
+    expect(Object.hasOwn(link, 'subject')).toBe(false)
+  })
 })
