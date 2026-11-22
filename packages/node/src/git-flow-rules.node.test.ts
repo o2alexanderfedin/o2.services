@@ -217,7 +217,41 @@ describe('merge direction — the rule the missing hook could not apply', () => 
  * only thing that differs between the three cases is the runner and the skip flag. A refusal
  * read from an exit code alone would also be produced by an unborn branch, which `git init`
  * leaves; the text is read too.
+ *
+ * ## The per-case budget, and the measurement it comes from (47.1-GAPS G4, 2026-11-21)
+ *
+ * These four cases ran on vitest's default 5000 ms and timed out in three node lanes in a row
+ * (47.1-05: 7623 ms, 12202 ms and 5749 ms on three different cases). They take 0.3 s to 0.9 s
+ * alone. The cost is not CPU and not the hook. Each case builds a fake root: `mkdtemp`,
+ * `git init`, three copies, a commit, and `rm` at the end. That is about 40 file creations, and
+ * file creation is what slows down under another process's disk writes. Measured with a probe
+ * that repeats `fakeRoot` and `runHook` with a mark per phase, beside a spawn calibration
+ * (20 x `git --version`) in the same run:
+ *
+ * | contention | spawn calibration | `init` | `seed` | `hook` | `rm` | case, with runner |
+ * |------------|-------------------|--------|--------|--------|------|-------------------|
+ * | none (load 8) | 465 ms | 81 ms | 95 ms | 540 ms | 6 ms | 0.74 s to 0.86 s |
+ * | 128 CPU burners (load 77 to 86) | 788 ms | | | | | 1.33 s to 1.35 s |
+ * | 16 writers, 4 MiB + fsync each in a loop | 477 ms | 0.7 s to 1.4 s | 0.6 s to 1.1 s | 0.7 s to 1.1 s | 0.1 s to 0.8 s | 2.8 s to 3.1 s |
+ * | 64 such writers | 475 ms to 516 ms | 0.3 s to 12.0 s | 0.5 s to 11.4 s | 2.1 s to 2.7 s | 4.1 s to 5.7 s | 7.8 s to 25.8 s |
+ *
+ * So the spawn cost barely moves, CPU contention costs 1.7 times, and disk-write contention
+ * costs up to 30 times, almost all of it in the phases that create and remove files. Setting
+ * `core.fsync=none` on the fake root's git calls did not change the 16-writer reading, so it is
+ * the file creation and not the flush. Nothing in a case waits on a timer or a peer, so the
+ * slow case is a correct case on a slow disk.
+ *
+ * The spec itself, alone, with 64 writers running: with the budget planted back to 5000 ms,
+ * all four cases went red with `Test timed out in 5000ms.` after 21.1 s to 29.9 s each; with
+ * the budget in, the next run was green, the cases taking 18.6 s to 25.1 s, `real 94.07`,
+ * `user 1.99`, `sys 2.01` (a ratio of 0.04: the process waited, it did not compute).
+ *
+ * `A16_CASE_BUDGET_MS` is 60 s: twice the worst of those readings (29.9 s), and five times
+ * the worst lane reading (12.2 s). A hook that hangs, for example on a prompt, still fails,
+ * at 60 s. The readings are in 47-GAPS-4-REPORT.md, G4.
  */
+const A16_CASE_BUDGET_MS = 60_000
+
 describe('47-GAPS A16 (#65) - the pre-commit hook refuses a commit whose guards have no runner', () => {
   const HOOK = fileURLToPath(new URL('../../../.githooks/pre-commit', import.meta.url))
   const GUARD_SCRIPT = fileURLToPath(new URL('../../../scripts/cheap-guards.sh', import.meta.url))
@@ -296,7 +330,7 @@ describe('47-GAPS A16 (#65) - the pre-commit hook refuses a commit whose guards 
       expect(text).toContain('O2_SKIP_GUARDS=1')
       expect(text).not.toContain('cheap guards passed')
     })
-  })
+  }, A16_CASE_BUDGET_MS)
 
   it('still lets a stated O2_SKIP_GUARDS=1 through, so the refusal is about the runner', () => {
     withRoot(false, (root) => {
@@ -304,7 +338,7 @@ describe('47-GAPS A16 (#65) - the pre-commit hook refuses a commit whose guards 
       expect(status, text).toBe(0)
       expect(text).toContain('O2_SKIP_GUARDS=1')
     })
-  })
+  }, A16_CASE_BUDGET_MS)
 
   it('runs the guards when the runner is there, so the refusal above is not the branch rules', () => {
     withRoot(true, (root) => {
@@ -313,7 +347,7 @@ describe('47-GAPS A16 (#65) - the pre-commit hook refuses a commit whose guards 
       expect(text).toContain('stub vitest run --project node')
       expect(text).toContain('cheap guards passed')
     })
-  })
+  }, A16_CASE_BUDGET_MS)
 
   it('refuses in cheap-guards.sh too, which CI calls without the hook', () => {
     withRoot(false, (root) => {
@@ -325,5 +359,5 @@ describe('47-GAPS A16 (#65) - the pre-commit hook refuses a commit whose guards 
       expect(run.status, `${run.stdout}${run.stderr}`).toBe(1)
       expect(run.stderr).toContain('npm ci')
     })
-  })
+  }, A16_CASE_BUDGET_MS)
 })
