@@ -532,6 +532,13 @@ it looks like ceremony.
   `(user+sys)/real` **5.37**, `aot` alone is 1181.61 s at **0.090** — one computes, the other
   waits on a container. Run together they take **2872.08 s** and six load-sensitive node specs
   fall over. Separate lanes are both faster and greener than the combination.
+  **`agents` is new as of 2026-11-22 and it is a LANE too; run it on its own, like `aot`.** It
+  holds every `packages/**` `.node.test.ts` that starts an agent process (`AGENT_SPECS` in
+  `vitest.config.ts`: resolves `./bin/agent.ts` and calls `spawn(`, or imports
+  `processFabric`), at `fileParallelism: false`. Owner ruling 2026-11-22, 47-GAPS A14.
+  `agent-lane-census.node.test.ts` checks that every spawner is in `agents`, none is in
+  `node`, and none is dropped. Measured: `node` fell from ~131 s to ~81 s real; `agents`
+  alone is ~11-12 minutes.
 - **Prefer a comparative reading to an absolute one.** An absolute threshold silently encodes
   the machine, the load and the I/O weather of the day it was written, and then fails
   somewhere else for reasons that have nothing to do with the code. A ratio taken *within one
