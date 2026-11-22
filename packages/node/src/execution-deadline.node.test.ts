@@ -27,21 +27,22 @@ import { FabricNode } from './fabric-node.ts'
  */
 
 /**
- * How many no-op exec round trips the deadline may answer late by — 47-GAPS A23, measured
- * 2026-11-22 as the ratio `(elapsed - deadline) / median no-op round trip`, both in one run:
+ * The band the deadline's slope must fall in — 47-GAPS A23, owner ruling 2026-11-22: a
+ * comparative reading, not a raised threshold. See the promptness assertion for what is
+ * compared. Measured 2026-11-22, warmed fixture, `slope` as printed:
  *
- * | conditions | over the deadline | no-op median | ratio |
- * |------------|-------------------|--------------|-------|
- * | alone, load about 20 (3 runs) | 27.8 to 37.5 ms | 18.8 to 26.7 ms | 1.40 to 1.49 |
- * | alone, 128 CPU burners, load 39 to 80 (3 runs) | 226.4 to 260.5 ms | 158.7 to 265.6 ms | 0.98 to 1.43 |
+ * | conditions | 1500 ms arm over | 4500 ms arm over | slope |
+ * |------------|------------------|------------------|-------|
+ * | alone, load about 20 (2 runs) | 18.6 to 21.9 ms | 35.0 to 42.9 ms | 1.005 to 1.007 |
+ * | alone, 128 CPU burners, load 49 to 144 (3 runs) | 58.2 to 164.3 ms | 41.0 to 124.1 ms | 0.959 to 1.022 |
+ * | deadline planted at twice its value, alone | 1518.7 ms | 4610.8 ms | **2.031**, red |
+ * | the same plant, 128 CPU burners (2 runs) | 1564.0 to 1805.6 ms | 4614.7 to 4709.5 ms | **1.968 to 2.017**, red |
  *
- * The overhead and the round trip grow together under load, which is why the ratio holds
- * where the old fixed 2500 ms did not. 4 is 2.7 times the worst green ratio. A deadline
- * enforced at twice its value (the plant in 47-GAPS-4-REPORT.md, A23) read ratio 78.93 alone
- * and 21.87 at 128 burners, red both times. Under 32 disk writers the case does not reach
- * this line: node start-up outruns the 30 s case budget, the stated limit of 47-GAPS A14.
+ * A correct deadline reads 1 and a doubled one reads 2, so the band is centred on 1 and
+ * stops half-way to 2. Under 32 disk writers the case does not reach this line: node start-up
+ * outruns the 30 s case budget, the stated limit of 47-GAPS A14.
  */
-const OVERHEAD_FACTOR = 4
+const SLOPE_BAND = [0.5, 1.5] as const
 
 let workdir: string
 const running: FabricNode[] = []
@@ -75,29 +76,33 @@ async function startNode(name: string, extra: Record<string, unknown> = {}): Pro
 
 it('SCHED-06 — a module that never returns is failed by the deadline, and the node keeps serving', async () => {
   // Short enough that the whole case fits a test budget, and it is *injected* rather
-  // than defaulted so the number this asserts against is the one under test.
+  // than defaulted so the number this asserts against is the one under test. Two servers,
+  // the second with three times the deadline: the comparison is between them (A23).
   const deadlineMs = 1_500
-  const [server, client] = await Promise.all([
+  const longDeadlineMs = 4_500
+  const [server, slow, client] = await Promise.all([
     startNode('server', { taskDeadlineMs: deadlineMs }),
+    startNode('slow', { taskDeadlineMs: longDeadlineMs }),
     startNode('client'),
   ])
   await client.dial(server.multiaddrs[0]!)
+  await client.dial(slow.multiaddrs[0]!)
 
   const rpc: RpcEndpoint = client.rpc
   /**
-   * One exec round trip over these two nodes. Only the client holds the blocks, so the
-   * server pulls both over the wire — the same route any peer's module arrives by.
+   * One exec of the looping module on `to`. Only the client holds the blocks, so the server
+   * pulls both over the wire — the same route any peer's module arrives by.
    */
   const execOnce = async (
-    moduleBytes: Uint8Array<ArrayBuffer>,
-    inputBytes: Uint8Array<ArrayBuffer>,
+    to: FabricNode,
+    moduleBytes: Uint8Array<ArrayBuffer> = MODULE_NEVER_RETURNS,
   ): Promise<{ reply: ReturnType<typeof parseResponse>; ms: number }> => {
     const moduleCid = await client.store.put(moduleBytes)
-    const inputCid = await client.store.put(inputBytes)
+    const inputCid = await client.store.put(new Uint8Array([0x0a]))
     const at = performance.now()
     const reply = parseResponse(
       await rpc.request(
-        server.peerId,
+        to.peerId,
         encodeRequest({
           kind: 'exec',
           task: { moduleCid, inputCid, partitionIndex: 0, partitionCount: 1, label: 'public' },
@@ -107,27 +112,33 @@ it('SCHED-06 — a module that never returns is failed by the deadline, and the 
     return { reply, ms: performance.now() - at }
   }
 
-  // 47-GAPS A23: the calibration, taken in this run over the same two nodes and the same
-  // route — a module that echoes its input and returns at once, each with a fresh input so its block is pulled
-  // too. Three, and the median, so one slow round trip does not set the allowance.
-  const calibrations: number[] = []
-  for (const byte of [0x01, 0x02, 0x03]) {
-    const noOp = await execOnce(MODULE_ECHOES_INPUT, new Uint8Array([byte]))
-    expect(noOp.reply?.kind === 'exec' && noOp.reply.outcome.ok, 'the calibration exec did not succeed').toBe(true)
-    calibrations.push(noOp.ms)
+  // Warm both servers first: one exec of a module that returns at once, on each. The first
+  // exec on a fresh node pays for its compute thread and the first block pulls, which
+  // measured 240 ms to 1.6 s (2026-11-22) against about 20 ms for the next; paid inside one
+  // arm only, that cost is what a slope reads. Planted at twice the deadline under 128 CPU
+  // burners, an unwarmed fixture read slope 1.449, green: the first arm carried 1.8 s of it.
+  for (const to of [server, slow]) {
+    const warm = await execOnce(to, MODULE_ECHOES_INPUT)
+    expect(warm.reply?.kind === 'exec' && warm.reply.outcome.ok, 'the warm-up exec did not succeed').toBe(true)
   }
-  const calibrationMs = [...calibrations].sort((a, b) => a - b)[1] as number
 
-  const { reply, ms: elapsed } = await execOnce(MODULE_NEVER_RETURNS, new Uint8Array([0x0a]))
+  // One after the other, never at once, so neither arm loads the other.
+  const { reply, ms: elapsed } = await execOnce(server)
+  const { reply: longReply, ms: longElapsed } = await execOnce(slow)
 
   // (a) A named outcome, not a timeout. `exec ok:false` and not `{kind:'error'}`:
   // churn.ts files `error` as a NODE condition, and a hostile module is a TASK one.
-  expect(reply?.kind).toBe('exec')
-  if (reply?.kind !== 'exec') return
-  expect(reply.outcome.ok).toBe(false)
-  if (reply.outcome.ok) return
-  expect(reply.outcome.reason).toMatch(/exceeded \d+ms/)
-  expect(reply.outcome.reason).toContain(server.peerId)
+  for (const [r, by] of [
+    [reply, server],
+    [longReply, slow],
+  ] as const) {
+    expect(r?.kind).toBe('exec')
+    if (r?.kind !== 'exec') return
+    expect(r.outcome.ok).toBe(false)
+    if (r.outcome.ok) return
+    expect(r.outcome.reason).toMatch(/exceeded \d+ms/)
+    expect(r.outcome.reason).toContain(by.peerId)
+  }
   // Promptness, and the only claim here the assertions above do not already carry.
   // That the RPC budget was not what ended this is settled causally — a timeout
   // rejects `rpc.request` and there would be no `reply` to parse — so what is left
@@ -139,22 +150,29 @@ it('SCHED-06 — a module that never returns is failed by the deadline, and the 
   // 1517.8 to 1534.7 ms). It went red in 2 of 3 node lanes on 2026-11-22 at
   // `2570.03` and `3509.25`, green alone each time: the lane's load lengthens the round
   // trip around the deadline, and a fixed 1 s of headroom encodes the host of the day.
-  // Now the time spent beyond the deadline is compared with a no-op exec over the same
-  // two nodes, measured just above. A deadline enforced late by more than
-  // `OVERHEAD_FACTOR` no-op round trips is red on any host; the readings that sited the
-  // factor are in 47-GAPS-4-REPORT.md, A23.
-  const overMs = elapsed - deadlineMs
+  //
+  // A first comparative version held the lateness to 4 no-op exec round trips taken just
+  // before. It went red in a node lane at ratio 6.68: the calibration was taken in a quiet
+  // moment and the deadline in a loaded one. So the comparison is now arm against arm of
+  // one fixture: the same module, the same route, on a server whose deadline is three times
+  // longer. Everything around the deadline (the block pulls, the thread, the reply) is in
+  // both elapsed times and cancels in their difference, which leaves the deadline itself:
+  // `slope = (longElapsed - elapsed) / (longDeadlineMs - deadlineMs)` is 1 when each
+  // deadline fires at its own value. A deadline enforced at twice its value reads 2; one
+  // that ignores its value reads 0. The band is `SLOPE_BAND`.
+  const slope = (longElapsed - elapsed) / (longDeadlineMs - deadlineMs)
   process.stdout.write(
-    `[SCHED-06 / deadline] elapsed ${elapsed.toFixed(1)}ms, deadline ${deadlineMs}ms, ` +
-      `over ${overMs.toFixed(1)}ms; no-op round trips ${calibrations.map((c) => c.toFixed(1)).join(', ')}ms, ` +
-      `median ${calibrationMs.toFixed(1)}ms; ratio ${(overMs / calibrationMs).toFixed(2)}\n`,
+    `[SCHED-06 / deadline] ${deadlineMs}ms arm ${elapsed.toFixed(1)}ms (over ${(elapsed - deadlineMs).toFixed(1)}), ` +
+      `${longDeadlineMs}ms arm ${longElapsed.toFixed(1)}ms (over ${(longElapsed - longDeadlineMs).toFixed(1)}); ` +
+      `slope ${slope.toFixed(3)}\n`,
   )
   expect(elapsed).toBeGreaterThanOrEqual(deadlineMs)
+  expect(longElapsed).toBeGreaterThanOrEqual(longDeadlineMs)
   expect(
-    overMs,
-    `the deadline answered ${overMs.toFixed(1)} ms after ${deadlineMs} ms, against a no-op round trip of ` +
-      `${calibrationMs.toFixed(1)} ms (allowance ${OVERHEAD_FACTOR} of them)`,
-  ).toBeLessThan(OVERHEAD_FACTOR * calibrationMs)
+    slope >= SLOPE_BAND[0] && slope <= SLOPE_BAND[1],
+    `the two deadlines answered ${elapsed.toFixed(1)} ms and ${longElapsed.toFixed(1)} ms for ${deadlineMs} ms ` +
+      `and ${longDeadlineMs} ms: slope ${slope.toFixed(3)}, outside [${SLOPE_BAND.join(', ')}]`,
+  ).toBe(true)
 
   // (b) The event loop is alive. This is the claim; everything above is how it is
   // reported. A wedged node cannot answer at all.
@@ -166,6 +184,7 @@ it('SCHED-06 — a module that never returns is failed by the deadline, and the 
   // (c) The admission slot came back — `serveAgent`'s `finally` really ran, rather
   // than sitting around an await that never settled.
   expect(server.admission.inFlight).toBe(0)
+  expect(slow.admission.inFlight).toBe(0)
 }, 30_000)
 
 it('SCHED-06 — the task deadline sits inside the RPC budget, so the requestor is told', () => {
