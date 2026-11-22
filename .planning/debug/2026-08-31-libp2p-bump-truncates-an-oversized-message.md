@@ -1,7 +1,9 @@
 # The js-libp2p family bump makes an oversized message arrive TRUNCATED and unrefused
 
-**Status: OPEN. The dependency bump is reverted on `develop`; the grouping and the
-diagnosis that produced it are kept.**
+**Status: CLOSED 2026-11-21 (Phase 47.1).** The readings are in the last section.
+
+*Earlier status, kept as history:* OPEN. The dependency bump is reverted on `develop`; the
+grouping and the diagnosis that produced it are kept.
 
 ## The symptom, stated as a security property rather than a red test
 
@@ -142,3 +144,51 @@ Measured by the `NET-13` work, `packages/node/src/relayed-budget.node.test.ts`; 
 49 152-byte echo was returned by the hosted relay on 2026-08-24
 (`.planning/consults/2026-08-24-cloudflare-as-a-fabric-node-measured.md` §15), so two
 unrelated relays in different processes over different transports agree on the accounting.
+
+---
+
+## CLOSED 2026-11-21 — the readings
+
+Phase 47.1 closed both halves of this note. Every reading below is taken from that phase's
+plan summaries (`.planning/phases/47.1-length-prefixed-framing-with-our-own-size-bound-then-the-lib/`,
+`47.1-01-SUMMARY.md` to `47.1-04-SUMMARY.md`, and `47.1-GAPS.md`). Each one states the family
+it was taken on.
+
+**The framing half (the 2026-09-02 amendment).** The fabric rpc now runs on `/o2/rpc/2.0.0`:
+one length-prefixed frame per stream, and the declared length is checked against
+`MAX_INBOUND_MESSAGE_BYTES` before the body is read (`7ca48eb7`). A stream that ends before
+the declared length is counted in `refusedTruncated` and nothing is delivered.
+
+**The bump half.** The js-libp2p family moved to its latest set in one commit (`40e349ca`):
+`libp2p` 3.5.1, one `@libp2p/interface` (3.4.0), one `@libp2p/crypto` (5.2.0), one
+`@libp2p/utils` (7.4.5).
+
+**The 8 MiB + 1 probe on the latest family, `/o2/rpc/2.0.0`.** The case `enforces the shipped
+default with no override anywhere` passed in each of the gate's 5 counted runs. It asserts an
+`InboundTooLarge` refusal whose message contains `declares 8388609 bytes`. The probe printout
+at the top of this note was not re-taken; the case asserts the refusal by name, and the
+inbound-refusal and nothing-delivered readings are the case's own assertions.
+
+**The `/o2/rpc/1.0.0` probe on the latest family (D-18).** The case `refuses 8 MiB + 1 on the
+old id at the shipped default, delivering nothing` passed in each of the same 5 runs. So the
+2026-08-31 symptom did not reproduce on the old id either.
+
+**The relayed readings.** Taken by 47.1-01 on the **earlier** family (`@libp2p/utils` 7.3.0,
+before the bump), 3 runs each, on a real `circuitRelayServer`:
+- 62 KiB each way survives, byte-identical.
+- 63 KiB and 64 KiB each way on the new id: the circuit is cut, the receiver gets the request
+  byte-identical, nothing is delivered to the sender as an echo, `refusedTruncated` 1,
+  `refusedInbound` 0. A named truncation, not a short delivery.
+- 64 KiB on two `v1-only` peers: still delivered short and uncounted. That is the old id's
+  stated limit (D-07), kept until it retires: o2alexanderfedin/o2.services#66.
+- On the latest family, these cases were not re-run 3 times. They passed inside the node
+  lanes after the bump, and mutation entry NF1 (the truncation count) was caught on the bumped
+  family (22 of 22 entries caught).
+
+**Did "What must hold before the family is bumped again" hold?** Yes, on these readings.
+`transport-bounds.node.test.ts` was run as the whole file on a quiet host (each run started at
+a one-minute load average below 12 on 32 cores; `(user+sys)/real` 0.40 to 0.41): 5 runs, each
+`EXIT=0`, 39 passed and 0 skipped. The heap case ran in every run.
+
+**The cause of the 2026-08-31 regression was never bisected.** It reproduced at `82edd1c` and
+does not reproduce on the latest set. That is a comparative reading, not a causal claim.
