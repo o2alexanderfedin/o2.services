@@ -483,3 +483,96 @@ two take about 15 minutes against about 2 minutes before.
 - **`CLAUDE.md` § Measurement is not updated.** The text is proposed in the return.
 - **The census lower bound is a measured list of 30 paths.** It is a reading, not the selector:
   the selector is the rule, and a file added later is held by the rule and the detector.
+
+## Batch 4c (2026-11-22): A14 closed as a stated limit, and A23
+
+### A14: the enrolment cluster closes as a STATED LIMIT (owner ruling 2026-11-22)
+
+`enrollment-cost`, `owner-domain-agents`, `result-signature`, `quorum-agents` and
+`closed-fabric-agents` close as a stated limit, dated 2026-11-22, by owner ruling. They are not
+closed as fixed. The evidence:
+- **Ordinary conditions: green.** None of the five was red in either `agents`-lane run of 4b.
+  Run 1 read EXIT=0 at `real 732.76`. Run 2 read EXIT=1 at `real 661.37`, red only on
+  `admission-agents` and `late-combine`.
+- **32 synthetic outside writers: red.** Run serially in the `agents` lane, 4 of the 5 were red,
+  `real 610.62`. Every failure was an enrolment `rpc … timed out after 30000ms`. One enrolment
+  issues about 35 datastore writes (batch 4, `enrol-probe.ts`).
+- **No budget was widened.** The 30 s RPC budget, the 60 s announce budget and every case
+  budget in the five files are unchanged.
+- **Outside disk contention is not covered.** If another process saturates the disk, these
+  files can still go red, and that is a property of the host, not a defect this repository
+  fixes. The same class appeared once more in a node lane after the ruling: `issuance-rate`
+  failed with `rpc … timed out after 30000ms`, and was green alone.
+- No code was changed for this limit.
+
+All of A14's sub-items are now closed: `sovereign-at-rest` and `fs-blockstore` in 3b;
+`speculation-agents` and `browser-lane-peers.ts` in batch 4; the five above as a stated limit.
+
+### A23: `execution-deadline` compares two deadlines in one run
+
+| Commit | What |
+|--------|------|
+| `4fbd995e` | first comparative version: lateness against 4 no-op round trips taken before the deadline exec |
+| `61e1b890` | the exec helper's buffer type, after `npm run typecheck` read TS2345 at `:95` and `:96` |
+| `41ff2010` | the version that stands: two deadlines in one fixture, and the slope between them |
+
+**The first version did not hold, and that is recorded.** It held `elapsed - 1500` to 4 median
+no-op exec round trips. It was green alone (ratio 1.51 to 1.84) and at 128 CPU burners (0.98 to
+1.43). The plant read 78.93 alone and 21.87 at 128 burners, red both times. But the next node
+lane went red on it: over 282.6 ms against a 42.3 ms median, ratio **6.68**. The calibration
+was taken in a quiet moment and the deadline in a loaded one. A lane before that read the
+opposite way: median 1986.3 ms, ratio 0.08. In that lane a doubled deadline would have passed.
+The factor was not raised. A concurrent-offer probe was tried next and dropped, because the
+probing loaded the server it measured (over 87 to 138 ms against 30 ms without it).
+
+**What stands (`41ff2010`).** One fixture, two servers, with deadlines of 1500 ms and 4500 ms,
+each warmed by one exec of a module that returns at once. Then the looping module runs on
+each, one after the other. Everything around the deadline (the block pulls, the thread, the
+reply) is in both elapsed times and cancels in the difference:
+`slope = (long elapsed - elapsed) / (4500 - 1500)`. It must be in `[0.5, 1.5]`. A correct
+deadline reads 1, a doubled one reads 2, and one that ignores its value reads 0. Each arm is
+also held to at least its own deadline, and both servers answer the next request with their
+slots returned.
+
+**The warm-up was found by a plant that stayed green.** Without it, the plant at 128 burners
+read slope **1.449, EXIT=0** (A23-S1b). The first arm carried 1.8 s of first-exec cost (a
+compute thread and the first block pulls), measured at 240 ms to 1.6 s against about 20 ms for
+the next exec.
+
+| Reading (warmed fixture) | 1500 ms arm over | 4500 ms arm over | slope | EXIT |
+|--------------------------|------------------|------------------|-------|------|
+| alone, load about 20 (2 runs) | 18.6, 21.9 ms | 35.0, 42.9 ms | 1.005, 1.007 | 0, 0 |
+| alone, 128 CPU burners, load 49 to 144 (3 runs) | 58.2 to 164.3 ms | 41.0 to 124.1 ms | 0.959 to 1.022 | 0 each |
+| plant A23-W1, deadline `this.#deadlineMs * 2`, alone | 1518.7 ms | 4610.8 ms | **2.031** | **1** |
+| plant A23-W2r1 and W2r2, the same, 128 burners | 1805.6, 1564.0 ms | 4709.5, 4614.7 ms | **1.968, 2.017** | **1, 1** |
+| final alone runs 1 to 3 (committed code) | 364.3, 314.3, 23.3 ms | 50.3, 33.3, 39.6 ms | 0.895, 0.906, 1.005 | 0, 0, 0 |
+| final node lane | 576.1 ms | 215.7 ms | 0.880 | file green |
+
+The plant is the one-line timer in `packages/core/src/executor/worker-executor.ts`
+(`setTimeout(() => this.#expire(id), this.#deadlineMs)` with `* 2` appended). It was planted
+by `plant.py`, restored by the inverse at its offset, and `cmp` printed 0 each time.
+`git diff packages/core` was empty afterwards. The failure text was:
+`the two deadlines answered 3018.7 ms and 9110.8 ms for 1500 ms and 4500 ms: slope 2.031,
+outside [0.5, 1.5]`.
+
+**Named limits.**
+- Under 32 disk writers the case does not reach the slope: node start-up outruns the 30 s case
+  budget (`Test timed out in 30000ms.`, one run). That is A14's stated limit, and it is not
+  covered here.
+- In the final alone runs and the lane, the short arm ran 300 to 576 ms late while the long arm
+  ran 33 to 216 ms late, with slopes 0.880 to 0.906. A warm fixture still lets one arm run
+  slower than the other by a few hundred ms. The band's lower half has 0.38 of room left there.
+
+### Final readings after the last code commit (`41ff2010`)
+
+| Run | EXIT | Files | real / user / sys |
+|-----|------|-------|-------------------|
+| `npm run typecheck` | **0** | | |
+| `execution-deadline` alone, runs 1 to 3 | **0, 0, 0** | 2/2 each | real 12.55, 12.92, 10.98 |
+| `npx vitest run --project node` | 1 | 2 failed, 245 passed, 4 skipped (251) | 81.14 / 662.23 / 156.53, load 31.6 to 34.8 |
+| the two red files alone (`enrolment-residual`, `issuance-rate`) | **0** | 5/5 | real 12.61 |
+
+The lane's two reds were `enrolment-residual` (`timed out waiting for the peer holding the
+pinned issuer's certificate to be admitted`) and `issuance-rate` (an enrolment `rpc … timed out
+after 30000ms`). Both were on 47.1-05's red lists and both were green alone.
+`execution-deadline` was green in that lane. The earlier lane after `4fbd995e` was red on it.
