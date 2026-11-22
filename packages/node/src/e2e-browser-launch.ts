@@ -265,9 +265,11 @@ export const HERMETIC_PROXY = {
  * the option (`src/apps/relay/mainrelay.c` names `"no-dtls"` once at tag 4.17.2 and not at
  * 4.18.0 or 4.19.0), and 4.19.2 refuses it: `turnserver: unrecognized option '--no-dtls'`,
  * then the usage text, and the harness timed out waiting for a listener. Homebrew's stable
- * coturn is 4.19.2 on that date, so the install line below produced that red too. Nothing is
- * lost from the fence: since 4.17.0 coturn starts DTLS listeners only when `--dtls` is given
- * (ChangeLog #2026), so the flag was already a no-op on the 4.17.2 measured above. Probed on
+ * coturn is 4.19.2 on that date, so the install line below produced that red too. On coturn
+ * 4.17.0 and later nothing is lost from the fence: those versions start DTLS listeners only
+ * when `--dtls` is given (ChangeLog #2026), so the flag was already a no-op on the 4.17.2
+ * measured above. On a coturn older than 4.17.0, dropping the flag may start a loopback DTLS
+ * listener. That was not measured. Probed on
  * 4.19.2 with the remaining arguments: one `UDP listener opened`, no DTLS listener, and the
  * `ALLOCATE processed, success` and `error 401` lines in the form the readers below match.
  */

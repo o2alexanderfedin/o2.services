@@ -149,13 +149,13 @@ import { chromiumFixtureArgs, fixtureViteCacheDir } from './e2e-browser-launch.t
  *
  * | shape | default, visit 1 | `--wasm-caching-timeout-ms=0`, visit 1 |
  * |---|---|---|
- * | 500 x 400 | CACHES 675,562 B | (not run) |
- * | 4000 x 50 | CACHES 114,104 B | (not run) |
- * | 1000 x 400 | CACHES 1,067,454 B | (not run) |
- * | 1000 x 150 | 72 B, 3 of 3 runs | CACHES 3,337,523 B |
- * | 125 x 500 | 72 B, 3 of 3 runs | CACHES 535,585 B |
- * | 100 x 1000 | 72 B, 3 of 3 runs | CACHES 791,214 B |
- * | 250 x 1000 | 72 B, 3 of 3 runs | CACHES 3,980,438 B |
+ * | 500 x 400 | CACHES 675,562 B, 1 run | (not run) |
+ * | 4000 x 50 | CACHES 114,104 B, 1 run | (not run) |
+ * | 1000 x 400 | CACHES 1,067,454 B, 1 run | (not run) |
+ * | 1000 x 150 | 72 B, 3 of 3 runs | CACHES 3,337,523 B, 1 run |
+ * | 125 x 500 | 72 B, 3 of 3 runs | CACHES 535,585 B, 1 run |
+ * | 100 x 1000 | 72 B, 3 of 3 runs | CACHES 791,214 B, 1 run |
+ * | 250 x 1000 | 72 B, 3 of 3 runs | CACHES 3,980,438 B, 1 run |
  *
  * 500 x 400, which never cached on the M1 Pro, caches here, and 1000 x 150, which was flaky
  * there, is stable uncached here. **So the claim the pair carries is unchanged and the
