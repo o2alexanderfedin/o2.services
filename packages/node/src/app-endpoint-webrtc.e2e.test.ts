@@ -280,7 +280,11 @@ describe('APP-01 - two browser nodes on /spic/rpc/1.0.0 over direct WebRTC (o2 #
       })
       return { isFabricRpc: (state.app as unknown) === (node.rpc as unknown) }
     }, APP)
-    expect(opened.isFabricRpc).toBe(false)
+    // Soft, so that one plant shows both halves of the defect (47-GAPS A13, 47-08's P2b): an
+    // endpoint that is `node.rpc` fails here, and the case runs on to the exec below, which
+    // fails too because the app's echo handler replaced the fabric one. A hard assertion
+    // stopped the case here, and the exec half could only be read by disabling this line.
+    expect.soft(opened.isFabricRpc).toBe(false)
     await b.page.evaluate(async (protocol) => {
       const state = (globalThis as unknown as { app01: PageState }).app01
       state.app = await state.node!.openAppEndpoint(protocol, { timeoutMs: 60_000 })

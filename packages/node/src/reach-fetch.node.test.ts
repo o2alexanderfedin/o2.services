@@ -402,7 +402,18 @@ describe('CAP-04 Wave 0 - the hermetic HTTPS harness', () => {
     while (!server.requests.some((r) => r.path === '/hold') && Date.now() < deadline) {
       await new Promise((resolve) => setImmediate(resolve))
     }
+    // 47-GAPS A13: the port must settle within one event-loop turn of the abort. Before, a
+    // port that ignored the signal failed only as `Test timed out in 5000ms.`, which on a
+    // loaded host reads the same as a slow case. The port rejects inside the abort listener,
+    // so one `setImmediate` is enough, and a port with no listener now fails by name at once.
+    let settled = false
+    pending.then(
+      () => (settled = true),
+      () => (settled = true),
+    )
     controller.abort()
+    await new Promise((resolve) => setImmediate(resolve))
+    expect(settled, 'the port did not settle within one event-loop turn of the abort').toBe(true)
     await expect(pending).rejects.toMatchObject({ name: 'AbortError' })
   })
 
