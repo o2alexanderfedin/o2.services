@@ -647,6 +647,37 @@ export const MUTATIONS: readonly Mutation[] = [
     signatureSource: 'test-title',
   },
   {
+    id: 'NF18',
+    why:
+      "47.1-GAPS G3(b): AOT-05's quiet pair needs one profile left at V8's default caching " +
+      'window. Re-sited 2026-11-21 on 125 x 500 with in-run ratio bounds. Planted the same day ' +
+      '(the timer-disabling flag passed to `quiet-default` as well): the uncached case read ' +
+      '"entry 57368 B / reading 476265 B: expected 0.12045394895698823 to be greater than 16", ' +
+      'and the pair case read "expected 0.8532644641113666 to be greater than 100".',
+    file: 'packages/node/src/code-cache.e2e.test.ts',
+    find: "  quietDefault = await launchProfile('quiet-default')\n",
+    replace: "  quietDefault = await launchProfile('quiet-default', DISABLE_QUIESCENCE_TIMER)\n",
+    caughtBy: ['packages/node/src/code-cache.e2e.test.ts'],
+    project: 'e2e',
+    signature: 'default quiescence window, reproducing the residual',
+    signatureSource: 'test-title',
+  },
+  {
+    id: 'NF19',
+    why:
+      '47.1-GAPS G3(b): the flag that makes the quiet pair a reading of one variable. A ' +
+      '`--js-flags` that were silently dropped would make both profiles agree. Planted ' +
+      '2026-11-21 (the flag removed from `quiet-disabled`): both read 72 B and the pair case ' +
+      'went red with "quiet-disabled 72 B / quiet-default 72 B: expected 1 to be greater than 100".',
+    file: 'packages/node/src/code-cache.e2e.test.ts',
+    find: "  quietDisabled = await launchProfile('quiet-disabled', DISABLE_QUIESCENCE_TIMER)\n",
+    replace: "  quietDisabled = await launchProfile('quiet-disabled')\n",
+    caughtBy: ['packages/node/src/code-cache.e2e.test.ts'],
+    project: 'e2e',
+    signature: 'caches that same shape once the quiescence timer is disabled — the governing variable',
+    signatureSource: 'test-title',
+  },
+  {
     id: 'M4',
     why:
       "NET-09's per-peer send gate. With the condition always true every send takes a slot " +
