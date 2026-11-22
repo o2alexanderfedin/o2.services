@@ -3166,7 +3166,11 @@ plans then build on the new framing and the current family, and nothing is redon
      8 MiB + 1 probe refused by name. The node, browser and e2e lanes are green, each run
      separately and read directly.
   6. The 2026-08-31 debug note is closed with its readings, and #64 is closed.
-**Plans:** 0 plans
+**Plans:** 5 plans (complete 2026-11-21)
 
 Plans:
-- [ ] TBD (run /gsd-plan-phase 47.1 to break down)
+- [x] `47.1-01-PLAN.md` — `/o2/rpc/2.0.0` length-prefixed framing on the current family, both ids offered (wave 1)
+- [x] `47.1-02-PLAN.md` — refusal before the body, the truncation shapes, old-only interop, the app endpoint new-only (wave 2)
+- [x] `47.1-03-PLAN.md` — the five `lpStream` traps and trailing bytes, each with a watched plant; G1 closed (wave 3)
+- [x] `47.1-04-PLAN.md` — the libp2p family at latest in one bump, the quiet-host gate 5/5 (wave 4)
+- [x] `47.1-05-PLAN.md` — debug note and #64 closed, #66 opened for old-id retirement, NET-16/NET-17 ticked (wave 5)

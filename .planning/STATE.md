@@ -472,10 +472,10 @@ last_activity: >-
   step". Full node lane read directly, EXIT=0, 271 files / 3925 cases.
 progress:
   total_phases: 3
-  completed_phases: 1
-  total_plans: 31
-  completed_plans: 16
-  percent: 33
+  completed_phases: 2
+  total_plans: 36
+  completed_plans: 21
+  percent: 67
 ---
 
 <!--
