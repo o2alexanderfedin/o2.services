@@ -383,6 +383,28 @@ export class EgressGuard implements Transport {
   }
 
   /**
+   * CAP-04 - one outbound HTTP request, scanned and recorded in one step.
+   *
+   * The fetch service (`fetch-service.ts`) calls this once per request, after every policy
+   * check has passed and before its port is called. It scans `bytes` with
+   * {@link violationIn} against the same guarded payloads every RPC frame is scanned
+   * against, records into the same entries through the same recorder, with the violation
+   * when there is one, and returns the violation. Record before refuse, for the reason
+   * {@link send} gives: a refused request is still a fact the manifest carries. The caller
+   * refuses on a non-null answer and never calls its port, so a refused request contributes
+   * zero to {@link EgressManifest.totalBytes}, exactly as a refused frame does.
+   *
+   * `to` is `https://<host>`, so a fetch entry is told apart from a peer id by its scheme.
+   * One guard, one manifest: a second guard for fetch traffic would keep a record nothing
+   * reads and a watch list no sovereign registration reaches.
+   */
+  admitOutbound(to: string, bytes: Uint8Array): string | null {
+    const violation = this.violationIn(bytes)
+    this.#record(to, bytes.byteLength, violation)
+    return violation
+  }
+
+  /**
    * APP-01 (o2 #60) - this guard's tap over a second transport on the same node.
    *
    * An app endpoint is a second `Libp2pTransport` beside the fabric's, and its frames leave

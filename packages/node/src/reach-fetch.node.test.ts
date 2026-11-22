@@ -91,7 +91,13 @@ import {
   SubjectAlternativeNameExtension,
   X509CertificateGenerator,
 } from '@peculiar/x509'
+import type { Transport } from '@o2/core'
+import { EgressGuard } from '@o2/net'
+import type { FetchScope } from '@o2/net'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+// Test-only relative import: `FetchService` reaches `@o2/net`'s barrel with its first
+// construction in the factories (47-12 Task 3), not before.
+import { FetchService } from '../../net/src/fetch-service.ts'
 
 // ── the rig: an in-process CA, a leaf, a loopback server, a fetch-shaped port ──────────
 
@@ -489,5 +495,74 @@ describe('CAP-04 Wave 0 - the hermetic HTTPS harness', () => {
       await new Promise<void>((resolve) => proxy.close(() => resolve()))
       await rm(dir, { recursive: true, force: true })
     }
+  })
+})
+
+// ── CAP-04, plan 47-12: the one fetch service over the rig ──────────────────────────────
+
+/** A transport that sends nowhere, for a guard whose subject is fetch traffic, not frames. */
+function silentTransport(localId: string): Transport {
+  return {
+    localId,
+    peers: [],
+    onMessage: () => () => {},
+    send: async () => {},
+  }
+}
+
+/** A scope that declares and grants exactly `hosts`, valid for an hour. */
+function scopeFor(hosts: readonly string[]): FetchScope {
+  return {
+    isDeclared: (host) => hosts.includes(host),
+    isGranted: (host) => hosts.includes(host),
+    expiresAt: Date.now() + 3_600_000,
+    grantRef: 'grant-under-test',
+    nodeId: 'reach-node',
+  }
+}
+
+/** What the egress record counts for a bodiless request with no headers. */
+function bareRequestBytes(method: string, url: string): number {
+  return new TextEncoder().encode(`${method} ${url}\r\n\r\n`).byteLength
+}
+
+describe('CAP-04 - the one fetch service reaches a granted host', () => {
+  let ca: TestCa
+  let server: LoopbackHttps
+
+  beforeAll(async () => {
+    ca = await createTestCa('o2 reach service CA')
+    server = await startLoopbackHttps(await ca.issueLeaf(LEAF_NAMES))
+  })
+
+  afterAll(async () => {
+    await server?.close()
+  })
+
+  it('sends a granted request through the service over a real TLS socket, and the manifest records it', async () => {
+    const egress = new EgressGuard(silentTransport('reach-node'), 'alice')
+    const service = new FetchService({
+      egress,
+      port: createReachPort({ ca: ca.pem, loopbackPort: server.port }),
+      // The rig's own lookup maps the name; the connect-time pinner is exercised in its own
+      // block below, against the production port.
+      pin: async () => ({ ok: true, target: { address: '127.0.0.1', family: 4 } }),
+      now: () => Date.now(),
+      logLimit: 64,
+    })
+    const before = server.requests.length
+    const step = await service.fetch(
+      { url: `https://${REACH_HOST}/one`, method: 'GET', headers: {}, body: new Uint8Array() },
+      scopeFor([REACH_HOST]),
+    )
+    expect(step).toMatchObject({ kind: 'response', response: { status: 200 } })
+    if (step.kind !== 'response' || 'error' in step.response) throw new Error('expected a response')
+    expect(new TextDecoder().decode(step.response.body)).toBe('reached /one')
+    expect(server.requests.slice(before)).toEqual([
+      { method: 'GET', path: '/one', host: REACH_HOST, body: new Uint8Array() },
+    ])
+    const bytes = bareRequestBytes('GET', `https://${REACH_HOST}/one`)
+    expect(egress.manifest.entries).toEqual([{ to: `https://${REACH_HOST}`, bytes }])
+    expect(egress.manifest.totalBytes).toBe(bytes)
   })
 })
