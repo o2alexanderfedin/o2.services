@@ -1,8 +1,13 @@
 import { ed25519 } from '@noble/curves/ed25519.js'
 import { signName, toHex } from '@o2/core'
-import type { NameRecord, Task } from '@o2/core'
+import type { NameRecord, NodeCertificate, Task } from '@o2/core'
+import { generateSeed, identityFromSeed } from '@o2/libp2p'
+import { openDB } from 'idb'
 import { afterEach, describe, expect, it } from 'vitest'
-import { BrowserNode } from './browser-node.ts'
+// Test-only relative import, the one `idb-identity-at-rest.browser.test.ts` takes.
+import { certificatePayload } from '../../core/src/enrollment.ts'
+import { BrowserNode, REACH_LOG_LIMIT } from './browser-node.ts'
+import { IDENTITY_STORE, IdbIdentityStore, SEED_KEY } from './idb-identity-store.ts'
 // Vite's `?worker` suffix bundles the module and its imports into a real Worker.
 // Browser project only — see vitest.config.ts, and `worker-executor.browser.test.ts`,
 // whose fixture this file reuses rather than inventing a second one.
@@ -182,5 +187,101 @@ describe('CAP-01 — a real BrowserNode refuses a declared module against sovere
     expect(outcome.ok).toBe(true)
     if (!outcome.ok) return
     expect(outcome.output).toBe(10)
+  }, 60_000)
+})
+
+// ── CAP-04, plan 47-12 Task 3: a tab offers network reach only when it can ───────────────
+
+/**
+ * The browser lane can start no provider peer, so the certificate is placed rather than
+ * enrolled for: a plaintext seed in the pre-AUTH-06 shape, which `writes-no-new-secret` adopts,
+ * and a certificate over that seed's node key written through the store's own writer. Started
+ * with `enrollment` set, the tab reuses that certificate and returns before any dial, which is
+ * `resolveCertificate`'s first branch. The pattern is `idb-identity-at-rest.browser.test.ts`'s.
+ */
+async function placeCertificate(blockstoreName: string): Promise<void> {
+  const seed = generateSeed()
+  const dbName = `${blockstoreName}-identity`
+  const db = await openDB(dbName, 1, {
+    upgrade(database) {
+      if (!database.objectStoreNames.contains(IDENTITY_STORE)) database.createObjectStore(IDENTITY_STORE)
+    },
+  })
+  try {
+    await db.put(IDENTITY_STORE, seed, SEED_KEY)
+  } finally {
+    db.close()
+  }
+  const issuerSeed = generateSeed()
+  const unsigned: Omit<NodeCertificate, 'signature'> = {
+    nodeKey: (await identityFromSeed(seed)).nodeKey,
+    userKey: toHex(ed25519.getPublicKey(issuerSeed)),
+    operatorId: 'phase-47-browser-reach',
+    discoverability: 'via-relay',
+    relayIds: [],
+    issuedAt: Date.now() - 1000,
+    expiresAt: Date.now() + 3_600_000,
+    issuer: toHex(ed25519.getPublicKey(issuerSeed)),
+  }
+  const certificate = { ...unsigned, signature: toHex(ed25519.sign(certificatePayload(unsigned), issuerSeed)) }
+  const store = await IdbIdentityStore.open(dbName)
+  try {
+    await store.saveCertificate(certificate)
+  } finally {
+    store.close()
+  }
+}
+
+async function startReachTab(options: {
+  readonly label: string
+  readonly reachGrants?: boolean
+  readonly trustAnchors?: [] | 'runs-unsigned-artifacts'
+  readonly certificate?: boolean
+}): Promise<BrowserNode> {
+  const blockstoreName = `o2-cap04-${options.label}-${seq++}-${Math.trunc(performance.now() * 1000)}`
+  if (options.certificate === true) await placeCertificate(blockstoreName)
+  const node = await BrowserNode.start({
+    relayAddrs: [],
+    createWorker,
+    blockstoreName,
+    trustAnchors: options.trustAnchors ?? [],
+    whenSeedIsGone: 'mints-a-new-identity',
+    identityProtection: { kind: 'writes-no-new-secret' },
+    startReporting: 'reports-its-own-start',
+    ...(options.certificate === true
+      ? { enrollment: { userPrivateKey: new Uint8Array(32).fill(0xb4), providerAddr: '/dns4/provider.o2.test/tcp/443/tls/ws' } }
+      : {}),
+    ...(options.reachGrants === true ? { reachGrants: { operatorKey: 'ab'.repeat(32), chains: [] } } : {}),
+  })
+  started.push(node)
+  return node
+}
+
+describe('CAP-04 - a node offers network reach only when it can', () => {
+  it('offers it with reachGrants, verified artifacts and a certificate, and its reach log starts empty', async () => {
+    const node = await startReachTab({ label: 'offers', reachGrants: true, certificate: true })
+    expect(node.certificate).not.toBeNull()
+    expect(node.offersNetworkReach).toBe(true)
+    expect(node.reachLog).toEqual([])
+    expect(REACH_LOG_LIMIT).toBe(64)
+  }, 60_000)
+
+  it('does not offer it without reachGrants', async () => {
+    const node = await startReachTab({ label: 'no-grants', certificate: true })
+    expect(node.certificate).not.toBeNull()
+    expect(node.offersNetworkReach).toBe(false)
+    expect(node.reachLog).toEqual([])
+  }, 60_000)
+
+  it('does not offer it on a tab that runs unsigned artifacts', async () => {
+    const node = await startReachTab({ label: 'unsigned', reachGrants: true, certificate: true, trustAnchors: 'runs-unsigned-artifacts' })
+    expect(node.certificate).not.toBeNull()
+    expect(node.offersNetworkReach).toBe(false)
+  }, 60_000)
+
+  it('does not offer it on a tab that holds no certificate', async () => {
+    const node = await startReachTab({ label: 'unenrolled', reachGrants: true })
+    expect(node.certificate).toBeNull()
+    expect(node.offersNetworkReach).toBe(false)
   }, 60_000)
 })

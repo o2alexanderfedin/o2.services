@@ -91,13 +91,20 @@ import {
   SubjectAlternativeNameExtension,
   X509CertificateGenerator,
 } from '@peculiar/x509'
-import type { Transport } from '@o2/core'
-import { EgressGuard } from '@o2/net'
-import type { FetchScope } from '@o2/net'
+import type { GuestFetchRequest, Transport } from '@o2/core'
+import { SEED_BYTES } from '@o2/libp2p'
+import { EgressGuard, FetchService } from '@o2/net'
+import type { FetchScope, PinnedAddress } from '@o2/net'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-// Test-only relative import: `FetchService` reaches `@o2/net`'s barrel with its first
-// construction in the factories (47-12 Task 3), not before.
-import { FetchService } from '../../net/src/fetch-service.ts'
+import { FabricNode, REACH_LOG_LIMIT } from './fabric-node.ts'
+import type { FabricNodeOptions } from './fabric-node.ts'
+import {
+  ReachAddressConfigError,
+  createAddressPinner,
+  createPinnedHttpsPort,
+  nonPublicRule,
+} from './reach-address.ts'
+import type { Resolve, ResolvedAddress } from './reach-address.ts'
 
 // ── the rig: an in-process CA, a leaf, a loopback server, a fetch-shaped port ──────────
 
@@ -565,4 +572,270 @@ describe('CAP-04 - the one fetch service reaches a granted host', () => {
     expect(egress.manifest.entries).toEqual([{ to: `https://${REACH_HOST}`, bytes }])
     expect(egress.manifest.totalBytes).toBe(bytes)
   })
+})
+
+// ── 47-GAPS A15 / o2 #63: the address is checked and pinned at connect time ─────────────
+
+const NOT_GRANTED = 'network reach not granted on reach-node'
+
+/** A hermetic resolver: answers `answers[i]` on the i-th question and counts the questions. */
+function scriptedResolve(answers: readonly (readonly ResolvedAddress[])[]): { resolve: Resolve; asked: () => number } {
+  let asked = 0
+  return {
+    asked: () => asked,
+    resolve: async () => {
+      const answer = answers[Math.min(asked, answers.length - 1)] ?? []
+      asked += 1
+      return answer
+    },
+  }
+}
+
+describe('47-GAPS A15 - the fetch service connects only to an address it checked', () => {
+  let ca: TestCa
+  let server: LoopbackHttps
+
+  beforeAll(async () => {
+    ca = await createTestCa('o2 reach pinning CA')
+    server = await startLoopbackHttps(await ca.issueLeaf(LEAF_NAMES))
+  })
+
+  afterAll(async () => {
+    await server?.close()
+  })
+
+  /** The production pinner and the production port, aimed at the harness server. */
+  function pinned(options: { addresses?: Record<string, readonly string[]>; resolve: Resolve; timeoutMs?: number }): {
+    readonly service: FetchService
+    readonly egress: EgressGuard
+    readonly targets: (PinnedAddress | null)[]
+  } {
+    const egress = new EgressGuard(silentTransport('reach-node'), 'alice')
+    const real = createPinnedHttpsPort({ ca: [ca.pem], tcpPort: server.port })
+    const targets: (PinnedAddress | null)[] = []
+    const service = new FetchService({
+      egress,
+      // The harness connects to 127.0.0.1 and to nothing else. A target outside it is recorded
+      // and refused here, so a regressed pinner (or a planted one) cannot send a packet to a
+      // LAN, link-local or metadata address while a case is going red.
+      port: (url, init, target) => {
+        targets.push(target)
+        if (target?.address !== '127.0.0.1') {
+          return Promise.reject(new TypeError('fetch failed', { cause: new Error(`harness: no socket to ${target?.address}`) }))
+        }
+        return real(url, init, target)
+      },
+      pin: createAddressPinner({
+        ...(options.addresses === undefined ? {} : { addresses: options.addresses }),
+        resolve: options.resolve,
+      }),
+      now: () => Date.now(),
+      logLimit: 64,
+      timeoutMs: options.timeoutMs ?? 3_000,
+    })
+    return { service, egress, targets }
+  }
+
+  const request = (path: string): GuestFetchRequest => ({
+    url: `https://${REACH_HOST}${path}`,
+    method: 'GET',
+    headers: {},
+    body: new Uint8Array(),
+  })
+
+  for (const address of ['127.0.0.1', '10.1.2.3', '169.254.169.254', '::1', 'fd00::1', '::ffff:127.0.0.1']) {
+    it(`refuses a granted name that resolves to ${address} when the operator listed no address, before anything leaves`, async () => {
+      const { resolve } = scriptedResolve([[{ address, family: address.includes(':') ? 6 : 4 }]])
+      const { service, egress, targets } = pinned({ resolve })
+      const before = server.requests.length
+      const step = await service.fetch(request('/private'), scopeFor([REACH_HOST]))
+      expect(step).toEqual({ kind: 'refused', reason: NOT_GRANTED })
+      expect(targets).toEqual([])
+      expect(server.requests.length).toBe(before)
+      expect(egress.manifest.entries).toEqual([])
+    })
+  }
+
+  it('records the refusal before egress: one operator line with the host, the address and the rule, and no manifest entry', async () => {
+    const { resolve } = scriptedResolve([[{ address: '127.0.0.1', family: 4 }]])
+    const { service, egress, targets } = pinned({ resolve })
+    const before = server.requests.length
+    await service.fetch(request('/recorded'), scopeFor([REACH_HOST]))
+    expect(service.log).toHaveLength(1)
+    const line = service.log[0] ?? ''
+    expect(line).toContain('(address-not-allowed)')
+    expect(line).toContain(`host=${REACH_HOST}`)
+    expect(line).toContain('address=127.0.0.1')
+    expect(line).toContain('rule=not publicly routable: loopback 127.0.0.0/8')
+    expect(line).toContain('grant=grant-under-test')
+    expect(egress.manifest.entries).toEqual([])
+    expect(targets).toEqual([])
+    expect(server.requests.length).toBe(before)
+  })
+
+  for (const listing of ['127.0.0.1', '127.0.0.0/8']) {
+    it(`reaches the same address when the operator lists ${listing} for the host`, async () => {
+      const { resolve } = scriptedResolve([[{ address: '127.0.0.1', family: 4 }]])
+      const { service, egress, targets } = pinned({ addresses: { [REACH_HOST]: [listing] }, resolve })
+      const before = server.requests.length
+      const step = await service.fetch(request('/listed'), scopeFor([REACH_HOST]))
+      expect(step).toMatchObject({ kind: 'response', response: { status: 200 } })
+      expect(targets).toEqual([{ address: '127.0.0.1', family: 4 }])
+      expect(server.requests.slice(before).map((r) => r.path)).toEqual(['/listed'])
+      expect(egress.manifest.entries).toEqual([
+        { to: `https://${REACH_HOST}`, bytes: bareRequestBytes('GET', `https://${REACH_HOST}/listed`) },
+      ])
+    })
+  }
+
+  it('refuses when any one resolved address is outside the listing, even if another is inside it', async () => {
+    const { resolve } = scriptedResolve([
+      [
+        { address: '127.0.0.1', family: 4 },
+        { address: '10.0.0.1', family: 4 },
+      ],
+    ])
+    const { service, targets } = pinned({ addresses: { [REACH_HOST]: ['127.0.0.1'] }, resolve })
+    expect(await service.fetch(request('/mixed'), scopeFor([REACH_HOST]))).toEqual({ kind: 'refused', reason: NOT_GRANTED })
+    expect(targets).toEqual([])
+    expect(service.log.at(-1)).toContain('address=10.0.0.1')
+  })
+
+  it('a rebinding resolver cannot slip its second answer through: one question, and the socket goes to the first, checked answer', async () => {
+    // The first answer is listed; the second is not, and would be the attack.
+    const { resolve, asked } = scriptedResolve([[{ address: '127.0.0.1', family: 4 }], [{ address: '127.0.0.2', family: 4 }]])
+    const { service, targets } = pinned({ addresses: { [REACH_HOST]: ['127.0.0.1'] }, resolve, timeoutMs: 2_000 })
+    const before = server.requests.length
+    const step = await service.fetch(request('/rebind'), scopeFor([REACH_HOST]))
+    expect(step).toMatchObject({ kind: 'response', response: { status: 200 } })
+    expect(asked()).toBe(1)
+    expect(targets).toEqual([{ address: '127.0.0.1', family: 4 }])
+    expect(server.requests.slice(before).map((r) => r.path)).toEqual(['/rebind'])
+  })
+
+  it('the production port resolves nothing: it reaches a name no resolver knows, through the address it is given, and refuses a null target', async () => {
+    const port = createPinnedHttpsPort({ ca: [ca.pem], tcpPort: server.port })
+    const init: RequestInit = { method: 'GET', redirect: 'error', credentials: 'omit' }
+    // `.test` resolves nowhere (RFC 6761), so this answers only if the port used the address.
+    const res = await port(`https://${REACH_HOST}/no-resolver`, init, { address: '127.0.0.1', family: 4 })
+    expect(res.status).toBe(200)
+    expect(await res.text()).toBe('reached /no-resolver')
+    await expect(port(`https://${REACH_HOST}/no-target`, init, null)).rejects.toThrow(TypeError)
+  })
+
+  it('the production port keeps the certificate check on the name: a name the leaf does not cover is refused at the handshake', async () => {
+    const port = createPinnedHttpsPort({ ca: [ca.pem], tcpPort: server.port })
+    const init: RequestInit = { method: 'GET', redirect: 'error', credentials: 'omit' }
+    expect(await rejectionCode(port('https://elsewhere.o2.test/', init, { address: '127.0.0.1', family: 4 }))).toBe(
+      'ERR_TLS_CERT_ALTNAME_INVALID',
+    )
+  })
+
+  it('the production port rejects a 302 rather than following it, which the service reports as a network failure', async () => {
+    const { resolve } = scriptedResolve([[{ address: '127.0.0.1', family: 4 }]])
+    const { service } = pinned({ addresses: { [REACH_HOST]: ['127.0.0.1'] }, resolve })
+    const before = server.requests.length
+    expect(await service.fetch(request('/redirect'), scopeFor([REACH_HOST]))).toEqual({
+      kind: 'response',
+      response: { error: 'network' },
+    })
+    expect(server.requests.slice(before).map((r) => r.path)).toEqual(['/redirect'])
+  })
+
+  it('classifies #63 ranges as not publicly routable, and public addresses as routable', () => {
+    for (const address of [
+      '0.0.0.0',
+      '::',
+      '127.0.0.1',
+      '10.0.0.1',
+      '100.64.0.1',
+      '169.254.169.254',
+      '172.16.0.1',
+      '192.168.1.1',
+      '224.0.0.1',
+      '255.255.255.255',
+      '::1',
+      'fc00::1',
+      'fd12:3456::1',
+      'fe80::1',
+      '::ffff:127.0.0.1',
+      '::ffff:7f00:1',
+      '::ffff:10.0.0.1',
+    ]) {
+      expect(nonPublicRule(address), address).not.toBeNull()
+    }
+    for (const address of ['93.184.216.34', '8.8.8.8', '1.1.1.1', '2606:4700::1111', '::ffff:8.8.8.8']) {
+      expect(nonPublicRule(address), address).toBeNull()
+    }
+    expect(nonPublicRule('::ffff:127.0.0.1')).toBe('loopback 127.0.0.0/8')
+  })
+
+  it('refuses a malformed operator listing at construction, by name', () => {
+    expect(() => createAddressPinner({ addresses: { [REACH_HOST]: ['10.0.0.0/33'] } })).toThrow(ReachAddressConfigError)
+    expect(() => createAddressPinner({ addresses: { [REACH_HOST]: ['intranet'] } })).toThrow(ReachAddressConfigError)
+  })
+})
+
+// ── CAP-04, plan 47-12 Task 3: a node offers network reach only when it can ──────────────
+
+describe('CAP-04 - a node offers network reach only when it can', () => {
+  const USER_SEED = new Uint8Array(SEED_BYTES).fill(0xb3)
+  const grants = { operatorKey: 'ab'.repeat(32), chains: [] }
+  let workdir: string
+  let provider: FabricNode
+  const running: FabricNode[] = []
+
+  async function startNode(name: string, extra: Partial<FabricNodeOptions>): Promise<FabricNode> {
+    const node = await FabricNode.start({
+      relayAdmission: 'admits-any-peer',
+      startReporting: 'reports-its-own-start',
+      blockstoreDir: join(workdir, name),
+      listen: ['/ip4/127.0.0.1/tcp/0'],
+      trustAnchors: [],
+      ...extra,
+    })
+    running.push(node)
+    return node
+  }
+
+  const enrolled = (): Partial<FabricNodeOptions> => ({
+    enrollment: { userPrivateKey: USER_SEED, providerAddr: provider.multiaddrs[0] ?? '' },
+  })
+
+  beforeAll(async () => {
+    workdir = await mkdtemp(join(tmpdir(), 'o2-reach-offer-'))
+    provider = await startNode('provider', { issuesCertificates: 'issues-without-an-aggregate-budget' })
+  }, 60_000)
+
+  afterAll(async () => {
+    await Promise.all(running.splice(0).map((node) => node.stop().catch(() => {})))
+    await rm(workdir, { recursive: true, force: true })
+  })
+
+  it('offers it with reachGrants, verified artifacts and a certificate, and its reach log starts empty', async () => {
+    const node = await startNode('offers', { reachGrants: grants, ...enrolled() })
+    expect(node.certificate).not.toBeNull()
+    expect(node.offersNetworkReach).toBe(true)
+    expect(node.reachLog).toEqual([])
+    expect(REACH_LOG_LIMIT).toBe(64)
+  }, 60_000)
+
+  it('does not offer it without reachGrants', async () => {
+    const node = await startNode('no-grants', enrolled())
+    expect(node.certificate).not.toBeNull()
+    expect(node.offersNetworkReach).toBe(false)
+    expect(node.reachLog).toEqual([])
+  }, 60_000)
+
+  it("does not offer it on a node that runs unsigned artifacts", async () => {
+    const node = await startNode('unsigned', { reachGrants: grants, trustAnchors: 'runs-unsigned-artifacts', ...enrolled() })
+    expect(node.certificate).not.toBeNull()
+    expect(node.offersNetworkReach).toBe(false)
+  }, 60_000)
+
+  it('does not offer it on a node that holds no certificate', async () => {
+    const node = await startNode('unenrolled', { reachGrants: grants })
+    expect(node.certificate).toBeNull()
+    expect(node.offersNetworkReach).toBe(false)
+  }, 60_000)
 })

@@ -124,6 +124,7 @@ import type {
   Blockstore,
   BrowserFamily,
   CanonicalValue,
+  Delegation,
   Executor,
   IssuanceBudget,
   NodeCertificate,
@@ -141,6 +142,7 @@ import type {
 import {
   CountingExecutor,
   EgressGuard,
+  FetchService,
   FetchingBlockstore,
   GovernedExecutor,
   RpcBlockSource,
@@ -154,7 +156,7 @@ import {
   serveAgent,
   withholdingFrom,
 } from '@o2/net'
-import type { EnrolOutcome } from '@o2/net'
+import type { EnrolOutcome, FetchPort } from '@o2/net'
 import { createLibp2p } from 'libp2p'
 import { peerIdFromString } from '@libp2p/peer-id'
 import type { Libp2p, PeerId } from '@libp2p/interface'
@@ -211,6 +213,7 @@ import {
   loadOrCreateSealedSeed,
   saveCertificate,
 } from './identity-store.ts'
+import { createAddressPinner, createPinnedHttpsPort } from './reach-address.ts'
 import type { ReservationWatcher } from './reservation-watch.ts'
 import { workerThread } from './worker-thread.ts'
 
@@ -534,6 +537,22 @@ export interface FabricNodeOptions {
    * different subjects, and a key pinned for one says nothing about the other.
    */
   readonly trustedIssuers?: readonly PublicKeyHex[]
+  /**
+   * CAP-04 - the operator's network-reach configuration. With it, a node that verifies signed
+   * artifacts and holds a certificate builds its one `FetchService`; without it, the node has
+   * none, offers no network reach ({@link FabricNode.offersNetworkReach} is `false`), and
+   * every declaring task is refused as a capability mismatch.
+   *
+   * **Optional, unlike `trustAnchors`, and that is a recorded deviation from the named-absence
+   * idiom.** Measured 2026-11-20: 194 `trustAnchors:` sites in 108 files construct a node, so a
+   * required option would rewrite all of them. And absence here is the strictest posture -
+   * no fetch service at all - so a default makes no security claim, which is the reason
+   * `trustAnchors` has none.
+   *
+   * Keys and chains reach a Node-tier node from a file, never from argv: a delegation chain
+   * on a command line is in every process listing. The flag that names the file is 47-18's.
+   */
+  readonly reachGrants?: ReachGrantsOption
   /**
    * Tasks this node will run at once before it refuses an `exec` request with its
    * own words — SCHED-06.
@@ -947,6 +966,30 @@ export const RELAY_ADMISSION_ATTEMPT_MS = 700
 
 /** Pause between asks, so a peer that is still starting is not spun on. */
 export const RELAY_ADMISSION_RETRY_GAP_MS = 100
+
+/**
+ * CAP-04 - what an operator configures for network reach ({@link FabricNodeOptions.reachGrants}).
+ *
+ * `operatorKey` and `chains` are the operator's grant material, held for 47-13's grant adapter,
+ * which turns them into each task's `FetchScope`. `port` replaces the production port, which
+ * only a test harness does. `addresses` is the enterprise address listing (47-GAPS A15, o2
+ * #63): per host, the addresses or CIDR ranges it may resolve to. A private, loopback or
+ * link-local address is reachable only when listed; a host with no listing may resolve only to
+ * publicly routable addresses. See `reach-address.ts`.
+ */
+export interface ReachGrantsOption {
+  readonly operatorKey: PublicKeyHex
+  readonly chains: readonly (readonly Delegation[])[]
+  readonly port?: FetchPort
+  readonly addresses?: Readonly<Record<string, readonly string[]>>
+}
+
+/**
+ * How many fetch-service decisions a node keeps, newest last ({@link FabricNode.reachLog}).
+ * The admission log's reasoning, unchanged: a refusal nobody can read cannot be acted on, and
+ * an unbounded array on a process meant to run for weeks is a leak.
+ */
+export const REACH_LOG_LIMIT = 64
 
 /**
  * How many admission decisions a node keeps.
@@ -1839,6 +1882,11 @@ export class FabricNode {
    */
   readonly #admissionLog: readonly AdmissionDecision[]
   /**
+   * CAP-04 - this node's one fetch service, or `null` when it cannot honestly offer network
+   * reach. Held privately for 47-13's grant adapter, which opens each task's session over it.
+   */
+  readonly #fetchService: FetchService | null
+  /**
    * APP-01 - the app endpoints this node has open, by protocol id.
    *
    * A protocol id is entered here before its transport starts, so a second call for the same
@@ -1882,6 +1930,7 @@ export class FabricNode {
     sovereignCids: SovereignCids | 'forgets-sovereignty-between-jobs'
     startLedger: StartOutcomeLedger
     admissionLog: readonly AdmissionDecision[]
+    fetchService: FetchService | null
     ownDatastore: FsDatastore | null
   }) {
     this.libp2p = parts.libp2p
@@ -1908,6 +1957,7 @@ export class FabricNode {
     this.#certificates = parts.certificates
     this.#verifier = parts.verifier
     this.#admissionLog = parts.admissionLog
+    this.#fetchService = parts.fetchService
     this.#relayFailures = parts.relayFailures
     this.#sovereignCids = parts.sovereignCids
     this.#startLedger = parts.startLedger
@@ -2941,6 +2991,25 @@ export class FabricNode {
               now: () => Date.now(),
             })
 
+    // CAP-04 - the one fetch service, built only on a node that can honestly offer network
+    // reach: the operator configured `reachGrants`, the node verifies signed artifacts, and it
+    // holds a certificate, so what it fetched is signed by a node a requestor can name. Over
+    // THIS node's `egress`, never a second guard, so fetch traffic is in the one manifest.
+    // In the factory body rather than a private member, so the reachability walk traces the
+    // construction from `FabricNode.start`.
+    const reach = options.reachGrants
+    const fetchService =
+      reach !== undefined && anchors !== 'runs-unsigned-artifacts' && certificate !== null
+        ? new FetchService({
+            egress,
+            port: reach.port ?? createPinnedHttpsPort(),
+            // 47-GAPS A15: the address is checked and pinned at connect time, not only the name.
+            pin: createAddressPinner(reach.addresses === undefined ? {} : { addresses: reach.addresses }),
+            now: () => Date.now(),
+            logLimit: REACH_LOG_LIMIT,
+          })
+        : null
+
     const compute = new WorkerExecutor({
       nodeId: libp2p.peerId.toString(),
       blockstore,
@@ -3184,6 +3253,7 @@ export class FabricNode {
       sovereignCids,
       startLedger,
       admissionLog,
+      fetchService,
       ownDatastore,
     })
 
@@ -3697,6 +3767,23 @@ export class FabricNode {
    */
   get admissionDecisions(): readonly AdmissionDecision[] {
     return [...this.#admissionLog]
+  }
+
+  /**
+   * CAP-04 - whether this node has a fetch service: `reachGrants` was configured, signed
+   * artifacts are verified (not `'runs-unsigned-artifacts'`), and the node holds a certificate.
+   * A node that cannot honestly attest what it fetched does not offer to fetch.
+   */
+  get offersNetworkReach(): boolean {
+    return this.#fetchService !== null
+  }
+
+  /**
+   * CAP-04 - the fetch service's operator lines, newest last, bounded at {@link REACH_LOG_LIMIT}.
+   * Empty on a node with no fetch service. A copy.
+   */
+  get reachLog(): readonly string[] {
+    return this.#fetchService?.log ?? []
   }
 
   get reservedPeerIds(): readonly string[] {

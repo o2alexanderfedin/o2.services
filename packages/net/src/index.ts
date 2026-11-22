@@ -136,9 +136,10 @@ export { CountingExecutor } from './counting-executor.ts'
 // Egress control — DATA-04, DATA-05.
 export { EgressGuard, EgressRefusal } from './egress.ts'
 export type { EgressEntry, EgressHold, EgressManifest } from './egress.ts'
-// CAP-04 - the one fetch service's types. `FetchService` itself reaches this barrel with its
-// first construction in the factories, because the reachability census counts a class as
-// callable however it is exported.
+// CAP-04 - the one fetch service. `FetchService` is reached by its construction in both
+// factories' bodies (`fabric-node.ts`, `browser-node.ts`); the two describe functions stay
+// module exports, off this barrel, because no production code outside the module calls them.
+export { DEFAULT_FETCH_TIMEOUT_MS, FetchService } from './fetch-service.ts'
 export type { AddressPin, AddressPinner, FetchPort, FetchRefusal, FetchScope, PinnedAddress } from './fetch-service.ts'
 export { takeSovereignHold, withholdingFrom } from './sovereign-egress.ts'
 export type { EgressDisposition, SovereignEgressOptions, SovereignCids } from './sovereign-egress.ts'

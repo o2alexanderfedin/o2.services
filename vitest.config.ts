@@ -1791,8 +1791,14 @@ const NODE_MEASUREMENT = {
    * `(user+sys)/real` 1.30, 1.25 and 1.16, machine load averages 15 to 20 on 32 cores. Measured
    * by collection: `O2_UNIT_ONLY=1 npx vitest list --project node --filesOnly` went 197 -> 198
    * with this one path added.
+   *
+   * **`unitFiles` 196 -> 195 the same day (plan 12, Task 3), and `files` does not move.**
+   * `reach-fetch.node.test.ts` now starts real `FabricNode`s and clears `SLOW_CUTOFF_MS`, so it
+   * joins `MEASURED_NODE_SPANS` (see its row) and leaves the unit set: `excludedInNode` moves by
+   * that one file. Measured by collection: `O2_UNIT_ONLY=1 npx vitest list --project node
+   * --filesOnly` reads one fewer with the row in place, and the file is absent from the list.
    */
-  unitFiles: 196,
+  unitFiles: 195,
   unitTests: 3280,
   // 10.24 s against the 2026-08-25 layer's 6.95 s, on the same contended host as the
   // run above and for the same reason — a fast loop is where a foreign core shows most.
@@ -2366,6 +2372,14 @@ const MEASURED_NODE_SPANS: readonly (readonly [string, number])[] = [
   ['packages/node/src/result-signature.node.test.ts', 9_043],
   ['packages/node/src/switch-observation.node.test.ts', 8_957],
   ['packages/node/src/aot-dispatch.node.test.ts', 8_873],
+  // Added 2026-11-22 (Phase 47, plan 12, CAP-04). The file was a unit file (47-01, about 530 ms)
+  // until this plan added two real-node blocks: a provider and four enrolling `FabricNode`s,
+  // and the production pinned port against the loopback harness. vitest `Duration`, five solo
+  // runs back to back: 3 190, 6 610, 8 120, 8 270 and 9 920 ms, recorded at the median. Machine
+  // load averages 18 to 19 on 32 cores throughout (another project's processes), `real` 4.23 to
+  // 10.92 s at `(user+sys)/real` 1.31 down to 0.55, so the spread is the host, not the file.
+  // Even the quietest reading clears `SLOW_CUTOFF_MS` threefold.
+  ['packages/node/src/reach-fetch.node.test.ts', 8_120],
   ['packages/node/src/fabric-node.node.test.ts', 8_107],
   ['packages/node/src/reservation-exhaustion.node.test.ts', 7_459],
   ['packages/node/src/sovereign-aggregation.node.test.ts', 7_231],

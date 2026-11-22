@@ -68,6 +68,7 @@ import {
 import type {
   Admission,
   Blockstore,
+  Delegation,
   Executor,
   IssuanceBudget,
   NodeCertificate,
@@ -116,6 +117,7 @@ import type { KadDHT } from '@libp2p/kad-dht'
 import {
   CountingExecutor,
   EgressGuard,
+  FetchService,
   FetchingBlockstore,
   GovernedExecutor,
   RpcBlockSource,
@@ -130,7 +132,7 @@ import {
   serveAgent,
   withholdingFrom,
 } from '@o2/net'
-import type { Authorizer, EnrolOutcome, LocalAdmission, SovereignCids } from '@o2/net'
+import type { Authorizer, EnrolOutcome, FetchPort, LocalAdmission, SovereignCids } from '@o2/net'
 import { createLibp2p } from 'libp2p'
 import type { Libp2p } from '@libp2p/interface'
 import { currentBrowserLabel } from './browser-id.ts'
@@ -150,6 +152,19 @@ import { VisibilityGovernor } from './visibility-governor.ts'
 import { browserWorkerExecutor } from './worker-executor.ts'
 import type { WorkerExecutor } from '@o2/core'
 import type { WorkerFactory } from './worker-executor.ts'
+
+/**
+ * CAP-04 - a tab's network-reach configuration. `operatorKey` and `chains` are held for 47-13's
+ * grant adapter; `port` replaces `globalThis.fetch`, which only a test does.
+ */
+export interface BrowserReachGrantsOption {
+  readonly operatorKey: PublicKeyHex
+  readonly chains: readonly (readonly Delegation[])[]
+  readonly port?: FetchPort
+}
+
+/** How many fetch-service decisions a tab keeps, newest last. The Node tier's figure. */
+export const REACH_LOG_LIMIT = 64
 
 export interface BrowserNodeOptions {
   /** Relays to reserve on. At least one is required to be addressable at all. */
@@ -331,6 +346,20 @@ export interface BrowserNodeOptions {
    * different subjects, and a key pinned for one says nothing about the other.
    */
   readonly trustedIssuers?: readonly PublicKeyHex[]
+  /**
+   * CAP-04 - the operator's network-reach configuration, the same option as
+   * `FabricNodeOptions.reachGrants` (`packages/node/src/fabric-node.ts` carries the long form,
+   * including why it is optional where `trustAnchors` is required). With it, a tab that
+   * verifies signed artifacts and holds a certificate builds its one `FetchService`; without
+   * it, {@link BrowserNode.offersNetworkReach} is `false`.
+   *
+   * **No address listing, on purpose (47-GAPS A15).** A Node-tier node pins each granted name
+   * to a checked address at connect time. A tab cannot: `fetch()` resolves inside the browser
+   * and exposes no resolver hook, so the browser's Private Network Access rules are the only
+   * control here. An `addresses` field on this type would let a tab be configured to claim a
+   * check it cannot make, so the type has none.
+   */
+  readonly reachGrants?: BrowserReachGrantsOption
   /**
    * Whether this tab's own start row may leave this device — BROW-01.
    *
@@ -1712,6 +1741,7 @@ export class BrowserNode {
     startLedger: StartOutcomeLedger
     verifier: PeerVerifier
     relayFailures: readonly RelayDialFailure[]
+    fetchService: FetchService | null
   }) {
     this.libp2p = parts.libp2p
     this.transport = parts.transport
@@ -1739,6 +1769,20 @@ export class BrowserNode {
     this.#startLedger = parts.startLedger
     this.#verifier = parts.verifier
     this.#relayFailures = parts.relayFailures
+    this.#fetchService = parts.fetchService
+  }
+
+  /** CAP-04 - this tab's one fetch service, or `null`. Held privately for 47-13. */
+  readonly #fetchService: FetchService | null
+
+  /** CAP-04 - see `FabricNode.offersNetworkReach`: the same rule, the same answer. */
+  get offersNetworkReach(): boolean {
+    return this.#fetchService !== null
+  }
+
+  /** CAP-04 - the fetch service's operator lines, newest last, bounded at {@link REACH_LOG_LIMIT}. */
+  get reachLog(): readonly string[] {
+    return this.#fetchService?.log ?? []
   }
 
   /** AUTH-02 — per-peer verdicts. See {@link BrowserNodeOptions.trustedIssuers}. */
@@ -2371,6 +2415,22 @@ export class BrowserNode {
     // accessor. `CertificateHolder`'s doc says why it is a type rather than a local.
     const certificates = new CertificateHolder(certificate)
 
+    // CAP-04 - the one fetch service, under the Node tier's rule and for its reason: only on
+    // a tab that was given `reachGrants`, verifies signed artifacts and holds a certificate.
+    // Over THIS tab's `egress`. The tab cannot pin addresses (see `reachGrants`), so it says
+    // so rather than passing a pinner that would check nothing.
+    const reach = options.reachGrants
+    const fetchService =
+      reach !== undefined && anchors !== 'runs-unsigned-artifacts' && certificate !== null
+        ? new FetchService({
+            egress,
+            port: reach.port ?? globalThis.fetch.bind(globalThis),
+            pin: 'browser-resolves-names',
+            now: () => Date.now(),
+            logLimit: REACH_LOG_LIMIT,
+          })
+        : null
+
     // DATA-05 — the tap and the local-only tier, bound once and handed to both readers
     // below, exactly as `fabric-node.ts` does and for the identical reason: the withholding
     // predicate and the `block` branch must consult the same guard, and one value passed
@@ -2903,6 +2963,7 @@ export class BrowserNode {
       startLedger,
       verifier,
       relayFailures,
+      fetchService,
     })
     serveAgent({
       rpc,
