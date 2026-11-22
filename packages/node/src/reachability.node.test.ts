@@ -756,16 +756,21 @@ describe('each edge class is load-bearing — one ablation per class', () => {
     // ## Eleven became thirteen on 2026-11-22 (CAP-04, Phase 47, plan 47-11), by the same door
     //
     // `core/buildFetchImports` and `core/fetchRunVerdict` reached `@o2/core`'s barrel with their
-    // first cross-package caller, `WasiExecutor.runOnce`. Their other callers are
-    // `WasmExecutor.runOnce` and nothing else, so every production call to them sits inside a
-    // method of the two guest executors, which is the door the note above names. Not read off
+    // first cross-package caller, `WasiExecutor.runOnce`. Their only other caller is
+    // `WasmExecutor.runOnce`, so every production call to them sits inside a method of the two
+    // guest executors, which is the door the note above names. Traced by a parent-pointer walk
+    // over `buildCallGraph()`: the path in is `wasm.ts#runOnce <= task-run.ts#runReplay <=
+    // runTask <= runTaskAndPost <= browser/src/task-executor.worker.ts`, and the WASI side is
+    // unreached (`wasi-executor.ts#execute` has no in-edges). Not read off
     // the source: the full node lane went red on this case first and named exactly these two,
     // `expected [ 'core/buildFetchImports', …(12) ] to strictly equal [ 'core/checkMemoryCap',
     // …(10) ]`. The four other functions that arrived in the same change - `answerFetch`,
     // `describeGuestFetchRefusal`, `parseGuestFetchRequest`, `encodeGuestFetchResponse` - are
     // absent, which is the check on the list: the ablation does not lose them, so each keeps a
-    // path that needs no member edge. Which path was not traced; the likeliest is
-    // `WorkerExecutor`, whose private methods call the first three directly.
+    // path that needs no member edge. The same walk traced it: the first three are reached
+    // through the `worker-executor.ts#WorkerExecutor` class node, which `FabricNode` names and
+    // to which the walk attributes the bodies of its `#private` methods, and
+    // `encodeGuestFetchResponse` through `answerFetch` on that path.
     expect(lost.toSorted()).toStrictEqual([
       'core/buildFetchImports',
       'core/checkMemoryCap',

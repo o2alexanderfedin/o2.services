@@ -364,8 +364,15 @@ describe('routing wrongly is honest, not silent', () => {
   it('costs the same in the other direction — a native module against the WASI host', async () => {
     // The converse, so "routing wrongly is honest" is not a statement about one
     // direction. The wording differs between the two executors' failure types and this
-    // case deliberately asserts only what both agree on: a refusal, naming the import
-    // namespace the chosen host did not supply.
+    // case deliberately asserts only what every engine agrees on: a refusal, naming the
+    // first import the chosen host did not supply.
+    //
+    // **Changed 2026-11-22 (CAP-04, plan 47-11).** This asserted the NAMESPACE, `o2`. The
+    // WASI host now offers an `o2` namespace to every task - empty without a fetch session,
+    // so a WASI guest importing `o2.fetch` is refused naming `fetch` - and Firefox then names
+    // only the missing field: `import object field 'input_len' is not a Function`, read off
+    // this case going red in the browser lane. V8 (`"o2" "input_len"`) and WebKit name the
+    // field too, so the field is what all three agree on.
     const store = new MemoryBlockstore()
     const moduleCid = await store.put(MODULE_ECHOES_INPUT)
     const inputCid = await store.put(EMPTY_ARRAY)
@@ -375,6 +382,7 @@ describe('routing wrongly is honest, not silent', () => {
     )
     expect(outcome.ok).toBe(false)
     if (outcome.ok) return
-    expect(outcome.reason).toContain('o2')
+    expect(outcome.reason).toContain('instantiation failed')
+    expect(outcome.reason).toContain('input_len')
   })
 })

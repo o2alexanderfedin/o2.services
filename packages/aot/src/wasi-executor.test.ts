@@ -1470,11 +1470,15 @@ async function fetchingTask(session: FetchSession | undefined): Promise<{ execut
   return { executor: new WasiExecutor({ nodeId: 'n1', blockstore, fetchSessions: sessions }), task: fetchTask }
 }
 
-/** The body `wasi-fetch.wat` computes: eight bytes of the task's stream, then the pinned realtime clock. */
+/**
+ * The body `wasi-fetch.wat` computes: eight bytes of the task's stream, the pinned realtime
+ * clock, then the first byte of stdin - `0xa0`, the encoding of the `{}` every case here stores.
+ */
 function expectedBody(fetchTask: Task): Uint8Array {
-  const body = new Uint8Array(16)
+  const body = new Uint8Array(17)
   seededStream(taskSeed(fetchTask))(body.subarray(0, 8))
   new DataView(body.buffer).setBigUint64(8, FIXED_REALTIME_NANOS, true)
+  body[16] = 0xa0
   return body
 }
 
@@ -1493,9 +1497,11 @@ describe('CAP-04 - a WASI guest fetches on the shared o2 namespace', () => {
 
     expect(out.ok, out.ok ? '' : describeWasiFailure(out.failure)).toBe(true)
     if (!out.ok) return
-    // stdout is the response the session answered, as the guest read it back.
-    expect(out.value).toStrictEqual(responseOf('wasi'))
-    expect(out.value).toStrictEqual(decodeCanonical(encodeGuestFetchResponse(responseOf('wasi'))))
+    // stdout is the one-element array the guest began before the fetch and finished after it:
+    // the response the session answered, as the guest read it back. A stdout carried from the
+    // discarded run into the replay would hold the array header twice.
+    expect(out.value).toStrictEqual([responseOf('wasi')])
+    expect(out.value).toStrictEqual([decodeCanonical(encodeGuestFetchResponse(responseOf('wasi')))])
     // Asked once: the replay's request matched the logged bytes and was answered from the log.
     expect(asked).toStrictEqual([
       { url: 'https://reach.o2.test/wasi', method: 'GET', headers: {}, body: expectedBody(fetchTask) },
@@ -1504,14 +1510,15 @@ describe('CAP-04 - a WASI guest fetches on the shared o2 namespace', () => {
     // over the logged response. A replay that recompiled would read 2 here.
     expect(compiles).toBe(1)
     expect(instantiates).toBe(2)
-    // The final run's calls into both namespaces: random_get, clock_time_get, fetch,
-    // fetch_read, one fd_write, proc_exit.
-    expect(out.hostCalls).toBe(6)
+    // The final run's calls into both namespaces: random_get, clock_time_get, fd_read,
+    // fd_write (the header), fetch, fetch_read, fd_write (the response), proc_exit.
+    expect(out.hostCalls).toBe(8)
   })
 
   it('keeps the request identical across replays by the pinned clock and the per-run entropy stream', async () => {
-    // The body carries entropy and the clock, so a replay that drew from a continued stream,
-    // or read a moving clock, would send different bytes and end not-replay-stable. Two
+    // The body carries entropy, the clock and a byte of stdin, so a replay that drew from a
+    // continued stream or stdin, or read a moving clock, would send different bytes and end
+    // not-replay-stable. Two
     // tasks that differ only in their shard draw different entropy: the stream is the task's.
     const { session, asked } = recordingSession(() => ({ kind: 'response', response: responseOf('wasi') }))
     const { blockstore, moduleCid, inputCid } = await store(wasiFetch)
@@ -1626,9 +1633,9 @@ describe('CAP-04 - the WASI arm refuses, detects divergence and routes as the na
     const matching = await executor.runOnce(module, inputBytes, fetchTask, [{ request: logged, response }])
     expect(matching.kind).toBe('ended')
     if (matching.kind !== 'ended') return
-    expect(matching.outcome.ok ? matching.outcome.value : describeWasiFailure(matching.outcome.failure)).toStrictEqual(
+    expect(matching.outcome.ok ? matching.outcome.value : describeWasiFailure(matching.outcome.failure)).toStrictEqual([
       responseOf('logged'),
-    )
+    ])
 
     // One byte of the body flipped: the guest computes the same request as before, which is
     // no longer the one the log holds.
@@ -1659,7 +1666,7 @@ describe('CAP-04 - the WASI arm refuses, detects divergence and routes as the na
     const out = await new AbiExecutor({ blockstore, native, wasi }).execute(fetchTask)
 
     expect(out.ok, out.ok ? '' : out.reason).toBe(true)
-    if (out.ok) expect(out.output).toStrictEqual(responseOf('routed'))
+    if (out.ok) expect(out.output).toStrictEqual([responseOf('routed')])
     // Observed by which inner executor was called, and with the same task object, which is
     // what the session is keyed on.
     expect(wasi.seen).toStrictEqual([fetchTask])

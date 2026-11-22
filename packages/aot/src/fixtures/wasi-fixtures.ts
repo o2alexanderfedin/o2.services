@@ -82,8 +82,9 @@ export const wasiMeter: Uint8Array<ArrayBuffer> = decodeBase64(WASI_METER_BASE64
 
 /**
  * Fetches `https://reach.o2.test/wasi` once through `o2.fetch`, beside WASI, with a body it
- * fills from `random_get` and the realtime clock first; writes the response to stdout and
- * exits 0. CAP-04's WASI arm.
+ * fills from `random_get`, the realtime clock and one byte of stdin first, and with `0x81`
+ * already on stdout; then writes the response, so stdout is `[response]`, and exits 0.
+ * CAP-04's WASI arm.
  */
 export const wasiFetch: Uint8Array<ArrayBuffer> = decodeBase64(WASI_FETCH_BASE64)
 
