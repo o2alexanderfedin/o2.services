@@ -2270,7 +2270,7 @@ are taken rather than guessed at in advance.
       StackBlitz one is `o2alexanderfedin/o2-webcontainer`) live outside this repository. The
       acceptance criteria are #61's, with rule 2 replaced by CAP-04.
       *(Opened 2026-11-20, Phase 47, by owner choice.)*
-- [ ] **NET-16**: Every fabric and app message is **length-prefixed**. The receiver checks the
+- [x] **NET-16**: Every fabric and app message is **length-prefixed**. The receiver checks the
       declared length against `MAX_INBOUND_MESSAGE_BYTES` **before** reading the body, and refuses
       an oversized message by name. A stream that ends before the declared length is refused as
       truncated, never delivered as complete. This holds on every transport, relayed or direct,
@@ -2282,7 +2282,7 @@ are taken rather than guessed at in advance.
       2026-09-02).
       *(Opened 2026-11-21, Phase 47.1, by owner ruling: "sticking to limitations of the old lib
       is not a smart move".)*
-- [ ] **NET-17**: The js-libp2p family moves to its **latest** releases together, `@libp2p/crypto`
+- [x] **NET-17**: The js-libp2p family moves to its **latest** releases together, `@libp2p/crypto`
       5.2.0 included, with zero duplicated family members at typecheck. It is gated by
       `transport-bounds.node.test.ts` green on a quiet host, with the 8 MiB + 1 probe refused by
       name and never passed on. The node, browser and e2e lanes are each green, run separately.
@@ -2384,8 +2384,8 @@ sentence corrects — and a bare `:NNN` shorthand is a reading of its own date, 
 | CAP-05 | Phase 47 — Who May Grant Network Reach, and What Its Results Can Prove | Not started |
 | APP-01 | Phase 47 — Who May Grant Network Reach, and What Its Results Can Prove | Not started |
 | APP-02 | Phase 47 — Who May Grant Network Reach, and What Its Results Can Prove | Not started |
-| NET-16 | Phase 47.1 — Length-prefixed framing with our own size bound, then the libp2p family at latest | Not started |
-| NET-17 | Phase 47.1 — Length-prefixed framing with our own size bound, then the libp2p family at latest | Not started |
+| NET-16 | Phase 47.1 — Length-prefixed framing with our own size bound, then the libp2p family at latest | **Done** — 2026-11-21. Framing on `/o2/rpc/2.0.0` at `7ca48eb7` (47.1-01); refusal before the body, five direct truncation shapes and old-only interop at `bccb624d`, `1baa4efb`, `bb31cb9a` (47.1-02); the five `lpStream` traps and trailing bytes at `f8b57269`, `4ca9aab2` (47.1-03). Cases: `transport-bounds.node.test.ts` `NET-16 — the fabric rpc is length-prefixed on /o2/rpc/2.0.0`, `NET-16 — /o2/rpc/2.0.0 refuses by name what it cannot deliver whole`, `NET-16 — /o2/rpc/1.0.0 is still offered, and still bounded (D-07)`, `NET-16 — both versions are offered, …`, `NET-16 — the five lpStream traps, …`; `app-endpoint.node.test.ts` `NET-16 — an app endpoint frames on its own id and registers no second one`; `relayed-budget.node.test.ts` `refuses the 63 KiB echo as truncated when the relay cuts it, and delivers nothing short` and `cuts the circuit at 64 KiB each way …` (named truncations, 3 of 3 each at 47.1-01, before the bump). Every case has a watched plant; all 22 `libp2p-transport.ts` ledger entries caught on the bumped family (`npm run test:mutations`, EXIT=0, at `63d7cf7a`). Lanes: node EXIT=0 at `42617d97`; browser EXIT=0 at `e983d432` (47.1-05 re-run); e2e EXIT=0 at `e5fb5010` with coturn 4.19.2 on PATH (47.1-GAPS G3), and the two TURN specs EXIT=0 again in 47.1-05. The old id keeps its stated limit until #66 |
+| NET-17 | Phase 47.1 — Length-prefixed framing with our own size bound, then the libp2p family at latest | **Done** — 2026-11-21. One commit, `40e349ca` (47.1-04): `libp2p` 3.5.1, one `@libp2p/interface` 3.4.0, one `@libp2p/crypto` 5.2.0, one `@libp2p/utils` 7.4.5; `tsc` EXIT=0. Case: `transport-bounds.node.test.ts` `NET-17 — the gate runs on one js-libp2p family`, red on the unbumped tree (`expected [ '3.2.5', '3.3.0' ] to have a length of 1 but got 2`). Gate: the whole `transport-bounds.node.test.ts` file 5 of 5 at EXIT=0 on a quiet host, 39 passed and 0 skipped each, the heap case run every time, the 8 MiB + 1 probe refused by name on `/o2/rpc/2.0.0`. Lanes, each run separately: node EXIT=0 at `42617d97`, browser EXIT=0 at `e983d432`, e2e EXIT=0 at `e5fb5010` (after `3f56c070` and `e5fb5010` closed 47.1-GAPS G3; coturn on PATH). GHSA-rvfr-cqwq-rc4j was closed earlier by 5.1.22 (`dbfc59f3`); #64 |
 | DATA-01 | Phase 1 — Portable Kernel & Loopback Map Slice | Done |
 | DATA-02 | Phase 3 — Browser Tier & Backbone Relay | Done |
 | DATA-03 | Phase 12 — Sovereignty-Pinned Placement | Done — `ShardSpec`/`Task.label`/`ownerId` carry the label through `submitJob`'s one placement path (`planPlacement`/`eligibleNodes`); proven under load pressure both in-process (12-02) and across three real `bin/agent.ts` operating-system processes (12-03) |
