@@ -22,6 +22,7 @@ import {
   WASI_ECHO_BASE64,
   WASI_ENV_BASE64,
   WASI_FAIL_BASE64,
+  WASI_FETCH_BASE64,
   WASI_FDSTAT_BASE64,
   WASI_HOSTCALL_BASE64,
   WASI_METER_BASE64,
@@ -79,6 +80,13 @@ export const wasiThreadSpawn: Uint8Array<ArrayBuffer> = decodeBase64(WASI_THREAD
  */
 export const wasiMeter: Uint8Array<ArrayBuffer> = decodeBase64(WASI_METER_BASE64)
 
+/**
+ * Fetches `https://reach.o2.test/wasi` once through `o2.fetch`, beside WASI, with a body it
+ * fills from `random_get` and the realtime clock first; writes the response to stdout and
+ * exits 0. CAP-04's WASI arm.
+ */
+export const wasiFetch: Uint8Array<ArrayBuffer> = decodeBase64(WASI_FETCH_BASE64)
+
 /** Every fixture, keyed by the name its `.wat` and `.wasm` files carry. */
 export const WASI_FIXTURES: Readonly<Record<string, Uint8Array<ArrayBuffer>>> = {
   'wasi-echo': wasiEcho,
@@ -93,4 +101,5 @@ export const WASI_FIXTURES: Readonly<Record<string, Uint8Array<ArrayBuffer>>> = 
   'wasi-no-memory': wasiNoMemory,
   'wasi-thread-spawn': wasiThreadSpawn,
   'wasi-meter': wasiMeter,
+  'wasi-fetch': wasiFetch,
 }

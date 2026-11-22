@@ -117,6 +117,19 @@
  * missing one in the `TypeError`. That is the same sandbox `WasmExecutor` relies on,
  * enforced by the runtime rather than by a scanner someone has to maintain.
  *
+ * ## One exception, offered per task: the shared `o2` fetch pair (CAP-04)
+ *
+ * A task with an open fetch session (`WasiExecutorOptions.fetchSessions`) also sees
+ * `o2.fetch` and `o2.fetch_read` beside WASI - the **same** namespace a native guest
+ * imports, owner decision 2026-11-20, not a WASI copy of it - and runs by the native arm's
+ * trap-and-replay (`../../core/src/executor/guest-fetch.ts`): the per-run imports, the
+ * verdict read off the host's state, and the answering step are core's, called from here.
+ * Replay needs nothing from the shim: an unanswered fetch throws, and the shim's `start`
+ * rethrows anything that is not `proc_exit`. Every replay rebuilds the WASI world, the
+ * entropy stream included, so the pinned clock and the task's stream hand a replay exactly
+ * what they handed the first run. A task without a session sees an empty `o2`, so a module
+ * importing the pair fails to link and the engine names the import.
+ *
  * And there is no static determinism analysis: nothing here inspects the guest's
  * instruction stream. Divergence is detected downstream by running the task twice
  * and comparing bytes.
@@ -144,17 +157,42 @@
 import { Fd, WASI, wasi as wasiDefs } from '@bjorn3/browser_wasi_shim'
 import { sha256 } from '@noble/hashes/sha2.js'
 import {
+  answerFetch,
   assertMemoryCap,
+  buildFetchImports,
   checkMemoryCap,
   countingHostCalls,
   decodeCanonical,
   DEFAULT_MAX_MEMORY_PAGES,
+  describeGuestFetchRefusal,
   describeMemoryRefusal,
+  fetchRunVerdict,
   memoryPages,
 } from '@o2/core'
-import type { Blockstore, CanonicalValue, ExecutionOutcome, Executor, MemoryRefusal, Task } from '@o2/core'
+import type {
+  Blockstore,
+  CanonicalValue,
+  ExecutionOutcome,
+  Executor,
+  FetchLogEntry,
+  GuestFetchRequest,
+  MemoryRefusal,
+  Task,
+  WasmExecutorOptions,
+} from '@o2/core'
 
-/** The one import namespace a WASI preview1 command module may use. */
+/**
+ * Core's fetch-session store, named through the native arm's option rather than imported:
+ * `@o2/core` keeps the class off its barrel until its first production construction (47-13),
+ * and both arms must take the same store, so the type is read from the one that has it.
+ */
+type FetchSessions = NonNullable<WasmExecutorOptions['fetchSessions']>
+
+/**
+ * The WASI preview1 import namespace. A command module may import it and nothing else, with
+ * one exception offered per task: a task with an open fetch session also sees the fabric's
+ * shared `o2` fetch pair beside it (CAP-04).
+ */
 export const WASI_NAMESPACE = 'wasi_snapshot_preview1'
 
 /** The export a WASI *command* module must provide. Reactors export `_initialize`. */
@@ -659,6 +697,12 @@ export type WasiFailure =
   | { readonly kind: 'no-output' }
   | { readonly kind: 'not-dag-cbor'; readonly detail: string }
   /**
+   * A fetching task ended by its fetches, CAP-04: a session refusal, a cap, a malformed or
+   * diverging request, or a session defect. `reason` is the text the native arm reports for
+   * the same end, word for word, so a requestor reads one vocabulary on both arms.
+   */
+  | { readonly kind: 'fetch-ended'; readonly reason: string }
+  /**
    * The module's memory declares a maximum above this node's cap — refused before
    * instantiation. (`memory-uncapped` stays in the union because the signer still uses
    * it; this executor admits a memory with no maximum, #47.) Core's `MemoryRefusal`, carried whole, so `WasmExecutor` and
@@ -683,7 +727,8 @@ export type WasiRunOutcome =
       readonly execMs: number
       /**
        * Calls the guest made into `wasi_snapshot_preview1`, the one that ended the run
-       * (`proc_exit`) included — see `ExecutionOutcome.hostCalls`.
+       * (`proc_exit`) included, plus its `o2` fetch calls — the final run's, after a replay
+       * — see `ExecutionOutcome.hostCalls`.
        */
       readonly hostCalls: number
       /** The guest's memory when `_start` ended, in 64 KiB pages — the peak. */
@@ -720,6 +765,8 @@ export function describeWasiFailure(failure: WasiFailure): string {
       return 'guest wrote nothing to stdout'
     case 'not-dag-cbor':
       return `output is not valid DAG-CBOR: ${failure.detail}`
+    case 'fetch-ended':
+      return failure.reason
     case 'memory-uncapped':
     case 'memory-over-cap':
     case 'memory-unreadable':
@@ -784,6 +831,13 @@ export interface WasiExecutorOptions {
    * injected so a test states the time. Read once either side of `_start`.
    */
   readonly now?: () => number
+  /**
+   * The open fetch sessions, CAP-04, as `WasmExecutorOptions.fetchSessions`. A task found here
+   * - by object, not by value - is offered `o2.fetch` and `o2.fetch_read` beside WASI and run
+   * by trap-and-replay; any other task sees WASI alone. Absent means no task fetches, the
+   * default-deny state. One namespace for both arms, owner decision 2026-11-20.
+   */
+  readonly fetchSessions?: FetchSessions
 }
 
 export class WasiExecutor implements Executor {
@@ -792,6 +846,7 @@ export class WasiExecutor implements Executor {
   readonly #maxOutputBytes: number
   readonly #maxMemoryPages: number
   readonly #now: () => number
+  readonly #fetchSessions: FetchSessions | undefined
 
   constructor(options: WasiExecutorOptions) {
     this.nodeId = options.nodeId
@@ -799,6 +854,7 @@ export class WasiExecutor implements Executor {
     this.#maxOutputBytes = options.maxOutputBytes ?? 1024 * 1024
     this.#maxMemoryPages = assertMemoryCap(options.maxMemoryPages ?? DEFAULT_MAX_MEMORY_PAGES)
     this.#now = options.now ?? ((): number => performance.now())
+    this.#fetchSessions = options.fetchSessions
   }
 
   async execute(task: Task): Promise<ExecutionOutcome> {
@@ -854,6 +910,10 @@ export class WasiExecutor implements Executor {
       }
     }
 
+    // Looked up once, on this task object. A session opened for an equal task built
+    // elsewhere is not found, which is the property `FetchSessions` exists for.
+    const session = this.#fetchSessions?.get(task)
+
     const moduleBytes = await this.#blockstore.get(task.moduleCid)
     if (moduleBytes === undefined) {
       return { ok: false, failure: { kind: 'module-missing', cid: task.moduleCid.toString() } }
@@ -863,6 +923,65 @@ export class WasiExecutor implements Executor {
       return { ok: false, failure: { kind: 'input-missing', cid: task.inputCid.toString() } }
     }
 
+    let module: WebAssembly.Module
+    try {
+      module = await WebAssembly.compile(moduleBytes)
+    } catch (cause) {
+      // Malformed bytes or failed validation.
+      return { ok: false, failure: { kind: 'instantiation-failed', detail: messageOf(cause) } }
+    }
+    // After compiling and before instantiating — `WasmExecutor`'s place for it, and its
+    // reasons: the bytes are known valid, and nothing has been allocated yet.
+    const memoryCap = checkMemoryCap(moduleBytes, this.#maxMemoryPages, { uncapped: 'admit' })
+    if (!memoryCap.ok) return { ok: false, failure: memoryCap.refusal }
+
+    // CAP-04's replay loop, `WasmExecutor.execute`'s on this ABI. Without a session it runs
+    // once and is the executor this always was. With one, every run comes from the same
+    // compiled `module` - re-instantiated, never recompiled - and answers its fetches from
+    // `log`; a run that asked for a response the log lacks is discarded, the session is
+    // awaited, and `_start` runs again. It ends: each pass returns or appends one entry, and
+    // the imports refuse a fetch after `MAX_FETCHES_PER_TASK`.
+    const log: FetchLogEntry[] = []
+    // The guest's time over every run, discarded ones included, never the session wait.
+    let discardedMs = 0
+    for (;;) {
+      const run = await this.runOnce(module, inputBytes, task, session === undefined ? undefined : log)
+      if (run.kind === 'ended') {
+        return run.outcome.ok ? { ...run.outcome, execMs: discardedMs + run.outcome.execMs } : run.outcome
+      }
+      // `runOnce` asks for a fetch only when it was handed a log, which is only with a session.
+      if (session === undefined) {
+        return { ok: false, failure: { kind: 'fetch-ended', reason: 'a run asked for a fetch it was not offered' } }
+      }
+      discardedMs += run.execMs
+      const unanswered = await answerFetch(session, run, log)
+      if (unanswered !== null) return { ok: false, failure: { kind: 'fetch-ended', reason: unanswered } }
+    }
+  }
+
+  /**
+   * One run of a compiled WASI command module over `inputBytes`, from a fresh instance and a
+   * fresh WASI world.
+   *
+   * Everything a run can change is built here and nowhere else: stdin's cursor, both sinks,
+   * the shim, the memory reference and the entropy stream. A replay therefore starts where
+   * the first run started - the same argv, the same pinned clock, the same stream from
+   * {@link taskSeed} - which is what keeps the request a guest computes identical across
+   * replays. A stream hoisted out of this method would hand the replay the bytes after the
+   * first run's, and the guest would send a different request.
+   *
+   * With `log` absent the guest sees `wasi_snapshot_preview1` and an empty `o2`, so a module
+   * importing `o2.fetch` fails to link and the engine names the import. With `log` present it
+   * also sees `o2.fetch` / `o2.fetch_read` answered from `log`, and the run is decided from the
+   * host's state before how the guest ended is read (Pitfall 6a): exit status 0 does not mean
+   * the run stands. `module` must have passed the memory cap in {@link run}.
+   */
+  async runOnce(
+    module: WebAssembly.Module,
+    inputBytes: Uint8Array<ArrayBuffer>,
+    task: Task,
+    log: readonly FetchLogEntry[] | undefined,
+  ): Promise<WasiRun> {
     const stdin = new TaskStdin(inputBytes)
     const stdout = new CappedSink(this.#maxOutputBytes, STDOUT_INO)
     const stderr = new DiagnosticSink(MAX_STDERR_BYTES, STDERR_INO)
@@ -885,64 +1004,73 @@ export class WasiExecutor implements Executor {
     const wasiImports = countingHostCalls(
       pinnedWasiImports(wasi.wasiImport, memoryRef, seededStream(taskSeed(task))),
     )
-    const imports = { [WASI_NAMESPACE]: wasiImports.imports }
+    // The shared `o2` namespace, owner decision 2026-11-20: not a WASI-only copy. Counted as
+    // the native arm counts it, so `hostCalls` is the final run's calls into both namespaces.
+    const fetching = log === undefined ? undefined : buildFetchImports(log, () => memoryRef.memory)
+    const fetchImports = countingHostCalls(fetching === undefined ? {} : fetching.imports)
+    const imports = { [WASI_NAMESPACE]: wasiImports.imports, o2: fetchImports.imports }
 
-    let module: WebAssembly.Module
-    let instance: WebAssembly.Instance
-    try {
-      module = await WebAssembly.compile(moduleBytes)
-    } catch (cause) {
-      // Malformed bytes or failed validation.
-      return { ok: false, failure: { kind: 'instantiation-failed', detail: messageOf(cause) } }
-    }
-    // After compiling and before instantiating — `WasmExecutor`'s place for it, and its
-    // reasons: the bytes are known valid, and nothing has been allocated yet.
-    const memoryCap = checkMemoryCap(moduleBytes, this.#maxMemoryPages, { uncapped: 'admit' })
-    if (!memoryCap.ok) return { ok: false, failure: memoryCap.refusal }
+    // How the guest ended, kept rather than returned: with a log, whether this run stands is
+    // decided from the host's state first, and only a run that stands is reported by it.
+    let failed: WasiFailure | null = null
+    let code = 0
+    let execMs = 0
+    let memory: WebAssembly.Memory | null = null
+    let instance: WebAssembly.Instance | null = null
     try {
       instance = await WebAssembly.instantiate(module, imports)
     } catch (cause) {
       // Importantly, any import the host does not supply. The runtime names it; no
       // allow-list is involved.
-      return { ok: false, failure: { kind: 'instantiation-failed', detail: messageOf(cause) } }
+      failed = { kind: 'instantiation-failed', detail: messageOf(cause) }
     }
 
-    const memory = instance.exports['memory']
-    if (!(memory instanceof WebAssembly.Memory)) {
-      return { ok: false, failure: { kind: 'missing-export', name: 'memory' } }
-    }
-    // Before `_start`, because the pinned clock and entropy write through it.
-    memoryRef.memory = memory
+    if (instance !== null) {
+      const exported = instance.exports['memory']
+      if (!(exported instanceof WebAssembly.Memory)) {
+        return ended({ ok: false, failure: { kind: 'missing-export', name: 'memory' } })
+      }
+      memory = exported
+      // Before `_start`, because the pinned clock and entropy write through it.
+      memoryRef.memory = memory
 
-    const start = instance.exports[WASI_ENTRYPOINT]
-    if (!isNiladicExport(start)) {
-      return { ok: false, failure: { kind: 'missing-export', name: WASI_ENTRYPOINT } }
-    }
+      const start = instance.exports[WASI_ENTRYPOINT]
+      if (!isNiladicExport(start)) {
+        return ended({ ok: false, failure: { kind: 'missing-export', name: WASI_ENTRYPOINT } })
+      }
 
-    let code: number
-    // The guest's run and nothing else — `WasmExecutor`'s boundary, on this ABI.
-    const started = this.#now()
-    try {
-      code = wasi.start({ exports: { memory, _start: start } })
-    } catch (cause) {
-      return {
-        ok: false,
-        failure: {
+      // The guest's run and nothing else — `WasmExecutor`'s boundary, on this ABI. An
+      // unanswered fetch unwinds `_start` like any non-exit exception: the shim's `start`
+      // returns a `proc_exit` code and rethrows everything else.
+      const started = this.#now()
+      try {
+        code = wasi.start({ exports: { memory, _start: start } })
+      } catch (cause) {
+        failed = {
           kind: 'trap',
           detail: messageOf(cause),
           stderr: stderr.text(),
           stderrDropped: stderr.dropped,
-        },
+        }
       }
+      execMs = this.#now() - started
     }
 
-    const execMs = this.#now() - started
+    if (fetching !== undefined) {
+      const verdict = fetchRunVerdict(fetching.state)
+      if (verdict.kind === 'refused') {
+        return ended({ ok: false, failure: { kind: 'fetch-ended', reason: describeGuestFetchRefusal(verdict.refusal) } })
+      }
+      if (verdict.kind === 'fetch') return { kind: 'needs-fetch', bytes: verdict.bytes, request: verdict.request, execMs }
+    }
+    if (failed !== null) return ended({ ok: false, failure: failed })
+    if (memory === null) return ended({ ok: false, failure: { kind: 'missing-export', name: 'memory' } })
 
     // Overflow is checked before the exit status because *this host* caused the
     // status: a guest whose write came back `ENOSPC` usually exits non-zero, and
     // reporting that code would blame the guest for a limit the node imposed.
     if (stdout.overflowed) {
-      return { ok: false, failure: { kind: 'output-too-large', limit: this.#maxOutputBytes } }
+      return ended({ ok: false, failure: { kind: 'output-too-large', limit: this.#maxOutputBytes } })
     }
 
     // The exit status is read before stdout, and this ordering is the whole point of
@@ -951,7 +1079,7 @@ export class WasiExecutor implements Executor {
     // disowned, and redundant execution cannot catch it because two nodes running
     // the same failing program fail identically and therefore agree.
     if (code !== 0) {
-      return {
+      return ended({
         ok: false,
         failure: {
           kind: 'nonzero-exit',
@@ -960,28 +1088,45 @@ export class WasiExecutor implements Executor {
           stderr: stderr.text(),
           stderrDropped: stderr.dropped,
         },
-      }
+      })
     }
 
     const output = stdout.bytes()
-    if (output.length === 0) return { ok: false, failure: { kind: 'no-output' } }
+    if (output.length === 0) return ended({ ok: false, failure: { kind: 'no-output' } })
 
     let value: CanonicalValue
     try {
       value = decodeCanonical(output)
     } catch (cause) {
-      return { ok: false, failure: { kind: 'not-dag-cbor', detail: messageOf(cause) } }
+      return ended({ ok: false, failure: { kind: 'not-dag-cbor', detail: messageOf(cause) } })
     }
 
-    return {
+    return ended({
       ok: true,
       value,
       inputBytes: inputBytes.length,
       stdoutBytes: output.length,
       stdinConsumed: stdin.consumed,
       execMs,
-      hostCalls: wasiImports.calls(),
+      hostCalls: wasiImports.calls() + fetchImports.calls(),
       peakMemoryPages: memoryPages(memory),
-    }
+    })
   }
+}
+
+/**
+ * What one run of a WASI guest came to: the task's answer, or a run discarded for a fetch the
+ * log could not answer, carrying the request to send and the guest time the run took.
+ */
+export type WasiRun =
+  | { readonly kind: 'ended'; readonly outcome: WasiRunOutcome }
+  | {
+      readonly kind: 'needs-fetch'
+      readonly bytes: Uint8Array<ArrayBuffer>
+      readonly request: GuestFetchRequest
+      readonly execMs: number
+    }
+
+function ended(outcome: WasiRunOutcome): WasiRun {
+  return { kind: 'ended', outcome }
 }

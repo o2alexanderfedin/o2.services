@@ -387,15 +387,33 @@ export {
 } from './naming.ts'
 export type { NameDelegation, NameRecord, ResolveFailure, ResolveResult } from './naming.ts'
 export { isCanonicalHostList } from './reach-hosts.ts'
-// A guest's network reach, the native ABI - CAP-04. Types and the four caps only: the
-// session store and the functions reach the barrel with their first production caller.
+// A guest's network reach - CAP-04. `@o2/aot`'s WASI executor (47-11) is the first
+// cross-package production caller of four of these functions - `buildFetchImports`,
+// `fetchRunVerdict`, `describeGuestFetchRefusal` and `answerFetch` - and runs a WASI guest's
+// fetches by the same per-run imports, verdict and answering step as the native arm. It calls
+// `parseGuestFetchRequest` and `encodeGuestFetchResponse` only through those, inside core.
+// The `FetchSessions` store stays off the barrel until its first production construction, the
+// grant adapter (47-13): the reachability census counts a class as callable however it is
+// exported, so even a type-only line would name it unreached.
 export {
+  buildFetchImports,
+  describeGuestFetchRefusal,
+  encodeGuestFetchResponse,
+  fetchRunVerdict,
   MAX_FETCH_LOG_BYTES,
   MAX_FETCH_REQUEST_BYTES,
   MAX_FETCH_RESPONSE_BYTES,
   MAX_FETCHES_PER_TASK,
+  parseGuestFetchRequest,
 } from './executor/guest-fetch.ts'
-export type { FetchSession, FetchStep, GuestFetchRequest, GuestFetchResponse } from './executor/guest-fetch.ts'
+export type {
+  FetchLogEntry,
+  FetchSession,
+  FetchStep,
+  GuestFetchRequest,
+  GuestFetchResponse,
+} from './executor/guest-fetch.ts'
+export { answerFetch } from './executor/wasm.ts'
 
 // Decomposable tree-reduce — MR-02 through MR-07.
 export {

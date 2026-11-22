@@ -1,6 +1,9 @@
 import { Fd, WASI } from '@bjorn3/browser_wasi_shim'
-import { encodeCanonical, MemoryBlockstore, publicNodes, submitJob } from '@o2/core'
-import type { CanonicalValue, Task } from '@o2/core'
+import { decodeCanonical, encodeCanonical, encodeGuestFetchResponse, MemoryBlockstore, publicNodes, submitJob } from '@o2/core'
+import type { CanonicalValue, FetchSession, FetchStep, GuestFetchRequest, GuestFetchResponse, Task } from '@o2/core'
+// The class by path, as other packages' specs take core's fixtures: on the barrel it is a type
+// until its first production construction, the grant adapter (47-13).
+import { FetchSessions } from '../../core/src/executor/guest-fetch.ts'
 import type { CID } from 'multiformats/cid'
 import { describe, expect, it, vi } from 'vitest'
 import {
@@ -9,6 +12,7 @@ import {
   wasiEnv,
   wasiFail,
   wasiFdstat,
+  wasiFetch,
   wasiHostcall,
   wasiNoisy,
   wasiNoMemory,
@@ -1398,6 +1402,152 @@ describe('a WASI artifact travels the fabric’s ordinary verified path — AOT-
     if (outcome.ok) {
       expect(outcome.output).toEqual({ k: 'v' })
       expect(outcome.fuelUsed).toBeGreaterThan(0)
+    }
+  })
+})
+
+// ---- CAP-04: the WASI arm of a guest's fetch ---------------------------------
+
+function recordingSession(answer: (request: GuestFetchRequest, i: number) => FetchStep): {
+  readonly session: FetchSession
+  readonly asked: GuestFetchRequest[]
+} {
+  const asked: GuestFetchRequest[] = []
+  return {
+    asked,
+    session: {
+      fetch: async (request) => {
+        asked.push(request)
+        return answer(request, asked.length - 1)
+      },
+    },
+  }
+}
+
+const responseOf = (text: string): GuestFetchResponse => ({
+  status: 200,
+  headers: { 'content-type': 'text/plain' },
+  body: new TextEncoder().encode(text),
+})
+
+/** `run` with `compile` and `instantiate` counted, restored whatever the run does. */
+async function countingEngine<T>(go: () => Promise<T>): Promise<{ result: T; compiles: number; instantiates: number }> {
+  const compile = vi.spyOn(WebAssembly, 'compile')
+  const instantiate = vi.spyOn(WebAssembly, 'instantiate')
+  try {
+    const result = await go()
+    return { result, compiles: compile.mock.calls.length, instantiates: instantiate.mock.calls.length }
+  } finally {
+    compile.mockRestore()
+    instantiate.mockRestore()
+  }
+}
+
+/** `wasiFetch` for one fresh task, with `session` open on it unless it is undefined. */
+async function fetchingTask(session: FetchSession | undefined): Promise<{ executor: WasiExecutor; task: Task }> {
+  const { blockstore, moduleCid, inputCid } = await store(wasiFetch)
+  const fetchTask = task(moduleCid, inputCid)
+  const sessions = new FetchSessions()
+  if (session !== undefined) sessions.open(fetchTask, session)
+  return { executor: new WasiExecutor({ nodeId: 'n1', blockstore, fetchSessions: sessions }), task: fetchTask }
+}
+
+/** The body `wasi-fetch.wat` computes: eight bytes of the task's stream, then the pinned realtime clock. */
+function expectedBody(fetchTask: Task): Uint8Array {
+  const body = new Uint8Array(16)
+  seededStream(taskSeed(fetchTask))(body.subarray(0, 8))
+  new DataView(body.buffer).setBigUint64(8, FIXED_REALTIME_NANOS, true)
+  return body
+}
+
+describe('CAP-04 - a WASI guest fetches on the shared o2 namespace', () => {
+  it('imports the o2 fetch pair beside wasi_snapshot_preview1, from one module', () => {
+    const imports = WebAssembly.Module.imports(new WebAssembly.Module(wasiFetch))
+    expect(imports.filter((i) => i.module === 'o2').map((i) => i.name)).toStrictEqual(['fetch', 'fetch_read'])
+    expect(imports.filter((i) => i.module === WASI_NAMESPACE).length).toBeGreaterThan(0)
+  })
+
+  it('fetches once through a session, replays from the one compiled Module, and writes the response', async () => {
+    const { session, asked } = recordingSession(() => ({ kind: 'response', response: responseOf('wasi') }))
+    const { executor, task: fetchTask } = await fetchingTask(session)
+
+    const { result: out, compiles, instantiates } = await countingEngine(() => executor.run(fetchTask))
+
+    expect(out.ok, out.ok ? '' : describeWasiFailure(out.failure)).toBe(true)
+    if (!out.ok) return
+    // stdout is the response the session answered, as the guest read it back.
+    expect(out.value).toStrictEqual(responseOf('wasi'))
+    expect(out.value).toStrictEqual(decodeCanonical(encodeGuestFetchResponse(responseOf('wasi'))))
+    // Asked once: the replay's request matched the logged bytes and was answered from the log.
+    expect(asked).toStrictEqual([
+      { url: 'https://reach.o2.test/wasi', method: 'GET', headers: {}, body: expectedBody(fetchTask) },
+    ])
+    // Compiled once, instantiated twice: the first run unwound at the fetch, the second ran
+    // over the logged response. A replay that recompiled would read 2 here.
+    expect(compiles).toBe(1)
+    expect(instantiates).toBe(2)
+    // The final run's calls into both namespaces: random_get, clock_time_get, fetch,
+    // fetch_read, one fd_write, proc_exit.
+    expect(out.hostCalls).toBe(6)
+  })
+
+  it('keeps the request identical across replays by the pinned clock and the per-run entropy stream', async () => {
+    // The body carries entropy and the clock, so a replay that drew from a continued stream,
+    // or read a moving clock, would send different bytes and end not-replay-stable. Two
+    // tasks that differ only in their shard draw different entropy: the stream is the task's.
+    const { session, asked } = recordingSession(() => ({ kind: 'response', response: responseOf('wasi') }))
+    const { blockstore, moduleCid, inputCid } = await store(wasiFetch)
+    const sessions = new FetchSessions()
+    const first = task(moduleCid, inputCid, 0, 2)
+    const second = task(moduleCid, inputCid, 1, 2)
+    sessions.open(first, session)
+    sessions.open(second, session)
+    const executor = new WasiExecutor({ nodeId: 'n1', blockstore, fetchSessions: sessions })
+    for (const one of [first, second]) {
+      const out = await executor.run(one)
+      expect(out.ok, out.ok ? '' : describeWasiFailure(out.failure)).toBe(true)
+    }
+    expect(asked.map((one) => one.body)).toStrictEqual([expectedBody(first), expectedBody(second)])
+    expect(asked[0]?.body).not.toStrictEqual(asked[1]?.body)
+  })
+
+  it('sums the guest time of every run and leaves the fetch wait out', async () => {
+    // Run 1 reads 0 and 10, the session is awaited, run 2 reads 100 and 103: 10 + 3.
+    const { blockstore, moduleCid, inputCid } = await store(wasiFetch)
+    const fetchTask = task(moduleCid, inputCid)
+    const sessions = new FetchSessions()
+    sessions.open(fetchTask, recordingSession(() => ({ kind: 'response', response: responseOf('wasi') })).session)
+    const readings = [0, 10, 100, 103]
+    const executor = new WasiExecutor({
+      nodeId: 'n1',
+      blockstore,
+      fetchSessions: sessions,
+      now: () => readings.shift() ?? Number.NaN,
+    })
+    const out = await executor.execute(fetchTask)
+    expect(out.ok, out.ok ? '' : out.reason).toBe(true)
+    if (out.ok) expect(out.execMs).toBe(13)
+    expect(readings).toStrictEqual([])
+  })
+
+  it('refuses at instantiation, naming fetch, a WASI module whose task has no session', async () => {
+    // Default deny: the pair exists only for a task object a session was opened on. A task
+    // equal field for field, but a different object, has none; nor does an executor with no
+    // sessions at all.
+    const { blockstore, moduleCid, inputCid } = await store(wasiFetch)
+    const sessions = new FetchSessions()
+    sessions.open(
+      task(moduleCid, inputCid),
+      recordingSession(() => ({ kind: 'response', response: responseOf('wasi') })).session,
+    )
+    for (const executor of [
+      new WasiExecutor({ nodeId: 'n1', blockstore }),
+      new WasiExecutor({ nodeId: 'n1', blockstore, fetchSessions: sessions }),
+    ]) {
+      const out = await executor.run(task(moduleCid, inputCid))
+      const failure = failureOf(out)
+      expect(failure.kind).toBe('instantiation-failed')
+      expect(describeWasiFailure(failure)).toContain('fetch')
     }
   })
 })
