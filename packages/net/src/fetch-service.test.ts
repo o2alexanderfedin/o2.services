@@ -110,12 +110,6 @@ describe('CAP-04 - every request is checked before it leaves', () => {
       { name: 'a URL naming a port', request: get(`https://${HOST}:8443/`), scope: scope(), starts: 'port-or-userinfo:' },
       { name: 'a URL naming userinfo', request: get(`https://user@${HOST}/`), scope: scope(), starts: 'port-or-userinfo:' },
       { name: 'a host not declared', request: get(`https://${OTHER}/`), scope: scope(), starts: 'host-not-declared:' },
-      {
-        name: 'a host declared but not granted',
-        request: get(`https://${OTHER}/`),
-        scope: scope({ declared: [HOST, OTHER], granted: [HOST] }),
-        starts: NOT_GRANTED,
-      },
       { name: 'a URL that does not parse', request: get('not a url'), scope: scope(), starts: 'url-malformed:' },
     ]
     for (const arm of arms) {
@@ -137,6 +131,18 @@ describe('CAP-04 - every request is checked before it leaves', () => {
         expect(fetch.log).toHaveLength(1)
       })
     }
+
+    // Its own case rather than an arm of the loop above, so the mutation ledger (FS2) can name
+    // it by a title that exists in source.
+    it('refuses a host the module declares and the operator did not grant, before the port and the manifest', async () => {
+      const { port, calls } = recordingPort()
+      const { fetch, egress } = service({ port })
+      const step = await fetch.fetch(get(`https://${OTHER}/`), scope({ declared: [HOST, OTHER], granted: [HOST] }))
+      expect(reasonOf(step)).toBe(NOT_GRANTED)
+      expect(calls).toEqual([])
+      expect(egress.manifest.entries).toEqual([])
+      expect(fetch.log.at(-1)).toContain('(host-not-granted)')
+    })
 
     it('reads an expiry inclusively: refused at the expiry instant, sent one millisecond before it', async () => {
       const expiresAt = 1_000_000

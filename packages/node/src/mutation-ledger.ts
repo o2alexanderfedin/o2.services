@@ -4197,6 +4197,135 @@ export const MUTATIONS: readonly Mutation[] = [
       'defaults than at the cheap parameters, by a MEDIAN ratio taken inside one run',
     signatureSource: 'test-title',
   },
+  // ── CAP-04, plan 47-12, and 47-GAPS A15 (o2 #63) ──────────────────────────────────────
+  //
+  // Every entry below was planted on 2026-11-22 against the committed tree, alone, with the
+  // listed file run under `--project node`, and restored by the surgical inverse of the plant;
+  // `cmp` against a snapshot taken immediately before planting exited 0 each time.
+  {
+    id: 'RA1',
+    why:
+      'A15, the name-only check. With the public-only rule gone, a granted name whose DNS answer is ' +
+      '127.0.0.1, 10/8, 169.254/16, ::1 or fc00::/7 is connected to: the operator’s own loopback ' +
+      'and LAN services become reachable by whoever controls the name or the local resolver, ' +
+      'which is the defect o2 #63 names. Rules on names cannot close it; this line does.',
+    file: 'packages/node/src/reach-address.ts',
+    find: '      if (rule !== null) return { ok: false, address: answer.address, rule: `not publicly routable: ${rule}` }',
+    replace:
+      '      if (rule !== null && false) return { ok: false, address: answer.address, rule: `not publicly routable: ${rule}` }',
+    caughtBy: ['packages/node/src/reach-fetch.node.test.ts'],
+    // Observed: EXIT=1, `Tests  7 failed | 21 passed (28)` - the six per-address refusals and
+    // the refusal-recorded case, whose line read `fetch answered host=reach.o2.test ...`.
+    signature:
+      'records the refusal before egress: one operator line with the host, the address and the rule, and no manifest entry',
+    signatureSource: 'test-title',
+  },
+  {
+    id: 'RA2',
+    why:
+      'A15, the operator listing. A listed host may resolve only to what is listed. Without this ' +
+      'check a name that answers one listed address and one private address is allowed, so a listing ' +
+      'meant to open one intranet address opens every address the name can be made to resolve to.',
+    file: 'packages/node/src/reach-address.ts',
+    find: '        if (!allowed.some((list) => list.check(answer.address, family))) {',
+    replace: '        if (false as boolean && !allowed.some((list) => list.check(answer.address, family))) {',
+    caughtBy: ['packages/node/src/reach-fetch.node.test.ts'],
+    // Observed: EXIT=1, `Tests  1 failed | 27 passed (28)`.
+    signature: 'refuses when any one resolved address is outside the listing, even if another is inside it',
+    signatureSource: 'test-title',
+  },
+  {
+    id: 'RA3',
+    why:
+      'A15, rebinding. The check is worth nothing if the connect uses a second answer: a resolver that ' +
+      'answers a listed address first and a private one second walks straight past it. The pinner ' +
+      'returns the address it checked, from the one question it asked.',
+    file: 'packages/node/src/reach-address.ts',
+    find: '    const target: PinnedAddress = { address: first.address, family: isIP(first.address) === 6 ? 6 : 4 }',
+    replace:
+      '    const again = (await resolve(bare))[0] ?? first\n' +
+      '    const target: PinnedAddress = { address: again.address, family: isIP(again.address) === 6 ? 6 : 4 }',
+    caughtBy: ['packages/node/src/reach-fetch.node.test.ts'],
+    // Observed: EXIT=1, `Tests  1 failed | 27 passed (28)`. The harness port refuses any target
+    // but 127.0.0.1, so the second answer (127.0.0.2) got no socket while the case went red.
+    signature:
+      'a rebinding resolver cannot slip its second answer through: one question, and the socket goes to the first, checked answer',
+    signatureSource: 'test-title',
+  },
+  {
+    id: 'RA4',
+    why:
+      'A15, connect to what was checked. A port that connects by name hands the name back to the ' +
+      'system resolver at connect time, which is the check-then-resolve-again window rebinding needs. ' +
+      'The checked address is the socket host; the name is only the TLS server name.',
+    file: 'packages/node/src/reach-address.ts',
+    find: '          host: target.address,',
+    replace: '          host: url.hostname,',
+    caughtBy: ['packages/node/src/reach-fetch.node.test.ts'],
+    // Observed: EXIT=1, `Tests  6 failed | 22 passed (28)`, with `getaddrinfo ENOTFOUND
+    // reach.o2.test` on the production-port case: under the plant the system resolver was asked.
+    signature:
+      'the production port resolves nothing: it reaches a name no resolver knows, through the address it is given, and refuses a null target',
+    signatureSource: 'test-title',
+  },
+  {
+    id: 'FS1',
+    why:
+      'A15 at the service. Skipping the pinner passes a null target and no address check at all on ' +
+      'the Node tier, so the service would be back to checking names only, and an address refusal ' +
+      'could never reach the operator log with its audience split.',
+    file: 'packages/net/src/fetch-service.ts',
+    find: "    if (this.#pin !== 'browser-resolves-names') {",
+    replace: "    if (false as boolean && this.#pin !== 'browser-resolves-names') {",
+    caughtBy: ['packages/net/src/fetch-service.test.ts'],
+    // Observed: EXIT=1, `Tests  3 failed | 28 passed (31)`.
+    signature:
+      'asks the pinner once per request and hands the port the address it checked, so a second answer is never asked for',
+    signatureSource: 'test-title',
+  },
+  {
+    id: 'FS2',
+    why:
+      'CAP-04, the operator’s grant. Without the granted check a host the module declares is ' +
+      'fetched whether or not the operator granted it, so a module publisher alone decides what a ' +
+      'node reaches - the decision this phase gives to the operator.',
+    file: 'packages/net/src/fetch-service.ts',
+    find: "    if (!scope.isGranted(host)) return this.#refuse({ ...base, kind: 'host-not-granted' })",
+    replace: "    if (false) return this.#refuse({ ...base, kind: 'host-not-granted' })",
+    caughtBy: ['packages/net/src/fetch-service.test.ts'],
+    // Observed: EXIT=1, `Tests  2 failed | 29 passed (31)`.
+    signature: 'refuses a host the module declares and the operator did not grant, before the port and the manifest',
+    signatureSource: 'test-title',
+  },
+  {
+    id: 'FS3',
+    why:
+      'CAP-04, the one audit trail. A request that leaves without `admitOutbound` is neither scanned ' +
+      'for sovereign payloads nor in the manifest, which is the "complete by construction" claim ' +
+      'egress.ts makes about every exit.',
+    file: 'packages/net/src/fetch-service.ts',
+    find: '    const violation = this.#egress.admitOutbound(`https://${host}`, bytes)',
+    replace: '    const violation = null as string | null',
+    caughtBy: ['packages/node/src/reach-fetch.node.test.ts'],
+    // Observed: EXIT=1, `Tests  1 failed | 7 passed (8)` (planted at the Task 1 tree):
+    // `expected [] to deeply equal [ { …(2) } ]`.
+    signature: 'sends a granted request through the service over a real TLS socket, and the manifest records it',
+    signatureSource: 'test-title',
+  },
+  {
+    id: 'FR1',
+    why:
+      'CAP-04, who may offer reach. A node with no certificate cannot sign what it fetched, so a ' +
+      'network-attested result from it would name nobody. Dropping the certificate condition builds ' +
+      'the fetch service on an unenrolled node and lets it offer reach it cannot attest.',
+    file: 'packages/node/src/fabric-node.ts',
+    find: "      reach !== undefined && anchors !== 'runs-unsigned-artifacts' && certificate !== null",
+    replace: "      reach !== undefined && anchors !== 'runs-unsigned-artifacts'",
+    caughtBy: ['packages/node/src/reach-fetch.node.test.ts'],
+    // Observed: EXIT=1, `Tests  1 failed | 27 passed (28)`, `expected true to be false`.
+    signature: 'does not offer it on a node that holds no certificate',
+    signatureSource: 'test-title',
+  },
   // ── CL1, RETIRED 2026-08-24 ───────────────────────────────────────────────────────────
   //
   // It planted `export { Subject } from './cert-lifecycle.ts'` onto `@o2/core`'s barrel and was
