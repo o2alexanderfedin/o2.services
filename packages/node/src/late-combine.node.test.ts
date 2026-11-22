@@ -40,6 +40,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 // Test-only relative import — see the note in packages/net/src/distributed.test.ts.
 import { MODULE_WRITES_PARTITION } from '../../core/src/executor/fixtures.ts'
 import { FabricNode } from './fabric-node.ts'
+import { stopChild as stopSpawned } from './child-teardown.ts'
 
 /**
  * ROADMAP Phase 20 criterion 6 — a combine result from a **recovered** `bin/agent.ts`
@@ -538,17 +539,7 @@ async function spawnAgent(name: string): Promise<Agent> {
 async function stopAgent(agent: Agent): Promise<void> {
   if (agent.child.exitCode !== null || agent.child.signalCode !== null) return
   agent.child.kill('SIGCONT')
-  await new Promise<void>((resolve) => {
-    const timer = setTimeout(() => {
-      agent.child.kill('SIGKILL')
-      resolve()
-    }, 10_000)
-    agent.child.on('exit', () => {
-      clearTimeout(timer)
-      resolve()
-    })
-    agent.child.kill('SIGTERM')
-  })
+  await stopSpawned(agent.child)
 }
 
 /** `ps` state for a pid, or `''` once it is gone. `T` is the stopped state. */

@@ -16,6 +16,7 @@ import { launchFixtureBrowser } from './e2e-browser-launch.ts'
 import { E2E_PASSPHRASE, signInDemoTab } from './e2e-signin.ts'
 import { FabricNode } from './fabric-node.ts'
 import { stripComments } from './strip-comments.ts'
+import { stopChild as stopSpawned } from './child-teardown.ts'
 
 /**
  * A **visitor** enrols — AUTH-01, AUTH-02, AUTH-04.
@@ -379,17 +380,7 @@ async function stopSeed(): Promise<void> {
   if (seed === undefined) return
   const { child } = seed
   if (child.exitCode !== null) return
-  await new Promise<void>((resolve) => {
-    const kill = setTimeout(() => {
-      child.kill('SIGKILL')
-      resolve()
-    }, 10_000)
-    child.once('exit', () => {
-      clearTimeout(kill)
-      resolve()
-    })
-    child.kill('SIGTERM')
-  })
+  await stopSpawned(child)
 }
 
 /**

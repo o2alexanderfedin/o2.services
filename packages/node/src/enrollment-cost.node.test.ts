@@ -10,6 +10,7 @@ import { verifyCertificate } from '@o2/core'
 import type { NodeCertificate } from '@o2/core'
 import { SEED_BYTES } from '@o2/libp2p'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { stopChild as stopSpawned } from './child-teardown.ts'
 
 /**
  * AUTH-04, criterion 5 — issuance is finite per provider per window, and a restart does
@@ -212,17 +213,7 @@ async function spawnUntilExit(dir: string, extraArgs: readonly string[]): Promis
 /** SIGTERM, then wait for the process to actually be gone. */
 async function stopAgent(agent: Agent): Promise<void> {
   if (agent.child.exitCode !== null || agent.child.signalCode !== null) return
-  await new Promise<void>((resolve) => {
-    const timer = setTimeout(() => {
-      agent.child.kill('SIGKILL')
-      resolve()
-    }, 10_000)
-    agent.child.on('exit', () => {
-      clearTimeout(timer)
-      resolve()
-    })
-    agent.child.kill('SIGTERM')
-  })
+  await stopSpawned(agent.child)
 }
 
 /** Stop one agent out of turn, so `afterEach` does not wait on it a second time. */

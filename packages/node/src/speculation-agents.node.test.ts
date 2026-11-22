@@ -40,6 +40,7 @@ import { OWNER_ID, OWNER_KEY, chainSupplierFor } from './capability-fixture.ts'
 import { FabricNode } from './fabric-node.ts'
 import { FsBlockstore } from './fs-blockstore.ts'
 import { stripComments } from './strip-comments.ts'
+import { stopChild as stopSpawned } from './child-teardown.ts'
 
 /**
  * **Phase 20 criterion 3** — *a straggler task is duplicated speculatively during a live
@@ -410,17 +411,7 @@ async function spawnAgent(name: string, extraArgs: readonly string[] = []): Prom
 async function stopAgent(agent: Agent): Promise<void> {
   if (agent.child.exitCode !== null || agent.child.signalCode !== null) return
   agent.child.kill('SIGCONT')
-  await new Promise<void>((resolve) => {
-    const timer = setTimeout(() => {
-      agent.child.kill('SIGKILL')
-      resolve()
-    }, 10_000)
-    agent.child.on('exit', () => {
-      clearTimeout(timer)
-      resolve()
-    })
-    agent.child.kill('SIGTERM')
-  })
+  await stopSpawned(agent.child)
 }
 
 /** `ps` state for a pid, or `''` once it is gone. `T` is the stopped state. */

@@ -12,6 +12,7 @@ import { PRIMES_RECORD, buildPrimesInput, primesKernelBytes } from '@o2/demo'
 import { SEED_BYTES } from '@o2/libp2p'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { FsBlockstore } from './fs-blockstore.ts'
+import { stopChild as stopSpawned } from './child-teardown.ts'
 
 /**
  * **AUTH-03 / MR-02 / VER-09 — a sovereign job, end to end, through `bin/agent.ts`.**
@@ -284,17 +285,7 @@ async function spawnAgent(name: string, args: readonly string[]): Promise<Spawne
 /** SIGTERM, then wait for the process to actually be gone. */
 async function stopAgent(agent: Spawned): Promise<void> {
   if (agent.child.exitCode !== null || agent.child.signalCode !== null) return
-  await new Promise<void>((resolve) => {
-    const timer = setTimeout(() => {
-      agent.child.kill('SIGKILL')
-      resolve()
-    }, 10_000)
-    agent.child.on('exit', () => {
-      clearTimeout(timer)
-      resolve()
-    })
-    agent.child.kill('SIGTERM')
-  })
+  await stopSpawned(agent.child)
 }
 
 /** Stop one agent out of turn, so `afterEach` does not wait on it a second time. */

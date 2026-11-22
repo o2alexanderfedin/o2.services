@@ -15,6 +15,7 @@ import { FabricNode, relayAdmissionGate } from './fabric-node.ts'
 import type { AdmissionDecision } from './fabric-node.ts'
 import { SeedServer } from './seed-server.ts'
 import { stripComments } from './strip-comments.ts'
+import { stopChild as stopSpawned } from './child-teardown.ts'
 
 /**
  * AUTH-02 — which sites hold the relay door open, and the fact that nothing has shut it.
@@ -1834,18 +1835,7 @@ describe('AUTH-02 — a spawned seed is a fixture rather than a constant', () =>
     await Promise.all(
       children.splice(0).map(
         (child) =>
-          new Promise<void>((resolve) => {
-            if (child.exitCode !== null || child.signalCode !== null) return resolve()
-            const timer = setTimeout(() => {
-              child.kill('SIGKILL')
-              resolve()
-            }, 10_000)
-            child.on('exit', () => {
-              clearTimeout(timer)
-              resolve()
-            })
-            child.kill('SIGTERM')
-          }),
+          stopSpawned(child),
       ),
     )
     await Promise.all(nodes.splice(0).map((n) => n.stop().catch(() => {})))

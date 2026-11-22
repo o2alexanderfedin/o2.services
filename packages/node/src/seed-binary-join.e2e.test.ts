@@ -11,6 +11,7 @@ import type { Browser, BrowserContext, Page } from 'playwright'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { launchFixtureBrowser } from './e2e-browser-launch.ts'
 import { signInHarnessTab } from './e2e-signin.ts'
+import { stopChild as stopSpawned } from './child-teardown.ts'
 
 /**
  * NET-03, runnable half — the relay binary an operator actually runs, on a real socket,
@@ -197,17 +198,7 @@ async function stopSeed(seed: Seed | undefined): Promise<void> {
   if (seed === undefined) return
   const { child } = seed
   if (child.exitCode !== null) return
-  await new Promise<void>((resolve) => {
-    const kill = setTimeout(() => {
-      child.kill('SIGKILL')
-      resolve()
-    }, 10_000)
-    child.once('exit', () => {
-      clearTimeout(kill)
-      resolve()
-    })
-    child.kill('SIGTERM')
-  })
+  await stopSpawned(child)
 }
 
 interface Bootstrap {

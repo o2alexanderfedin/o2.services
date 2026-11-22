@@ -2873,7 +2873,18 @@ describe('WIRE-02 — every unreachable export is named by a register, in both d
 //
 // Closing condition, checkable: none is scheduled. The entry leaves only if a browser-lane
 // peer comes from somewhere other than this module.
-const ORPHAN_MODULE_CEILING = 39
+//
+// 2026-11-22 (Phase 47, 47-GAPS A22): 39 -> 40, raised by exactly one and named.
+// `packages/node/src/child-teardown.ts` is the one teardown helper the spawning specs share:
+// SIGTERM, then SIGKILL, then a bounded wait for the exit, replacing 36 copies that resolved
+// the moment they sent SIGKILL. Its importers are 36 spec files and its own spec; none is
+// production. Test support in the category of `e2e-browser-launch.ts` and
+// `browser-lane-peers.ts` above. The first run over this tree named it: *"40 production
+// modules have no production importer, against a ceiling of 39"*.
+//
+// Closing condition, checkable: none is scheduled. The entry leaves only if the specs stop
+// spawning child processes.
+const ORPHAN_MODULE_CEILING = 40
 
 /**
  * A production module that reaches **no barrel at all**, named by path.

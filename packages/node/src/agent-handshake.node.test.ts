@@ -7,6 +7,7 @@ import type { Readable, Writable } from 'node:stream'
 import { fileURLToPath } from 'node:url'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { FabricNode } from './fabric-node.ts'
+import { stopChild as stopSpawned } from './child-teardown.ts'
 
 /**
  * BENCH-07 — the process that announced an address is the process the parent spawned.
@@ -159,17 +160,7 @@ async function spawnAgent(
 /** SIGTERM, then wait for the process to actually be gone. */
 async function stopAgent(agent: AgentProcess): Promise<void> {
   if (agent.exitCode !== null || agent.signalCode !== null) return
-  await new Promise<void>((resolve) => {
-    const timer = setTimeout(() => {
-      agent.kill('SIGKILL')
-      resolve()
-    }, 10_000)
-    agent.on('exit', () => {
-      clearTimeout(timer)
-      resolve()
-    })
-    agent.kill('SIGTERM')
-  })
+  await stopSpawned(agent)
 }
 
 beforeEach(async () => {
