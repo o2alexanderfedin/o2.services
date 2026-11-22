@@ -2998,8 +2998,14 @@ export class FabricNode {
     // In the factory body rather than a private member, so the reachability walk traces the
     // construction from `FabricNode.start`.
     const reach = options.reachGrants
+    //
+    // One condition per line, so the mutation ledger (FR1) can plant the certificate condition
+    // on a line that does not name the provenance opt-out, which `trust-anchors.node.test.ts`
+    // keeps out of every production file but the factories.
     const fetchService =
-      reach !== undefined && anchors !== 'runs-unsigned-artifacts' && certificate !== null
+      reach !== undefined &&
+      anchors !== 'runs-unsigned-artifacts' &&
+      certificate !== null
         ? new FetchService({
             egress,
             port: reach.port ?? createPinnedHttpsPort(),

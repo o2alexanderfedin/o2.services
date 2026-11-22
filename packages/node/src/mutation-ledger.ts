@@ -4319,10 +4319,12 @@ export const MUTATIONS: readonly Mutation[] = [
       'network-attested result from it would name nobody. Dropping the certificate condition builds ' +
       'the fetch service on an unenrolled node and lets it offer reach it cannot attest.',
     file: 'packages/node/src/fabric-node.ts',
-    find: "      reach !== undefined && anchors !== 'runs-unsigned-artifacts' && certificate !== null",
-    replace: "      reach !== undefined && anchors !== 'runs-unsigned-artifacts'",
+    find: '      certificate !== null\n        ? new FetchService({',
+    replace: '      true\n        ? new FetchService({',
     caughtBy: ['packages/node/src/reach-fetch.node.test.ts'],
-    // Observed: EXIT=1, `Tests  1 failed | 27 passed (28)`, `expected true to be false`.
+    // Observed: EXIT=1, `Tests  1 failed | 27 passed (28)`, `expected true to be false`. First
+    // planted as the whole condition line; re-cut onto the certificate line alone because the
+    // opt-out literal may not appear in this file (`trust-anchors.node.test.ts`), and re-run.
     signature: 'does not offer it on a node that holds no certificate',
     signatureSource: 'test-title',
   },
