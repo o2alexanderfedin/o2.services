@@ -91,6 +91,7 @@ import {
   SubjectAlternativeNameExtension,
   X509CertificateGenerator,
 } from '@peculiar/x509'
+import { MAX_FETCH_RESPONSE_BYTES } from '@o2/core'
 import type { GuestFetchRequest, Transport } from '@o2/core'
 import { SEED_BYTES } from '@o2/libp2p'
 import { EgressGuard, FetchService } from '@o2/net'
@@ -210,6 +211,14 @@ async function startLoopbackHttps(leaf: { certPem: string; keyPem: string }): Pr
         body: new Uint8Array(Buffer.concat(chunks)),
       })
       if (path === '/hold') return
+      if (path === '/past-cap') {
+        // 47-12: one byte past the fetch service's response cap, in 64 KiB writes.
+        res.writeHead(200, { 'content-type': 'application/octet-stream' })
+        const chunk = Buffer.alloc(65_536, 7)
+        for (let sent = 0; sent <= MAX_FETCH_RESPONSE_BYTES; sent += chunk.length) res.write(chunk)
+        res.end()
+        return
+      }
       if (path === '/redirect') {
         res.writeHead(302, { location: `https://${REACH_HOST}/elsewhere` })
         res.end()
@@ -742,6 +751,58 @@ describe('47-GAPS A15 - the fetch service connects only to an address it checked
     expect(server.requests.slice(before).map((r) => r.path)).toEqual(['/redirect'])
   })
 
+  it('the production port carries a request body byte for byte to the checked address', async () => {
+    const { resolve } = scriptedResolve([[{ address: '127.0.0.1', family: 4 }]])
+    const { service } = pinned({ addresses: { [REACH_HOST]: ['127.0.0.1'] }, resolve })
+    const before = server.requests.length
+    const body = new Uint8Array([0, 1, 2, 250, 255])
+    const step = await service.fetch({ ...request('/upload'), method: 'POST', body }, scopeFor([REACH_HOST]))
+    expect(step).toMatchObject({ kind: 'response', response: { status: 200 } })
+    expect(server.requests.slice(before)).toEqual([{ method: 'POST', path: '/upload', host: REACH_HOST, body }])
+  })
+
+  it('the production port streams the body, so a response past the cap is refused by name while reading', async () => {
+    const { resolve } = scriptedResolve([[{ address: '127.0.0.1', family: 4 }]])
+    const { service } = pinned({ addresses: { [REACH_HOST]: ['127.0.0.1'] }, resolve })
+    expect(await service.fetch(request('/past-cap'), scopeFor([REACH_HOST]))).toEqual({
+      kind: 'refused',
+      reason: `response-too-large: the response exceeds the ${MAX_FETCH_RESPONSE_BYTES}-byte cap`,
+    })
+  })
+
+  it('a silent server ends as a timeout through the production port', async () => {
+    const { resolve } = scriptedResolve([[{ address: '127.0.0.1', family: 4 }]])
+    const { service } = pinned({ addresses: { [REACH_HOST]: ['127.0.0.1'] }, resolve, timeoutMs: 200 })
+    expect(await service.fetch(request('/hold'), scopeFor([REACH_HOST]))).toEqual({
+      kind: 'response',
+      response: { error: 'timeout' },
+    })
+  })
+
+  it('the production port settles within one event-loop turn of an abort', async () => {
+    const port = createPinnedHttpsPort({ ca: [ca.pem], tcpPort: server.port })
+    const controller = new AbortController()
+    const before = server.requests.filter((r) => r.path === '/hold').length
+    const pending = port(
+      `https://${REACH_HOST}/hold`,
+      { method: 'GET', redirect: 'error', credentials: 'omit', signal: controller.signal },
+      { address: '127.0.0.1', family: 4 },
+    )
+    const deadline = Date.now() + 5_000
+    while (server.requests.filter((r) => r.path === '/hold').length === before && Date.now() < deadline) {
+      await new Promise((resolve) => setImmediate(resolve))
+    }
+    let settled = false
+    pending.then(
+      () => (settled = true),
+      () => (settled = true),
+    )
+    controller.abort()
+    await new Promise((resolve) => setImmediate(resolve))
+    expect(settled, 'the port did not settle within one event-loop turn of the abort').toBe(true)
+    await expect(pending).rejects.toMatchObject({ name: 'AbortError' })
+  })
+
   it('classifies #63 ranges as not publicly routable, and public addresses as routable', () => {
     for (const address of [
       '0.0.0.0',
@@ -831,6 +892,15 @@ describe('CAP-04 - a node offers network reach only when it can', () => {
     const node = await startNode('unsigned', { reachGrants: grants, trustAnchors: 'runs-unsigned-artifacts', ...enrolled() })
     expect(node.certificate).not.toBeNull()
     expect(node.offersNetworkReach).toBe(false)
+  }, 60_000)
+
+  it('refuses to start with a malformed address listing, by name', async () => {
+    await expect(
+      startNode('bad-listing', {
+        reachGrants: { ...grants, addresses: { [REACH_HOST]: ['10.0.0.0/33'] } },
+        ...enrolled(),
+      }),
+    ).rejects.toThrow(ReachAddressConfigError)
   }, 60_000)
 
   it('does not offer it on a node that holds no certificate', async () => {

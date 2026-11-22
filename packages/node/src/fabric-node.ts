@@ -214,6 +214,7 @@ import {
   saveCertificate,
 } from './identity-store.ts'
 import { createAddressPinner, createPinnedHttpsPort } from './reach-address.ts'
+import type { Resolve } from './reach-address.ts'
 import type { ReservationWatcher } from './reservation-watch.ts'
 import { workerThread } from './worker-thread.ts'
 
@@ -982,6 +983,11 @@ export interface ReachGrantsOption {
   readonly chains: readonly (readonly Delegation[])[]
   readonly port?: FetchPort
   readonly addresses?: Readonly<Record<string, readonly string[]>>
+  /**
+   * Replaces the operating system resolver the pinner asks. Only a test harness sets this, so
+   * a hermetic name such as `reach.o2.test` can be pinned through a real node.
+   */
+  readonly resolve?: Resolve
 }
 
 /**
@@ -3010,7 +3016,10 @@ export class FabricNode {
             egress,
             port: reach.port ?? createPinnedHttpsPort(),
             // 47-GAPS A15: the address is checked and pinned at connect time, not only the name.
-            pin: createAddressPinner(reach.addresses === undefined ? {} : { addresses: reach.addresses }),
+            pin: createAddressPinner({
+              ...(reach.addresses === undefined ? {} : { addresses: reach.addresses }),
+              ...(reach.resolve === undefined ? {} : { resolve: reach.resolve }),
+            }),
             now: () => Date.now(),
             logLimit: REACH_LOG_LIMIT,
           })

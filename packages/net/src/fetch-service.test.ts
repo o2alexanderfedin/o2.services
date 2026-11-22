@@ -323,6 +323,12 @@ describe('CAP-04 - every request is checked before it leaves', () => {
       expect(calls).toHaveLength(1)
     })
 
+    it('a port that ignores the signal still cannot hold the task past its timeout', async () => {
+      const { port } = recordingPort(() => new Promise<Response>(() => {}))
+      const { fetch } = service({ port, timeoutMs: 20 })
+      expect(await fetch.fetch(get(`https://${HOST}/hold`), scope())).toEqual({ kind: 'response', response: { error: 'timeout' } })
+    })
+
     it('sends redirect: error, credentials: omit and a signal on every request', async () => {
       const { port, calls } = recordingPort()
       const { fetch } = service({ port })

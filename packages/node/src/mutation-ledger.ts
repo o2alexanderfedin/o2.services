@@ -4328,6 +4328,50 @@ export const MUTATIONS: readonly Mutation[] = [
     signature: 'does not offer it on a node that holds no certificate',
     signatureSource: 'test-title',
   },
+  {
+    id: 'RA5',
+    why:
+      'A15, the production port honours its signal. Without the abort listener a silent server holds ' +
+      'the socket open after the task gave up on it, and the service learns of the timeout only from ' +
+      'its own race; the port is the Node default, so this is every Node-tier fetch.',
+    file: 'packages/node/src/reach-address.ts',
+    find: "      signal?.addEventListener('abort', onAbort, { once: true })",
+    replace: '      void onAbort',
+    caughtBy: ['packages/node/src/reach-fetch.node.test.ts'],
+    // Observed: EXIT=1, `Tests  1 failed | 32 passed (33)`, `the port did not settle within one
+    // event-loop turn of the abort: expected false to be true`.
+    signature: 'the production port settles within one event-loop turn of an abort',
+    signatureSource: 'test-title',
+  },
+  {
+    id: 'FR2',
+    why:
+      'A15, the factory wiring. RA1-RA4 plant the module; this plants the node. A factory that drops ' +
+      'the operator listing leaves every listed intranet host refused as non-public and every ' +
+      'malformed listing unreported, and nothing in the module itself can see it.',
+    file: 'packages/node/src/fabric-node.ts',
+    find: '              ...(reach.addresses === undefined ? {} : { addresses: reach.addresses }),',
+    replace: '              ...({} as { addresses?: Record<string, readonly string[]> }),',
+    caughtBy: ['packages/node/src/reach-fetch.node.test.ts'],
+    // Observed: EXIT=1, `Tests  1 failed | 32 passed (33)`: the start resolved instead of
+    // rejecting (printed as `PrettyFormatPluginError: $$typeof not set` over the node object).
+    signature: 'refuses to start with a malformed address listing, by name',
+    signatureSource: 'test-title',
+  },
+  {
+    id: 'FS4',
+    why:
+      'CAP-04, the timeout bounds the task whatever the port does. Without the race a port that ' +
+      'ignores `init.signal` holds a guest`s task until its deadline, and the timeout the service ' +
+      'promises is only as good as each tier`s port.',
+    file: 'packages/net/src/fetch-service.ts',
+    find: '      response = await untilAborted(this.#port(url.href, init, target), signal)',
+    replace: '      response = await this.#port(url.href, init, target)',
+    caughtBy: ['packages/net/src/fetch-service.test.ts'],
+    // Observed: EXIT=1, `Tests  1 failed | 31 passed (32)`, `Error: Test timed out in 5000ms.`
+    signature: 'a port that ignores the signal still cannot hold the task past its timeout',
+    signatureSource: 'test-title',
+  },
   // ── CL1, RETIRED 2026-08-24 ───────────────────────────────────────────────────────────
   //
   // It planted `export { Subject } from './cert-lifecycle.ts'` onto `@o2/core`'s barrel and was

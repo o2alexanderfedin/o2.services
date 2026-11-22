@@ -370,7 +370,9 @@ export class FetchService {
     }
     let response: Response
     try {
-      response = await this.#port(url.href, init, target)
+      // Raced against the same signal, so a port that ignores `init.signal` still cannot hold a
+      // task past its timeout.
+      response = await untilAborted(this.#port(url.href, init, target), signal)
     } catch (cause) {
       const failure = remoteFailure(cause, signal)
       this.#write(`fetch failed (${failure.error}) ${tag} bytes=${bytes.byteLength}`)
