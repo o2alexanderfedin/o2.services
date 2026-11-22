@@ -1,3 +1,6 @@
+import { readdirSync, readFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { playwright } from '@vitest/browser-playwright'
 import { defineConfig } from 'vitest/config'
 
@@ -1214,6 +1217,14 @@ const NODE_MEASUREMENT = {
    * margin, so it is a `MEASURED_NODE_SPANS` row (see the entry there), not a unit file.
    * `tests` stays at 4055 for the reason 47-01 gives above: a `tests` move is a full-lane
    * reading, and this plan took none.
+   *
+   * ## 2026-11-22 (47-GAPS A14): the population this counts is now two projects
+   *
+   * The 31 specs that start agent processes moved to the `agents` project (`AGENT_SPECS`).
+   * They were measured inside this population and they are still in `MEASURED_NODE_SPANS`, so
+   * this field keeps counting what it measured: the `packages/**` node-environment specs, in
+   * `node` and `agents` together. `slow-specs.node.test.ts` models it the same way. No span
+   * was retaken for the move: a file's own cost does not change with the lane it runs in.
    */
   files: 279,
   tests: 4055,
@@ -2484,6 +2495,64 @@ const SLOW_NODE_SPECS: readonly string[] = MEASURED_NODE_SPANS.filter(
 const UNIT_ONLY = process.env['O2_UNIT_ONLY'] === '1'
 
 /**
+ * The specs that start real agent processes, collected by the `agents` project — 47-GAPS A14,
+ * owner ruling 2026-11-22 (option 2: a serial lane for them).
+ *
+ * **The rule, stated once:** a `packages/<pkg>/src/**` `.node.test.ts` file belongs here when
+ * its source starts an agent process, which is read as either of two things:
+ * - it resolves `./bin/agent.ts` with `new URL(…, import.meta.url)` **and** calls `spawn(`;
+ * - it imports `processFabric` from `./bench-fabric.ts`, which spawns `bin/agent.ts` itself.
+ *
+ * Derived from the tree every time the config loads, never listed by hand, so a new spec
+ * that spawns agents lands here without anyone remembering to add it.
+ *
+ * **Checked against a measurement, 2026-11-22.** Every `node` spec was run alone with a
+ * preload that logged each `child_process` spawn naming a `bin/*.ts` script: 30 files
+ * started `bin/agent.ts`, and this rule selects those 30 and one more,
+ * `aot-dispatch.node.test.ts`, whose cases spawn two agents and were skipped on that host (no
+ * elfconv image). No file the measurement saw is missed. `agent-lane-census.node.test.ts`
+ * holds the rule against what vitest actually collects in both lanes.
+ *
+ * **Why a lane, measured** (47-GAPS-4-REPORT.md, A14). These specs are correct and slow only
+ * when the disk is: an agent waits on its own datastore writes, so under another process's
+ * disk writes an enrolment outran its 30 s RPC budget. At 32 disk writers, five of them run
+ * together went red; with the writers removed, green. Run one file at a time they stop
+ * contending with each other's writes. The cost is wall clock, the trade `aot` and `e2e`
+ * already made, and for the reason `aot` gives: a larger timeout would widen what counts as
+ * passing, and was measured not to be enough (a 300 s RPC budget moved the failure to the
+ * 60 s announce and to the Noise handshake).
+ */
+function agentSpawningSpecs(): readonly string[] {
+  const root = fileURLToPath(new URL('.', import.meta.url))
+  const agentUrl = /URL\(\s*['"]\.\/bin\/agent\.ts['"]\s*,\s*import\.meta\.url\s*\)/
+  const spawnCall = /\bspawn\(/
+  const processFabricImport = /^import \{[^}]*\bprocessFabric\b[^}]*\} from '\.\/bench-fabric\.ts'/m
+  const found: string[] = []
+  const walk = (relative: string): void => {
+    for (const entry of readdirSync(join(root, relative), { withFileTypes: true })) {
+      if (entry.name === 'node_modules') continue
+      const path = `${relative}/${entry.name}`
+      if (entry.isDirectory()) walk(path)
+      else if (entry.name.endsWith('.node.test.ts')) {
+        const text = readFileSync(join(root, path), 'utf8')
+        if ((agentUrl.test(text) && spawnCall.test(text)) || processFabricImport.test(text)) found.push(path)
+      }
+    }
+  }
+  for (const pkg of readdirSync(join(root, 'packages'), { withFileTypes: true })) {
+    if (!pkg.isDirectory()) continue
+    try {
+      walk(`packages/${pkg.name}/src`)
+    } catch {
+      // A package with no `src` holds no spec.
+    }
+  }
+  return found.sort()
+}
+
+const AGENT_SPECS: readonly string[] = agentSpawningSpecs()
+
+/**
  * The `perf` project exists only when asked for — `npm run test:perf`.
  *
  * Switched here in the config rather than by a CLI flag, because a project declared
@@ -2642,8 +2711,25 @@ export default defineConfig({
             // `tools/` is the `aot` project's now, but a stale editor state or a
             // future glob change should not silently pull it back in here.
             'tools/**',
+            // The `agents` project's — see `AGENT_SPECS`. Excluded here so none runs twice.
+            ...AGENT_SPECS,
             ...(UNIT_ONLY ? SLOW_NODE_SPECS : []),
           ],
+        },
+      },
+      {
+        test: {
+          /**
+           * The specs that start real agent processes, ONE FILE AT A TIME — see `AGENT_SPECS`
+           * for the rule and the measurement. Run it as its own lane, as `aot` is: vitest
+           * runs projects beside each other, so `--project node --project agents` together
+           * would put the agents back beside the node lane's 250 files.
+           */
+          name: 'agents',
+          environment: 'node',
+          include: [...AGENT_SPECS],
+          exclude: [...(UNIT_ONLY ? SLOW_NODE_SPECS : [])],
+          fileParallelism: false,
         },
       },
       {

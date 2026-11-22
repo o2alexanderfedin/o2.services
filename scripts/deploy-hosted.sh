@@ -439,6 +439,9 @@ else
   # that measure CODE.
   say "2/3  the unit set (O2_UNIT_ONLY=1)"
   O2_UNIT_ONLY=1 npx vitest run --project node
+  # 47-GAPS A14 (2026-11-22): the specs that start agent processes run in their own serial
+  # lane, `agents`, run on its own after `node` (see `AGENT_SPECS` in vitest.config.ts).
+  O2_UNIT_ONLY=1 npx vitest run --project agents
 
   # The SAME flag the live deploy uses, so the dry run rehearses the real command rather than a
   # near-relative of it. It is also where the merge is visible: wrangler prints the binding table,
