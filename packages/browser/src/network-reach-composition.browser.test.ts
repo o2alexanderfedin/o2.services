@@ -1,11 +1,13 @@
 import { ed25519 } from '@noble/curves/ed25519.js'
-import { signName, toHex } from '@o2/core'
-import type { NameRecord, NodeCertificate, Task } from '@o2/core'
+import { delegate, signName, toHex } from '@o2/core'
+import type { Delegation, NameRecord, NodeCertificate, Task } from '@o2/core'
+import { blockCid } from '@o2/net'
 import { generateSeed, identityFromSeed } from '@o2/libp2p'
 import { openDB } from 'idb'
 import { afterEach, describe, expect, it } from 'vitest'
 // Test-only relative import, the one `idb-identity-at-rest.browser.test.ts` takes.
 import { certificatePayload } from '../../core/src/enrollment.ts'
+import { MODULE_FETCHES_ONCE } from '../../core/src/executor/fixtures.ts'
 import { BrowserNode, REACH_LOG_LIMIT } from './browser-node.ts'
 import { IDENTITY_STORE, IdbIdentityStore, SEED_KEY } from './idb-identity-store.ts'
 // Vite's `?worker` suffix bundles the module and its imports into a real Worker.
@@ -136,7 +138,17 @@ describe('CAP-01 — a real BrowserNode refuses a declared module against sovere
     expect(outcome.reason).toContain('network reach')
   }, 60_000)
 
-  it('runs the identical declaring module as a public task', async () => {
+  /**
+   * **Re-cut 2026-11-22 by plan 47-13 (CAP-02).** This case read "runs the identical declaring
+   * module as a public task" and asserted `{ ok: true, output: 10 }`. Phase 47's locked ruling
+   * (47-CONTEXT.md, "Capability mismatch") is that a tab without a fetch service refuses every
+   * declaring task by name, and this tab runs unsigned artifacts, which can never grant.
+   * Observed red at 47-13's browser wiring. The refusal is CAP-02's `reach-not-offered`, not
+   * CAP-01's sovereign refusal, so the sovereign case above is still not a fixture that refuses
+   * everything. The declaring public positive control is now the CAP-02 block at the end of
+   * this file, on a tab that grants.
+   */
+  it('refuses the identical declaring module as a public task on a tab that offers no reach, by name', async () => {
     const node = await startTab('public-control')
     const moduleCid = await node.store.put(PROBE_EMITS_TEN)
     const inputCid = await node.store.put(new Uint8Array([0x0a]))
@@ -152,16 +164,12 @@ describe('CAP-01 — a real BrowserNode refuses a declared module against sovere
     }
 
     const outcome = await node.executor.execute(publicTask)
-    // Criterion 3, the positive control: a public task must never be refused for
-    // network reach. The plan's own fallback text names a weaker, still-
-    // discriminating reading for the case where this combination (first of its
-    // kind in this project, per this file's own docblock) does not settle within
-    // the browser project's default timeout — measured NOT needed: a run taken
-    // before this file's commit read `{ ok: true, output: 10, ... }` on all three
-    // engines, so the strong form is what lands.
-    expect(outcome.ok).toBe(true)
-    if (!outcome.ok) return
-    expect(outcome.output).toBe(10)
+    expect(outcome.ok).toBe(false)
+    if (outcome.ok) return
+    expect(outcome.reason).toContain(node.peerId)
+    expect(outcome.reason).toContain(moduleCid.toString())
+    expect(outcome.reason).toContain('does not offer it (unsigned-artifacts: ')
+    expect(outcome.reason).not.toContain('labelled sovereign')
   }, 60_000)
 
   it('runs a sovereign task whose module declares nothing', async () => {
@@ -199,7 +207,7 @@ describe('CAP-01 — a real BrowserNode refuses a declared module against sovere
  * with `enrollment` set, the tab reuses that certificate and returns before any dial, which is
  * `resolveCertificate`'s first branch. The pattern is `idb-identity-at-rest.browser.test.ts`'s.
  */
-async function placeCertificate(blockstoreName: string): Promise<void> {
+async function placeCertificate(blockstoreName: string): Promise<string> {
   const seed = generateSeed()
   const dbName = `${blockstoreName}-identity`
   const db = await openDB(dbName, 1, {
@@ -230,6 +238,7 @@ async function placeCertificate(blockstoreName: string): Promise<void> {
   } finally {
     store.close()
   }
+  return unsigned.nodeKey
 }
 
 async function startReachTab(options: {
@@ -283,5 +292,106 @@ describe('CAP-04 - a node offers network reach only when it can', () => {
     const node = await startReachTab({ label: 'unenrolled', reachGrants: true })
     expect(node.certificate).toBeNull()
     expect(node.offersNetworkReach).toBe(false)
+  }, 60_000)
+})
+
+// ── CAP-02, plan 47-13 Task 3: a tab grants reach exactly as a server does ─────────────────
+
+/**
+ * The browser half of success criterion 1: a tab pinned to the publisher, holding a placed
+ * certificate and reach grants built from its own node key, runs a public declaring task
+ * through `node.executor`, and the guest's fetch leaves through the tab's one fetch service.
+ *
+ * **What the injected port proves, and what it does not (47-01 decision).** The port records
+ * each request and answers it in-process. It proves the grant decision inside provenance, the
+ * fetch service's policy path and the egress record, on chromium, firefox and webkit. It does
+ * NOT prove a TLS handshake and says nothing about CORS: no request leaves the browser.
+ */
+describe('CAP-02 - a tab grants reach exactly as a server does', () => {
+  const REACH_HOST = 'reach.o2.test'
+  const operator = keypair(44)
+
+  async function grantingTab(label: string, grants: (nodeKey: string, moduleCid: string) => readonly (readonly Delegation[])[]): Promise<{
+    node: BrowserNode
+    requests: string[]
+    task: Task
+  }> {
+    const blockstoreName = `o2-cap02-${label}-${seq++}-${Math.trunc(performance.now() * 1000)}`
+    const nodeKey = await placeCertificate(blockstoreName)
+    // The module's CID does not depend on the tab, so the grant can name it before the start.
+    const moduleCid = (await blockCid(MODULE_FETCHES_ONCE)).toString()
+    const requests: string[] = []
+    const node = await BrowserNode.start({
+      relayAddrs: [],
+      createWorker,
+      blockstoreName,
+      trustAnchors: [publisher.pub],
+      whenSeedIsGone: 'mints-a-new-identity',
+      identityProtection: { kind: 'writes-no-new-secret' },
+      startReporting: 'reports-its-own-start',
+      enrollment: { userPrivateKey: new Uint8Array(32).fill(0xb4), providerAddr: '/dns4/provider.o2.test/tcp/443/tls/ws' },
+      reachGrants: {
+        operatorKey: operator.pub,
+        chains: grants(nodeKey, moduleCid),
+        port: async (url) => {
+          requests.push(url)
+          return new Response(`reached ${new URL(url).pathname}`, { status: 200, headers: { 'content-type': 'text/plain' } })
+        },
+      },
+    })
+    started.push(node)
+    expect(node.offersNetworkReach).toBe(true)
+    const stored = await node.store.put(MODULE_FETCHES_ONCE)
+    expect(stored.toString()).toBe(moduleCid)
+    const inputCid = await node.store.put(new Uint8Array([0xa0]) as Uint8Array<ArrayBuffer>)
+    const moduleRecord = signName(publisher.priv, {
+      name: 'cap02-browser-reaches',
+      cid: stored,
+      version: 1,
+      expiresAt: Date.now() + 3_600_000,
+      wantsNetworkReach: true,
+      wantedHosts: [REACH_HOST],
+    })
+    return { node, requests, task: { moduleCid: stored, inputCid, partitionIndex: 0, partitionCount: 1, label: 'public', moduleRecord } }
+  }
+
+  const reachChain = (nodeKey: string, moduleCid: string): readonly (readonly Delegation[])[] => [
+    [
+      delegate(operator.priv, {
+        audience: nodeKey,
+        ownerId: operator.pub,
+        abilities: ['reach'],
+        expiresAt: Date.now() + 3_600_000,
+        hosts: [REACH_HOST],
+        subject: { moduleCid },
+      }),
+    ],
+  ]
+
+  it('runs a declared and granted public task: the port records the request and the manifest has it', async () => {
+    const { node, requests, task } = await grantingTab('granted', reachChain)
+    const outcome = await node.executor.execute(task)
+    expect(outcome.ok, outcome.ok ? '' : outcome.reason).toBe(true)
+    if (!outcome.ok) return
+    const output = outcome.output as { status: number; body: Uint8Array }
+    expect(output.status).toBe(200)
+    expect(new TextDecoder().decode(output.body)).toBe('reached /one')
+    expect(requests).toEqual([`https://${REACH_HOST}/one`])
+    expect(node.egress.manifest.entries.filter((entry) => entry.to.startsWith('https://'))).toEqual([
+      { to: `https://${REACH_HOST}`, bytes: new TextEncoder().encode(`GET https://${REACH_HOST}/one\r\n\r\n`).byteLength },
+    ])
+    expect(node.reachLog.some((line) => line.startsWith(`reach granted module=${task.moduleCid.toString()}`))).toBe(true)
+  }, 60_000)
+
+  it('refuses the same task on a tab whose grants cover nothing, as not-granted, with nothing sent', async () => {
+    const { node, requests, task } = await grantingTab('ungranted', () => [])
+    const outcome = await node.executor.execute(task)
+    expect(outcome.ok).toBe(false)
+    if (outcome.ok) return
+    expect(outcome.reason).toBe(`network reach not granted on ${node.peerId}`)
+    expect(outcome.reason).not.toContain(operator.pub)
+    expect(requests).toEqual([])
+    expect(node.egress.manifest.entries.filter((entry) => entry.to.startsWith('https://'))).toEqual([])
+    expect(node.reachLog.at(-1)).toContain('no reach chain is configured on this node')
   }, 60_000)
 })

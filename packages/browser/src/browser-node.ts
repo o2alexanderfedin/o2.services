@@ -42,6 +42,7 @@ import {
   DEFAULT_MAX_CONCURRENT_TASKS,
   EnrollmentAuthority,
   DutyCycleGovernor,
+  FetchSessions,
   LocalCapacity,
   SelfRecordIndex,
   SignedNameResolver,
@@ -49,6 +50,7 @@ import {
   DEFAULT_KDF_PARAMS,
   attestResults,
   deriveSealKey,
+  grantNetworkReach,
   guardModuleProvenance,
   guardNetworkReach,
   guardSovereignty,
@@ -56,6 +58,7 @@ import {
   publishCapabilities,
   openSecret,
   openWithKey,
+  refuseDeclaredReach,
   requestEnrollment,
   sealedUnderSameKey,
   subtleUserSigner,
@@ -76,6 +79,7 @@ import type {
   NodeSovereignty,
   Offer,
   PublicKeyHex,
+  ReachLogEntry,
   RecordIndex,
   ResultAttestor,
   SealedSecret,
@@ -1742,6 +1746,7 @@ export class BrowserNode {
     verifier: PeerVerifier
     relayFailures: readonly RelayDialFailure[]
     fetchService: FetchService | null
+    declinedReach: readonly string[]
   }) {
     this.libp2p = parts.libp2p
     this.transport = parts.transport
@@ -1770,19 +1775,26 @@ export class BrowserNode {
     this.#verifier = parts.verifier
     this.#relayFailures = parts.relayFailures
     this.#fetchService = parts.fetchService
+    this.#declinedReach = parts.declinedReach
   }
 
-  /** CAP-04 - this tab's one fetch service, or `null`. Held privately for 47-13. */
+  /** CAP-04 - this tab's one fetch service, or `null`. The grant adapter fetches through it. */
   readonly #fetchService: FetchService | null
+  /** CAP-02 - the grant adapter's lines on a tab with no fetch service. See `FabricNode`. */
+  readonly #declinedReach: readonly string[]
 
   /** CAP-04 - see `FabricNode.offersNetworkReach`: the same rule, the same answer. */
   get offersNetworkReach(): boolean {
     return this.#fetchService !== null
   }
 
-  /** CAP-04 - the fetch service's operator lines, newest last, bounded at {@link REACH_LOG_LIMIT}. */
+  /**
+   * CAP-04 / CAP-02 - this tab's reach decisions, newest last, bounded at
+   * {@link REACH_LOG_LIMIT}: the fetch service's lines and the grant adapter's, in one ring.
+   * See `FabricNode.reachLog`: the same rule, the same answer.
+   */
   get reachLog(): readonly string[] {
-    return this.#fetchService?.log ?? []
+    return this.#fetchService?.log ?? [...this.#declinedReach]
   }
 
   /** AUTH-02 — per-peer verdicts. See {@link BrowserNodeOptions.trustedIssuers}. */
@@ -2331,18 +2343,48 @@ export class BrowserNode {
     // and for the identical stated reason — two independently defaulted copies could
     // drift. Mirrors `fabric-node.ts`, which builds the same wrapper from the same
     // option; the placement argument is below, at the composition.
+    //
+    // CAP-02 (47-13): the grant decision sits INSIDE `guardModuleProvenance`, on the signed
+    // branch only, exactly as in `fabric-node.ts`, which carries the long form. A tab that
+    // runs unsigned artifacts has no verified record to grant from, so it refuses every
+    // declaring task by name. The closures read `fetchService`, `fetchSessions`, `writeReach`
+    // and `nodeId`, declared below, and run only when `provenance` is applied.
     const anchors = options.trustAnchors
     const provenance =
       anchors === 'runs-unsigned-artifacts'
-        ? (inner: Executor): Executor => inner
-        : (inner: Executor): Executor =>
-            guardModuleProvenance(inner, {
-              resolver: new SignedNameResolver(anchors),
-              // A thunk, never a captured number — see `ModuleProvenance.now`. A tab that
-              // read the clock here would keep running an expired record for as long as
-              // it stayed open, which for a tab is potentially days.
+        ? (inner: Executor): Executor =>
+            refuseDeclaredReach(inner, {
+              why: 'unsigned-artifacts',
+              nodeId,
               now: () => Date.now(),
+              log: writeReach,
             })
+        : (inner: Executor): Executor =>
+            guardModuleProvenance(
+              grantNetworkReach(inner, {
+                offer:
+                  fetchService === null || reach === undefined
+                    ? { offered: false, why: reach === undefined ? 'no-reach-grants' : 'signs-nothing' }
+                    : {
+                        offered: true,
+                        operatorKey: reach.operatorKey,
+                        chains: reach.chains,
+                        fetcher: (request, scope) => fetchService.fetch(request, scope),
+                      },
+                nodeKey: audience,
+                nodeId,
+                sessions: fetchSessions,
+                now: () => Date.now(),
+                log: writeReach,
+              }),
+              {
+                resolver: new SignedNameResolver(anchors),
+                // A thunk, never a captured number — see `ModuleProvenance.now`. A tab that
+                // read the clock here would keep running an expired record for as long as
+                // it stayed open, which for a tab is potentially days.
+                now: () => Date.now(),
+              },
+            )
     // DATA-05/DATA-06: every outbound RPC frame is recorded by construction —
     // `rpc` is built over this guard, not over the raw `transport`, below.
     const egress = new EgressGuard(transport, sovereignty.ownerId)
@@ -2430,6 +2472,24 @@ export class BrowserNode {
             logLimit: REACH_LOG_LIMIT,
           })
         : null
+
+    // CAP-02 - the grant adapter's lines go into the fetch service's ring when there is one,
+    // so `reachLog` is one ring in one order; on a tab with none, into a ring of the same
+    // bound here. The same rule as `fabric-node.ts`.
+    const declinedReach: string[] = []
+    const writeReach = (entry: ReachLogEntry): void => {
+      const line = `${entry.detail} at=${entry.at}`
+      if (fetchService !== null) {
+        fetchService.note(line)
+        return
+      }
+      declinedReach.push(line)
+      if (declinedReach.length > REACH_LOG_LIMIT) declinedReach.splice(0, declinedReach.length - REACH_LOG_LIMIT)
+    }
+
+    // CAP-04 - the tab's one session store, shared by the grant adapter and both kernel
+    // executors, as in `fabric-node.ts`.
+    const fetchSessions = new FetchSessions()
 
     // DATA-05 — the tap and the local-only tier, bound once and handed to both readers
     // below, exactly as `fabric-node.ts` does and for the identical reason: the withholding
@@ -2568,6 +2628,7 @@ export class BrowserNode {
     const worker = browserWorkerExecutor({
       nodeId,
       blockstore,
+      fetchSessions,
       createWorker: options.createWorker,
       ...(options.taskDeadlineMs === undefined ? {} : { deadlineMs: options.taskDeadlineMs }),
     })
@@ -2675,7 +2736,7 @@ export class BrowserNode {
     const abi = new AbiExecutor({
       blockstore,
       native: worker,
-      wasi: new WasiExecutor({ nodeId, blockstore }),
+      wasi: new WasiExecutor({ nodeId, blockstore, fetchSessions }),
     })
     const counter = new CountingExecutor(guardSovereignty(guardNetworkReach(provenance(abi)), sovereignty))
     // SCHED-04 — the user's cap, composed **over** the visibility governor rather than
@@ -2964,6 +3025,7 @@ export class BrowserNode {
       verifier,
       relayFailures,
       fetchService,
+      declinedReach,
     })
     serveAgent({
       rpc,
