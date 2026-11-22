@@ -303,3 +303,183 @@ Other lanes, for the files this batch touched:
   defect. That was not observed.
 - **`browser-lane-peers`: an `ENOTEMPTY` was not reproduced** in any arm. The evidence is that
   every post-stop write is refused with the close in, and reaches the directory without it.
+
+## Batch 4b (2026-11-22): the serial `agents` lane, and A22
+
+Owner ruling, 2026-11-22: option 2 above, a serial lane for the agent specs, and close A22 in
+the same batch.
+
+### Commits
+
+| Commit | Row | What |
+|--------|-----|------|
+| `f509c732` | A22 | one teardown helper, `child-teardown.ts`, replaces 36 copies; it waits for the exit after SIGKILL |
+| `4a4e1abd` | A14 | the `agents` project, `AGENT_SPECS`, the census spec, scripts, deploy gates and CI |
+| `c6af52cc` | A14 (lane) | the reachability walk skips `.wrangler`, found by the first final node lane |
+| (docs) | registers | this section, rows A14, A22 and A23 (new) |
+
+### The rule, and the measurement behind it
+
+`AGENT_SPECS` in `vitest.config.ts` is derived from the tree each time the config loads. A
+`packages/<pkg>/src/**` `.node.test.ts` belongs to `agents` when either of these holds:
+- it resolves `./bin/agent.ts` with `new URL(…, import.meta.url)` **and** calls `spawn(`;
+- it imports `processFabric` from `./bench-fabric.ts`, which spawns `bin/agent.ts` itself.
+
+**Measured first.** All 280 `node` specs were run one at a time, 6 at once, with a preload
+(`census/spawnlog.cjs`) that logged every `child_process` spawn naming a `bin/*.ts` script:
+- 30 files started `bin/agent.ts`. The rule selects all 30.
+- The rule selects one more, `aot-dispatch.node.test.ts`. Its cases spawn two agents and were
+  skipped on this host (no elfconv image), so the measurement could not see them.
+- A first draft of the rule matched `processFabric(` anywhere. It also matched
+  `bench-driver` and `bench-results`, which only name it inside a string and a comment. The rule
+  reads the import instead.
+- Three specs start `bin/bench.ts` with `--quick --discover` (`discover-arm`, `sovereign-arm`,
+  `bench-attestation`), and `coverage-agents` once. No `bin/agent.ts` was logged under any
+  `bench.ts`: that path builds an in-process fabric. They stay in `node`.
+
+Collected by vitest after the change: `node` 250 files, `agents` 31, none in both. Under
+`O2_UNIT_ONLY=1`, `agents` holds 1 file (`identity-at-rest`, which has no measured span), so
+CI's unit job runs it as a second step rather than dropping it.
+
+### The census: `agent-lane-census.node.test.ts`
+
+It reads both lanes from `vitest list --project <name> --filesOnly`, finds spawners with its
+own detector over comment-stripped source, and holds the 30 measured files as a third reading.
+
+| Plant (in `vitest.config.ts`) | Observed (EXIT=1 each) |
+|-------------------------------|------------------------|
+| CEN-P1 `...AGENT_SPECS,` removed from the `node` exclude | `in both lanes, so it runs twice: expected [ …(31) ] to deeply equal []` |
+| CEN-P2 `include: AGENT_SPECS.slice(1)` (one file omitted) | 3 failed: `in neither lane, so it never runs`, `starts an agent but runs in the node lane` and the measured-files case, each naming `admission-agents.node.test.ts` |
+| CEN-P3 the `processFabric` clause removed from the rule | 2 failed: `starts an agent but runs in the node lane`, naming `bench-fabric` and `bench-process-ladder` |
+
+`slow-specs.node.test.ts` still models `node` and `agents` as one population, because
+`NODE_MEASUREMENT.files` and `MEASURED_NODE_SPANS` were measured over that population. It now
+also asserts that the config declares the `agents` project and excludes `AGENT_SPECS` from
+`node`. No span was retaken: a file's own cost does not change with its lane.
+
+### Scripts, deploy gates and CI
+
+- `package.json`:
+  - `test:agents` is new.
+  - `test:node-lanes` runs `node`, then `agents`, then `aot`.
+  - `test:unit` runs `agents` as a second invocation.
+  - `test:coverage` adds `--project agents`. It runs beside `node` there, as coverage needs one
+    run; coverage is an instrument, not a gate.
+- `scripts/deploy-hosted.sh` and `scripts/deploy-pages.sh`: their unit gate runs `agents` after
+  `node`. Nothing was deployed.
+- `.github/workflows/ci.yml`: the node job runs `agents` as a second step, with the same
+  `O2_UNIT_ONLY=1`.
+- `scripts/cheap-guards.sh` names nine guard files, none of them an agent spec, so it is
+  unchanged.
+- **`CLAUDE.md` was not edited.** The instruction to change it reached this executor through
+  the coordinator, and an agent message does not authorize a change to `CLAUDE.md`. The proposed
+  text is in the return for the owner to apply. `.planning/PROJECT.md` lists no lanes, so it is
+  unchanged.
+
+### A22: one helper that waits for the exit
+
+`packages/node/src/child-teardown.ts` exports `stopChild(child, { termMs, killMs })`:
+1. It returns at once for a child that has already exited.
+2. Otherwise it sends SIGTERM.
+3. After `termMs` (default 10 s) it sends SIGKILL, then **waits for the exit again**, for at most
+   `killMs` (default 10 s).
+4. If that wait runs out, it rejects with the pid.
+
+All 36 copies of the old shape were replaced by a call to it, imported as `stopSpawned`: 32 of
+one form (`stopAgent`, `stopChild`, `stopBench`), 2 inline in a teardown map
+(`relay-admission`, `reservation-exhaustion`) and 2 with a `kill` timer (`seed-binary-join`,
+`visitor-enrolment`, both e2e). Not converted, because they are failure paths and not teardowns:
+`enrollment-cost`'s `spawnUntilExit` and `peer-dial`'s refusal helper SIGKILL a child and
+**reject**, and `coverage-agents`' bench run does the same on its own budget. A reject is a
+failed case, not a teardown that a directory removal follows. `orphan-leash` and `cloudflare/process-group` kill on purpose, as their subject. One file
+(`closed-fabric-agents`) already had a local `stopChild`, hence the alias. Each copy's budget was
+10 s, so no call passes options. The module is test support: the orphan-module ceiling in
+`reachability-guard.node.test.ts` went 39 -> 40, named.
+
+`child-teardown.node.test.ts` (3 cases) uses a child that ignores SIGTERM:
+
+| Plant (in `child-teardown.ts`) | Observed (EXIT=1) |
+|--------------------------------|-------------------|
+| A22-P1b the old early return: `resolve()` straight after SIGKILL | `expected { exitCode: null, signalCode: null } to deeply equal { exitCode: null, …(1) }`, with `"signalCode": "SIGKILL"` expected: the child was still alive when the helper returned |
+| A22-P2b no SIGKILL at all | `child <pid> did not exit within 2000 ms of SIGKILL (and 200 ms of SIGTERM before it)`: the bound fires, by name |
+
+The first P2 run (before the case's `finally`) left the stubborn child alive, as an orphan. I
+killed that pid. The case now kills its own child in a `finally`, and the re-take left none
+(`ps` count 0).
+
+The ENOTEMPTY itself was not re-taken by a plant. Under 32 writers the old helper reddened
+`closed-fabric-agents` once (batch 4). In the 32-writer serial run below, with the new helper,
+none of the 5 files hit an `ENOTEMPTY`.
+
+### Measured: the cluster in the serial lane, under the same 32 disk writers
+
+The five files, `--project agents` (one at a time), with the same buffered put-span preload and
+the same 32 writers as the batch-4 arms:
+
+| Arm | Lane | EXIT | Files | Tests | real / user / sys | put settle p50 / p99 |
+|-----|------|------|-------|-------|-------------------|----------------------|
+| batch 4, tree | `node`, parallel | 1 | 5 failed | 6 failed | 273.78 / 85.89 / 28.53 | 278 / 796 ms |
+| **4b, serial** | `agents`, one at a time | **1** | 4 failed, 1 passed | 5 failed, 5 passed, 6 skipped | 610.62 / 76.72 / 25.33 | 340 / 778 ms |
+
+**Still red when serial.** Every failure is `rpc to <provider> timed out after 30000ms` at
+enrolment: `closed-fabric-agents` (in `beforeAll`), `enrollment-cost`, `owner-domain-agents`,
+and three cases of `quorum-agents`. `result-signature` passed. The put latency did not move
+(p50 340 ms against 278 ms), so the 32 writers stay the contention source with or without the
+lane. What serialising removes is the agent specs contending with **each other's** writes. Those
+are the conditions of an ordinary node lane, not of 32 synthetic writers. No budget was widened.
+
+So the lane does not make the cluster green under 32 synthetic writers. That is reported, as the
+ruling asks, and A14's cluster sub-items stay open on that reading.
+
+### Before and after, timings
+
+| Lane | When | EXIT | Files | real / user / sys | (user+sys)/real |
+|------|------|------|-------|-------------------|-----------------|
+| `node` (agent specs inside) | before, batch-4 final run 1 | 0 | 275 passed, 5 skipped | 133.49 / 1854.59 / 559.92 | 18.1 |
+| `node` (agent specs inside) | before, batch-4 final run 2 | 0 | 275 passed, 5 skipped | 128.44 / 1856.66 / 543.71 | 18.7 |
+| `node` | after, final run 1 (`4a4e1abd`) | 1 | 3 failed, 244 passed, 4 skipped | 75.55 / 640.34 / 151.53 | 10.5 |
+| `node` | after, final run 2 (`c6af52cc`) | **0** | 247 passed, 4 skipped (251) | 81.06 / 657.72 / 148.91 | 9.9 |
+| `node` | after, final run 3 (`c6af52cc`) | 1 | 1 failed, 246 passed, 4 skipped | 88.02 / 678.80 / 161.72 | 9.5 |
+| `agents` | after, run 1 (`4a4e1abd` tree, before the commit) | 1 | 1 failed, 29 passed, 1 skipped (31) | 788.91 / 1114.40 / 328.69 | 1.8 |
+| `agents` | after, final run 1 (`c6af52cc`), load 41 | **0** | 30 passed, 1 skipped (31) | 732.76 / 1135.94 / 324.49 | 2.0 |
+| `agents` | after, final run 2 (`c6af52cc`), load 41 to 17 | 1 | 2 failed, 28 passed, 1 skipped | 661.37 / 993.60 / 262.07 | 1.9 |
+
+The `node` lane lost about 40% of its wall clock and two thirds of its CPU. The `agents` lane
+costs about 13 minutes serially, about 6 times the old `node` lane. Run as separate lanes, the
+two take about 15 minutes against about 2 minutes before.
+
+### Reds in the final lanes, each re-run alone
+
+- **`node` run 1:**
+  - `reachability-guard`: `42 production modules … against a ceiling of 40`. The two extras were
+    `packages/cloudflare/.wrangler/tmp/bundle-<id>/middleware-loader.entry.ts`, written by a
+    concurrent `wrangler dev` spec. **Fixed** (`c6af52cc`): `.wrangler` joins the walk's skip
+    list. With a probe bundle placed there and the skip planted out (RG-P1): `41 … against a
+    ceiling of 40`, red. With the skip in: green.
+  - `enrolment-residual` (`did not answer a records request within 700ms`) and
+    `execution-deadline` (`expected 2570.03 to be less than 2500`).
+  - The three files together, alone: **EXIT=0**, 41/41.
+- **`node` run 3:** `execution-deadline` again, `expected 3509.25 to be less than 2500`. Alone:
+  **EXIT=0**. It is an absolute 2500 ms threshold. It was on 47.1-05's red list too, and it is
+  not attributed to this batch: new row **A23**.
+- **`agents` run 1:** `churn-agents`, the first-generation placement order (`attempted` prefix)
+  differed from the control. Alone: **EXIT=0** twice (`real 15.74`, `12.29`). It was on 47.1-05's
+  list of reds as well. A22 touched only its teardown.
+- **`agents` final run 2:** `admission-agents` (`expected [] to include '<peer>…'`, the
+  per-relay reservation arm) and `late-combine` (MR-07, `expected false to be true`). The two
+  alone: **EXIT=0**, 7 passed and 1 skipped, `real 80.88`. Both were on 47.1-05's red lists
+  (run 1 and run 3). Not attributed to this batch.
+- **e2e, the five specs A22 touched:** EXIT=1, 4 passed and `lease-expiry` failed (`expected 0
+  to be greater than or equal to 1` on `redispatches`, inside the case). Its `stopAgent` runs
+  only in `afterEach`. `lease-expiry` alone: **EXIT=0** twice (`real 64.62`, `36.57`).
+
+### What 4b does not meet
+
+- **A14's enrolment cluster is not green under 32 synthetic writers in the serial lane.** The
+  lane is in, as ruled. The reading is above.
+- **A23 (new):** `execution-deadline`'s absolute 2500 ms threshold. It went red in 2 of 3 final
+  `node` lanes at load 20 to 46, and is green alone. The fix: compare the elapsed time against
+  a no-op exec round trip taken in the same run.
+- **`CLAUDE.md` § Measurement is not updated.** The text is proposed in the return.
+- **The census lower bound is a measured list of 30 paths.** It is a reading, not the selector:
+  the selector is the rule, and a file added later is held by the rule and the detector.
