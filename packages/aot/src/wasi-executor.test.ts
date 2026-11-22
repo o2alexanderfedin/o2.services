@@ -1,6 +1,23 @@
 import { Fd, WASI } from '@bjorn3/browser_wasi_shim'
-import { decodeCanonical, encodeCanonical, encodeGuestFetchResponse, MemoryBlockstore, publicNodes, submitJob } from '@o2/core'
-import type { CanonicalValue, FetchSession, FetchStep, GuestFetchRequest, GuestFetchResponse, Task } from '@o2/core'
+import {
+  decodeCanonical,
+  encodeCanonical,
+  encodeGuestFetchResponse,
+  MemoryBlockstore,
+  publicNodes,
+  submitJob,
+  WasmExecutor,
+} from '@o2/core'
+import type {
+  CanonicalValue,
+  ExecutionOutcome,
+  Executor,
+  FetchSession,
+  FetchStep,
+  GuestFetchRequest,
+  GuestFetchResponse,
+  Task,
+} from '@o2/core'
 // The class by path, as other packages' specs take core's fixtures: on the barrel it is a type
 // until its first production construction, the grant adapter (47-13).
 import { FetchSessions } from '../../core/src/executor/guest-fetch.ts'
@@ -22,6 +39,7 @@ import {
   wasiThreadSpawn,
 } from './fixtures/wasi-fixtures.ts'
 import { withMemoryLimits } from './fixtures/memory-limits.ts'
+import { AbiExecutor } from './abi-router.ts'
 import {
   describeWasiFailure,
   FIXED_MONOTONIC_NANOS,
@@ -1549,5 +1567,104 @@ describe('CAP-04 - a WASI guest fetches on the shared o2 namespace', () => {
       expect(failure.kind).toBe('instantiation-failed')
       expect(describeWasiFailure(failure)).toContain('fetch')
     }
+  })
+})
+
+/** The request bytes `wasi-fetch.wat` sends for `fetchTask`, as the log holds them. */
+function expectedRequestBytes(fetchTask: Task): Uint8Array<ArrayBuffer> {
+  const encoded = encodeCanonical({
+    url: 'https://reach.o2.test/wasi',
+    method: 'GET',
+    headers: {},
+    body: expectedBody(fetchTask),
+  })
+  if (!encoded.ok) throw new Error('the fixture request does not encode')
+  return encoded.bytes
+}
+
+/** An executor that records which tasks reached it, then delegates. */
+class Recording implements Executor {
+  readonly nodeId: string
+  readonly seen: Task[] = []
+  readonly #inner: Executor
+  constructor(inner: Executor) {
+    this.#inner = inner
+    this.nodeId = inner.nodeId
+  }
+  async execute(one: Task): Promise<ExecutionOutcome> {
+    this.seen.push(one)
+    return this.#inner.execute(one)
+  }
+}
+
+describe('CAP-04 - the WASI arm refuses, detects divergence and routes as the native arm does', () => {
+  it('ends the task with a session refusal and does not run _start again', async () => {
+    const { session, asked } = recordingSession(() => ({ kind: 'refused', reason: 'not granted' }))
+    const { executor, task: fetchTask } = await fetchingTask(session)
+
+    const { result: out, compiles, instantiates } = await countingEngine(() => executor.run(fetchTask))
+
+    const failure = failureOf(out)
+    expect(failure).toStrictEqual({ kind: 'fetch-ended', reason: 'refused-by-node: not granted' })
+    // One run, one question: the refusal ends the task and the guest never sees the reason.
+    expect(compiles).toBe(1)
+    expect(instantiates).toBe(1)
+    expect(asked).toHaveLength(1)
+    // The native arm's words for the same end, through the port.
+    expect(await executor.execute(fetchTask)).toStrictEqual({ ok: false, reason: 'refused-by-node: not granted' })
+  })
+
+  it('answers a byte-equal logged request from the log, and ends not-replay-stable on one byte of difference', async () => {
+    const { blockstore, moduleCid, inputCid } = await store(wasiFetch)
+    const fetchTask = task(moduleCid, inputCid)
+    const executor = new WasiExecutor({ nodeId: 'n1', blockstore })
+    const module = await WebAssembly.compile(wasiFetch)
+    const inputBytes = (await blockstore.get(inputCid)) ?? new Uint8Array()
+    const response = encodeGuestFetchResponse(responseOf('logged'))
+
+    const logged = expectedRequestBytes(fetchTask)
+    const matching = await executor.runOnce(module, inputBytes, fetchTask, [{ request: logged, response }])
+    expect(matching.kind).toBe('ended')
+    if (matching.kind !== 'ended') return
+    expect(matching.outcome.ok ? matching.outcome.value : describeWasiFailure(matching.outcome.failure)).toStrictEqual(
+      responseOf('logged'),
+    )
+
+    // One byte of the body flipped: the guest computes the same request as before, which is
+    // no longer the one the log holds.
+    const crafted = logged.slice()
+    crafted[crafted.length - 30] = (crafted[crafted.length - 30] ?? 0) ^ 0x01
+    const diverged = await executor.runOnce(module, inputBytes, fetchTask, [{ request: crafted, response }])
+    expect(diverged).toStrictEqual({
+      kind: 'ended',
+      outcome: {
+        ok: false,
+        failure: {
+          kind: 'fetch-ended',
+          reason: 'not-replay-stable: on replay the guest sent a different request 0 than it sent before',
+        },
+      },
+    })
+  })
+
+  it('is routed to the WASI executor by AbiExecutor, which both arms share one session store behind', async () => {
+    const { blockstore, moduleCid, inputCid } = await store(wasiFetch)
+    const fetchTask = task(moduleCid, inputCid)
+    const sessions = new FetchSessions()
+    const { session, asked } = recordingSession(() => ({ kind: 'response', response: responseOf('routed') }))
+    sessions.open(fetchTask, session)
+    const native = new Recording(new WasmExecutor({ nodeId: 'n1', blockstore, fetchSessions: sessions }))
+    const wasi = new Recording(new WasiExecutor({ nodeId: 'n1', blockstore, fetchSessions: sessions }))
+
+    const out = await new AbiExecutor({ blockstore, native, wasi }).execute(fetchTask)
+
+    expect(out.ok, out.ok ? '' : out.reason).toBe(true)
+    if (out.ok) expect(out.output).toStrictEqual(responseOf('routed'))
+    // Observed by which inner executor was called, and with the same task object, which is
+    // what the session is keyed on.
+    expect(wasi.seen).toStrictEqual([fetchTask])
+    expect(wasi.seen[0]).toBe(fetchTask)
+    expect(native.seen).toStrictEqual([])
+    expect(asked).toHaveLength(1)
   })
 })

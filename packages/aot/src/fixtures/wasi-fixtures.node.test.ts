@@ -87,6 +87,7 @@ describe('the sources are genuinely WASI, not merely named so', () => {
     'wasi-env',
     'wasi-hostcall',
     'wasi-noisy',
+    'wasi-fetch',
   ]) {
     it(`${name}.wat imports from wasi_snapshot_preview1 and exports memory + _start`, () => {
       const wat = source(name)
