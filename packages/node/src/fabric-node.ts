@@ -103,6 +103,7 @@ import {
   DEFAULT_MAX_CONCURRENT_TASKS,
   DutyCycleGovernor,
   EnrollmentAuthority,
+  FetchSessions,
   LocalCapacity,
   MemoryBlockstore,
   SelfRecordIndex,
@@ -110,11 +111,13 @@ import {
   StartOutcomeLedger,
   WorkerExecutor,
   attestResults,
+  grantNetworkReach,
   guardModuleProvenance,
   guardNetworkReach,
   guardSovereignty,
   isStartBrowserLabel,
   publishCapabilities,
+  refuseDeclaredReach,
   requestEnrollment,
   subtleUserSigner,
   verifyCapabilityRecord,
@@ -131,6 +134,7 @@ import type {
   NodeRecords,
   NodeSovereignty,
   PublicKeyHex,
+  ReachLogEntry,
   RecordIndex,
   ResultAttestor,
   SelfRecordIndexOptions,
@@ -1893,6 +1897,12 @@ export class FabricNode {
    */
   readonly #fetchService: FetchService | null
   /**
+   * CAP-02 - the grant adapter's operator lines on a node with no fetch service (a declaring
+   * task refused because reach is not offered). On a node with a service those lines go into
+   * the service's own ring instead, so a node's reach log is always ONE ring in one order.
+   */
+  readonly #declinedReach: readonly string[]
+  /**
    * APP-01 - the app endpoints this node has open, by protocol id.
    *
    * A protocol id is entered here before its transport starts, so a second call for the same
@@ -1937,6 +1947,7 @@ export class FabricNode {
     startLedger: StartOutcomeLedger
     admissionLog: readonly AdmissionDecision[]
     fetchService: FetchService | null
+    declinedReach: readonly string[]
     ownDatastore: FsDatastore | null
   }) {
     this.libp2p = parts.libp2p
@@ -1964,6 +1975,7 @@ export class FabricNode {
     this.#verifier = parts.verifier
     this.#admissionLog = parts.admissionLog
     this.#fetchService = parts.fetchService
+    this.#declinedReach = parts.declinedReach
     this.#relayFailures = parts.relayFailures
     this.#sovereignCids = parts.sovereignCids
     this.#startLedger = parts.startLedger
@@ -2984,18 +2996,50 @@ export class FabricNode {
     // not decrypt an owner's data should say *that*, whatever module was named. The
     // clearance answer is about this node and is the more useful one to return; the
     // provenance answer is about the dispatcher's record and would bury it.
+    //
+    // CAP-02 (47-13): the grant decision sits INSIDE `guardModuleProvenance`, on the signed
+    // branch only, so it reads `wantsNetworkReach` and `wantedHosts` from a record the
+    // resolver accepted and whose CID matches the task — never from an unverified one
+    // (`reach-grant.ts`'s docblock). The unsigned branch has no verified record to grant
+    // from, so it refuses every declaring task by name and reaches no grant code. The
+    // closures read `fetchService`, `fetchSessions` and `writeReach`, declared below, and
+    // run only when `provenance` is applied, after all three exist.
     const anchors = options.trustAnchors
     const provenance =
       anchors === 'runs-unsigned-artifacts'
-        ? (inner: Executor): Executor => inner
-        : (inner: Executor): Executor =>
-            guardModuleProvenance(inner, {
-              resolver: new SignedNameResolver(anchors),
-              // A thunk, never a captured number — see `ModuleProvenance.now`. A node
-              // that read the clock here would keep running an expired record for its
-              // whole uptime.
+        ? (inner: Executor): Executor =>
+            refuseDeclaredReach(inner, {
+              why: 'unsigned-artifacts',
+              nodeId: libp2p.peerId.toString(),
               now: () => Date.now(),
+              log: writeReach,
             })
+        : (inner: Executor): Executor =>
+            guardModuleProvenance(
+              grantNetworkReach(inner, {
+                offer:
+                  fetchService === null || reach === undefined
+                    ? { offered: false, why: reach === undefined ? 'no-reach-grants' : 'signs-nothing' }
+                    : {
+                        offered: true,
+                        operatorKey: reach.operatorKey,
+                        chains: reach.chains,
+                        fetcher: (request, scope) => fetchService.fetch(request, scope),
+                      },
+                nodeKey: audience,
+                nodeId: libp2p.peerId.toString(),
+                sessions: fetchSessions,
+                now: () => Date.now(),
+                log: writeReach,
+              }),
+              {
+                resolver: new SignedNameResolver(anchors),
+                // A thunk, never a captured number — see `ModuleProvenance.now`. A node
+                // that read the clock here would keep running an expired record for its
+                // whole uptime.
+                now: () => Date.now(),
+              },
+            )
 
     // CAP-04 - the one fetch service, built only on a node that can honestly offer network
     // reach: the operator configured `reachGrants`, the node verifies signed artifacts, and it
@@ -3025,9 +3069,29 @@ export class FabricNode {
           })
         : null
 
+    // CAP-02 - the grant adapter's operator lines go into the fetch service's ring when there
+    // is one, so `reachLog` is one ring in one order; on a node with none, into a ring of the
+    // same bound here.
+    const declinedReach: string[] = []
+    const writeReach = (entry: ReachLogEntry): void => {
+      const line = `${entry.detail} at=${entry.at}`
+      if (fetchService !== null) {
+        fetchService.note(line)
+        return
+      }
+      declinedReach.push(line)
+      if (declinedReach.length > REACH_LOG_LIMIT) declinedReach.splice(0, declinedReach.length - REACH_LOG_LIMIT)
+    }
+
+    // CAP-04 - the node's one session store. The grant adapter opens a task's session here on
+    // a fresh task object, and both kernel executors look it up by that object, so a native
+    // guest and a WASI guest reach the same fetch service the same way.
+    const fetchSessions = new FetchSessions()
+
     const compute = new WorkerExecutor({
       nodeId: libp2p.peerId.toString(),
       blockstore,
+      fetchSessions,
       createThread: workerThread,
       ...(options.taskDeadlineMs === undefined ? {} : { deadlineMs: options.taskDeadlineMs }),
     })
@@ -3082,7 +3146,7 @@ export class FabricNode {
     const abi = new AbiExecutor({
       blockstore,
       native: compute,
-      wasi: new WasiExecutor({ nodeId: libp2p.peerId.toString(), blockstore }),
+      wasi: new WasiExecutor({ nodeId: libp2p.peerId.toString(), blockstore, fetchSessions }),
     })
 
     // SCHED-06 + SCHED-04. The counter sits **inside** the governor, which is a change
@@ -3101,7 +3165,9 @@ export class FabricNode {
     // `task.moduleRecord.wantsNetworkReach` before `guardModuleProvenance` has
     // verified anything about that record — safe only because this guard refuses and
     // never grants, per `network-reach-guard.ts`'s own docblock. No guard moved
-    // beyond this one addition.
+    // beyond this one addition. CAP-02's grant sits inside `provenance` itself (47-13):
+    // the identifier and this line are unchanged, and the grant reads only a record
+    // `guardModuleProvenance` has accepted.
     const counter = new CountingExecutor(guardSovereignty(guardNetworkReach(provenance(abi)), sovereignty))
     const executor = new GovernedExecutor(counter, governor)
 
@@ -3269,6 +3335,7 @@ export class FabricNode {
       startLedger,
       admissionLog,
       fetchService,
+      declinedReach,
       ownDatastore,
     })
 
@@ -3794,11 +3861,13 @@ export class FabricNode {
   }
 
   /**
-   * CAP-04 - the fetch service's operator lines, newest last, bounded at {@link REACH_LOG_LIMIT}.
-   * Empty on a node with no fetch service. A copy.
+   * CAP-04 / CAP-02 - this node's reach decisions, newest last, bounded at
+   * {@link REACH_LOG_LIMIT}: the fetch service's lines and the grant adapter's (granted,
+   * not granted and why), in one ring. On a node with no fetch service, the adapter's
+   * refusals of declaring tasks. A copy.
    */
   get reachLog(): readonly string[] {
-    return this.#fetchService?.log ?? []
+    return this.#fetchService?.log ?? [...this.#declinedReach]
   }
 
   get reservedPeerIds(): readonly string[] {

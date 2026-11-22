@@ -562,7 +562,19 @@ describe('CAP-01 — a real FabricNode refuses a declared module against soverei
     expect(outcome.reason).not.toContain('sovereignty violation')
   }, 60_000)
 
-  it('runs the identical declaring module as a public task, read through node.executor directly', async () => {
+  /**
+   * **Re-cut 2026-11-22 by plan 47-13 (CAP-02).** This case read "runs the identical declaring
+   * module as a public task" and asserted `ok: true`: Phase 46 refused only against sovereign
+   * data, so a declaring public task ran. Phase 47's locked ruling (47-CONTEXT.md, "Capability
+   * mismatch") is that a node without a fetch service refuses every declaring task by name, and
+   * this node runs unsigned artifacts, which can never grant. Observed red at 47-13's wiring:
+   * `expected false to be true`. The case still discriminates what it was written to: the
+   * refusal is CAP-02's `reach-not-offered`, NOT CAP-01's sovereign refusal, so the sovereign
+   * case above is still not a fixture that refuses everything. The positive control for a
+   * declaring public task now lives where a grant exists: `reach-fetch.node.test.ts`'s
+   * "CAP-02 - success criterion 1 at a real FabricNode".
+   */
+  it('refuses the identical declaring module as a public task on a node that offers no reach, by name and not as the sovereign refusal', async () => {
     const { node, moduleCid, inputCid } = await fixture('cap01-public-control')
     const declaring = declaringRecord(moduleCid)
     const publicTask: Task = {
@@ -575,7 +587,13 @@ describe('CAP-01 — a real FabricNode refuses a declared module against soverei
     }
 
     const outcome = await node.executor.execute(publicTask)
-    expect(outcome.ok).toBe(true)
+    expect(outcome.ok).toBe(false)
+    if (outcome.ok) return
+    expect(outcome.reason).toContain(node.peerId)
+    expect(outcome.reason).toContain(moduleCid.toString())
+    expect(outcome.reason).toContain('does not offer it (unsigned-artifacts: ')
+    expect(outcome.reason).toContain('capability mismatch')
+    expect(outcome.reason).not.toContain('labelled sovereign')
   }, 60_000)
 
   it('runs a sovereign task whose module declares nothing, read through node.executor directly', async () => {

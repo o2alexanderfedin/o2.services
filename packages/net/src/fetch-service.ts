@@ -300,6 +300,14 @@ export class FetchService {
     return [...this.#log]
   }
 
+  /**
+   * One operator line from outside the service: 47-13's grant decisions, so a node's reach log
+   * is one ring in one order under one bound, whoever made the decision.
+   */
+  note(line: string): void {
+    this.#write(line)
+  }
+
   #write(line: string): void {
     this.#log.push(line)
     if (this.#log.length > this.#logLimit) this.#log.splice(0, this.#log.length - this.#logLimit)

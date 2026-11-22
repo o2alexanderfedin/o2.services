@@ -279,7 +279,15 @@ export function createPinnedHttpsPort(options: PinnedHttpsPortOptions = {}): Fet
           ...(isIP(name) === 0 ? { servername: name } : {}),
           ...(options.ca === undefined ? {} : { ca: [...options.ca] }),
           agent: false,
-          headers: { ...requestHeaders(init), host: url.host },
+          // A body is framed by its length, whatever the method. `node:http` frames a GET body
+          // neither by length nor by chunks, so without this a GET carrying a body reached the
+          // server unframed and was read as the start of a second request (400). Found by
+          // 47-13's WASI case at a real node, whose fixture sends a GET with a 17-byte body.
+          headers: {
+            ...requestHeaders(init),
+            host: url.host,
+            ...(body === undefined ? {} : { 'content-length': String(body.byteLength) }),
+          },
         },
         (res) => {
           const status = res.statusCode ?? 0

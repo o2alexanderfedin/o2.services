@@ -174,6 +174,12 @@ export type { ModuleProvenance, ModuleRefusal } from './executor/module-provenan
 // Serving-side declared-network-reach gate — CAP-01.
 export { describeNetworkReachRefusal, guardNetworkReach } from './executor/network-reach-guard.ts'
 export type { NetworkReachRefusal } from './executor/network-reach-guard.ts'
+// CAP-02 (47-13): the grant decision, composed inside `guardModuleProvenance` by both factories.
+// `verifyReachGrant` and `describeNetworkReachRefusalForOperator` stay module exports: their
+// only production calls sit inside an adapter's `execute` member, which the reachability walk
+// does not follow, so a barrel line would name them unreached.
+export { grantNetworkReach, refuseDeclaredReach } from './executor/reach-grant.ts'
+export type { ReachFetcher, ReachLogEntry, ReachScope } from './executor/reach-grant.ts'
 
 // Leg 3's wrapper, beside leg 1's above. Composed nowhere until Plan 19-15.
 export { attestResults } from './executor/attesting-executor.ts'
@@ -392,11 +398,12 @@ export { isCanonicalHostList } from './reach-hosts.ts'
 // `fetchRunVerdict`, `describeGuestFetchRefusal` and `answerFetch` - and runs a WASI guest's
 // fetches by the same per-run imports, verdict and answering step as the native arm. It calls
 // `parseGuestFetchRequest` and `encodeGuestFetchResponse` only through those, inside core.
-// The `FetchSessions` store stays off the barrel until its first production construction, the
-// grant adapter (47-13): the reachability census counts a class as callable however it is
-// exported, so even a type-only line would name it unreached.
+// `FetchSessions` is on the barrel since 47-13, whose factories construct it (`new
+// FetchSessions()` in each factory body) and share it with the grant adapter and both kernel
+// executors.
 export {
   buildFetchImports,
+  FetchSessions,
   describeGuestFetchRefusal,
   encodeGuestFetchResponse,
   fetchRunVerdict,

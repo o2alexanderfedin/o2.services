@@ -73,7 +73,7 @@
 import 'reflect-metadata'
 import { spawn } from 'node:child_process'
 import { KeyObject } from 'node:crypto'
-import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { createServer as createHttpServer } from 'node:http'
 import type { IncomingHttpHeaders } from 'node:http'
 import { createServer as createHttpsServer, request as httpsRequest } from 'node:https'
@@ -91,14 +91,26 @@ import {
   SubjectAlternativeNameExtension,
   X509CertificateGenerator,
 } from '@peculiar/x509'
-import { MAX_FETCH_RESPONSE_BYTES } from '@o2/core'
-import type { GuestFetchRequest, Transport } from '@o2/core'
-import { SEED_BYTES } from '@o2/libp2p'
-import { EgressGuard, FetchService } from '@o2/net'
+import { MAX_FETCH_RESPONSE_BYTES, delegate, signName } from '@o2/core'
+import type {
+  Delegation,
+  ExecutionOutcome,
+  GuestFetchRequest,
+  PublicKeyHex,
+  Task,
+  Transport,
+} from '@o2/core'
+import { SEED_BYTES, identityFromSeed } from '@o2/libp2p'
+import { EgressGuard, FetchService, RemoteExecutor, blockCid } from '@o2/net'
+import type { CID } from 'multiformats/cid'
+// Test-only relative imports, as `fabric-node.node.test.ts` takes the fixtures.
+import { wasiFetch } from '../../aot/src/fixtures/wasi-fixtures.ts'
+import { MODULE_FETCHES_ONCE } from '../../core/src/executor/fixtures.ts'
 import type { FetchScope, PinnedAddress } from '@o2/net'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { FabricNode, REACH_LOG_LIMIT } from './fabric-node.ts'
 import type { FabricNodeOptions } from './fabric-node.ts'
+import { IDENTITY_FILE } from './identity-store.ts'
 import {
   ReachAddressConfigError,
   createAddressPinner,
@@ -908,4 +920,278 @@ describe('CAP-04 - a node offers network reach only when it can', () => {
     expect(node.certificate).toBeNull()
     expect(node.offersNetworkReach).toBe(false)
   }, 60_000)
+})
+
+// ── CAP-02, plan 47-13: success criterion 1 at a real FabricNode ────────────────────────
+
+/**
+ * Roadmap success criterion 1, end to end at a real node over real RPC: the publisher's signed
+ * declaration with hosts (47-02), the operator's reach chain (47-07), the grant inside
+ * provenance (47-13), the guest's fetch by replay on the compute thread (47-10) or the WASI arm
+ * (47-11), the one fetch service with its connect-time pin (47-12), the hermetic HTTPS host
+ * (47-01), and the node's egress manifest.
+ *
+ * **Hermetic.** Every reaching node pins `reach.o2.test` through `reachGrants.resolve`, which
+ * answers 127.0.0.1, and its port is the production pinned port wrapped so that a target other
+ * than 127.0.0.1 is recorded and refused here: a regressed pinner cannot send a packet off the
+ * host while a case goes red. The node's identity is written into its directory before the
+ * start, so the chain can name the node's key at start time.
+ */
+describe('CAP-02 - success criterion 1 at a real FabricNode', () => {
+  const USER_SEED = new Uint8Array(SEED_BYTES).fill(0xc5)
+  const OPERATOR_PRIV = new Uint8Array(32).fill(0xc6)
+  const PUBLISHER_PRIV = new Uint8Array(32).fill(0xc7)
+  /** A key through `delegate`, the derivation `capability-fixture.ts` uses. */
+  const keyOf = (priv: Uint8Array): PublicKeyHex =>
+    delegate(priv, { ownerId: 'throwaway', audience: 'throwaway', abilities: ['execute'], expiresAt: 1 }).issuer
+  const operatorKey = keyOf(OPERATOR_PRIV)
+  const publisherKey = keyOf(PUBLISHER_PRIV)
+  const HOUR = 3_600_000
+
+  let ca: TestCa
+  let server: LoopbackHttps
+  let workdir: string
+  let provider: FabricNode
+  let submitter: FabricNode
+  let nativeCid: CID
+  let wasiCid: CID
+  const running: FabricNode[] = []
+
+  async function startNode(name: string, extra: Partial<FabricNodeOptions>): Promise<FabricNode> {
+    const node = await FabricNode.start({
+      relayAdmission: 'admits-any-peer',
+      startReporting: 'reports-its-own-start',
+      blockstoreDir: join(workdir, name),
+      listen: ['/ip4/127.0.0.1/tcp/0'],
+      trustAnchors: [],
+      ...extra,
+    })
+    running.push(node)
+    return node
+  }
+
+  beforeAll(async () => {
+    ca = await createTestCa('o2 reach grant CA')
+    server = await startLoopbackHttps(await ca.issueLeaf(LEAF_NAMES))
+    workdir = await mkdtemp(join(tmpdir(), 'o2-reach-grant-'))
+    nativeCid = await blockCid(MODULE_FETCHES_ONCE)
+    wasiCid = await blockCid(wasiFetch)
+    ;[provider, submitter] = await Promise.all([
+      startNode('provider', { issuesCertificates: 'issues-without-an-aggregate-budget' }),
+      startNode('submitter', {}),
+    ])
+  }, 60_000)
+
+  afterAll(async () => {
+    await Promise.all(running.splice(0).map((node) => node.stop().catch(() => {})))
+    await server?.close()
+    await rm(workdir, { recursive: true, force: true })
+  })
+
+  /** One reach link from the operator to `nodeKey`, over `hosts`, naming `subject`. */
+  function reachLink(nodeKey: PublicKeyHex, subject: NonNullable<Delegation['subject']>, hosts: readonly string[] = [REACH_HOST]): Delegation {
+    return delegate(OPERATOR_PRIV, {
+      audience: nodeKey,
+      ownerId: operatorKey,
+      abilities: ['reach'],
+      expiresAt: Date.now() + HOUR,
+      hosts,
+      subject,
+    })
+  }
+
+  interface ReachingNode {
+    readonly node: FabricNode
+    /** Every target the node's port was asked to connect to. */
+    readonly targets: (PinnedAddress | null)[]
+  }
+
+  /**
+   * An enrolled node pinned to the publisher, whose reach grants are built from its own key.
+   * `listed` adds 127.0.0.1 to the operator's address listing for the test host; without it,
+   * the pinner refuses the loopback answer (47-GAPS A15).
+   */
+  async function reachingNode(
+    name: string,
+    seedByte: number,
+    chainsFor: (nodeKey: PublicKeyHex) => readonly (readonly Delegation[])[],
+    listed: boolean,
+  ): Promise<ReachingNode> {
+    const dir = join(workdir, name)
+    await mkdir(dir, { recursive: true })
+    const seed = new Uint8Array(SEED_BYTES).fill(seedByte)
+    await writeFile(join(dir, IDENTITY_FILE), seed)
+    const identity = await identityFromSeed(seed)
+    const real = createPinnedHttpsPort({ ca: [ca.pem], tcpPort: server.port })
+    const targets: (PinnedAddress | null)[] = []
+    const node = await startNode(name, {
+      trustAnchors: [publisherKey],
+      enrollment: { userPrivateKey: USER_SEED, providerAddr: provider.multiaddrs[0] ?? '' },
+      reachGrants: {
+        operatorKey,
+        chains: chainsFor(identity.nodeKey),
+        port: (url, init, target) => {
+          targets.push(target)
+          if (target?.address !== '127.0.0.1') {
+            return Promise.reject(new TypeError('fetch failed', { cause: new Error(`harness: no socket to ${target?.address}`) }))
+          }
+          return real(url, init, target)
+        },
+        resolve: async () => [{ address: '127.0.0.1', family: 4 }],
+        ...(listed ? { addresses: { [REACH_HOST]: ['127.0.0.1'] } } : {}),
+      },
+    })
+    expect(node.peerId).toBe(identity.peerId)
+    expect(node.offersNetworkReach).toBe(true)
+    await submitter.dial(node.multiaddrs[0] ?? '')
+    return { node, targets }
+  }
+
+  /** A public task for `module`, whose record the publisher signed declaring `hosts`. */
+  async function declaringTask(node: FabricNode, module: Uint8Array<ArrayBuffer>, hosts: readonly string[] = [REACH_HOST]): Promise<Task> {
+    const moduleCid = await node.store.put(module)
+    const inputCid = await node.store.put(new Uint8Array([0xa0]) as Uint8Array<ArrayBuffer>)
+    const moduleRecord = signName(PUBLISHER_PRIV, {
+      name: 'cap02-reaches',
+      cid: moduleCid,
+      version: 1,
+      expiresAt: Date.now() + HOUR,
+      wantsNetworkReach: true,
+      wantedHosts: hosts,
+    })
+    return { moduleCid, inputCid, partitionIndex: 0, partitionCount: 1, label: 'public', moduleRecord }
+  }
+
+  const overRpc = (node: FabricNode, task: Task): Promise<ExecutionOutcome> =>
+    new RemoteExecutor(node.peerId, submitter.rpc, 'dispatches-unauthenticated').execute(task)
+
+  const fetchEntries = (node: FabricNode): readonly { to: string; bytes: number }[] =>
+    node.egress.manifest.entries.filter((entry) => entry.to.startsWith('https://'))
+
+  it('runs a declared and granted public task: it reaches the HTTPS host, and the request is in the manifest', async () => {
+    const { node, targets } = await reachingNode(
+      'granted',
+      0xc8,
+      (nodeKey) => [[reachLink(nodeKey, { moduleCid: nativeCid.toString() })]],
+      true,
+    )
+    const task = await declaringTask(node, MODULE_FETCHES_ONCE)
+    expect(task.moduleCid.toString()).toBe(nativeCid.toString())
+    const before = server.requests.length
+
+    const outcome = await overRpc(node, task)
+    expect(outcome.ok, outcome.ok ? '' : outcome.reason).toBe(true)
+    if (!outcome.ok) return
+    const output = outcome.output as { status: number; body: Uint8Array }
+    expect(output.status).toBe(200)
+    expect(new TextDecoder().decode(output.body)).toBe('reached /one')
+
+    expect(server.requests.slice(before)).toEqual([
+      { method: 'GET', path: '/one', host: REACH_HOST, body: new Uint8Array() },
+    ])
+    expect(targets).toEqual([{ address: '127.0.0.1', family: 4 }])
+    expect(fetchEntries(node)).toEqual([{ to: `https://${REACH_HOST}`, bytes: bareRequestBytes('GET', `https://${REACH_HOST}/one`) }])
+    const granted = node.reachLog.filter((line) => line.startsWith('reach granted'))
+    expect(granted.length).toBe(1)
+    expect(granted[0]).toContain(`module=${nativeCid.toString()}`)
+    expect(granted[0]).toContain(`hosts=${REACH_HOST}`)
+    expect(node.reachLog.some((line) => line.startsWith(`fetch answered host=${REACH_HOST}`))).toBe(true)
+  }, 60_000)
+
+  it('runs a granted WASI guest through the same service: the WASI arm fetches by the same session store', async () => {
+    const { node, targets } = await reachingNode(
+      'granted-wasi',
+      0xc9,
+      // Two chains: the first covers the native module only, so the WASI task is granted by the
+      // second, and the first chain's failure for it is not a refusal.
+      (nodeKey) => [
+        [reachLink(nodeKey, { moduleCid: nativeCid.toString() })],
+        [reachLink(nodeKey, { publisher: publisherKey })],
+      ],
+      true,
+    )
+    const task = await declaringTask(node, wasiFetch)
+    expect(task.moduleCid.toString()).toBe(wasiCid.toString())
+    const before = server.requests.length
+
+    const outcome = await overRpc(node, task)
+    expect(outcome.ok, outcome.ok ? '' : outcome.reason).toBe(true)
+    const seen = server.requests.slice(before)
+    expect(seen.map((request) => [request.method, request.path, request.host])).toEqual([['GET', '/wasi', REACH_HOST]])
+    // The WASI fixture's body: eight entropy bytes, the pinned clock, one byte of stdin.
+    expect(seen[0]?.body.byteLength).toBe(17)
+    expect(targets).toEqual([{ address: '127.0.0.1', family: 4 }])
+    expect(fetchEntries(node).map((entry) => entry.to)).toEqual([`https://${REACH_HOST}`])
+    expect(node.reachLog.find((line) => line.startsWith('reach granted'))).toContain('grant=chain 1 ')
+  }, 60_000)
+
+  it('refuses the same task on a node whose grants cover nothing: the requestor reads only not-granted, the log reads why', async () => {
+    const { node, targets } = await reachingNode('ungranted', 0xce, () => [], true)
+    const task = await declaringTask(node, MODULE_FETCHES_ONCE)
+    const before = server.requests.length
+
+    const outcome = await overRpc(node, task)
+    expect(outcome.ok).toBe(false)
+    if (outcome.ok) return
+    expect(outcome.reason).toBe(`network reach not granted on ${node.peerId}`)
+    expect(outcome.reason).not.toContain(REACH_HOST)
+    expect(outcome.reason).not.toContain(operatorKey)
+    expect(server.requests.length).toBe(before)
+    expect(targets).toEqual([])
+    expect(fetchEntries(node)).toEqual([])
+    const last = node.reachLog.at(-1) ?? ''
+    expect(last).toContain('reach refused (not-granted)')
+    expect(last).toContain(`module=${nativeCid.toString()}`)
+    expect(last).toContain('no reach chain is configured on this node')
+  }, 60_000)
+
+  it('[47-GAPS A15] refuses through a real node a granted name whose resolver answers a private address, with nothing in the manifest', async () => {
+    const { node, targets } = await reachingNode(
+      'private-answer',
+      0xcf,
+      (nodeKey) => [[reachLink(nodeKey, { moduleCid: nativeCid.toString() })]],
+      false,
+    )
+    const task = await declaringTask(node, MODULE_FETCHES_ONCE)
+    const before = server.requests.length
+
+    const outcome = await overRpc(node, task)
+    expect(outcome.ok).toBe(false)
+    if (outcome.ok) return
+    expect(outcome.reason).toContain(`network reach not granted on ${node.peerId}`)
+    expect(outcome.reason).not.toContain('127.0.0.1')
+    expect(server.requests.length).toBe(before)
+    expect(targets).toEqual([])
+    expect(fetchEntries(node)).toEqual([])
+    // The grant was made; the address was refused at the service, and the operator reads both.
+    expect(node.reachLog.some((line) => line.startsWith('reach granted'))).toBe(true)
+    const refused = node.reachLog.find((line) => line.startsWith('fetch refused (address-not-allowed)')) ?? ''
+    expect(refused).toContain(`host=${REACH_HOST}`)
+    expect(refused).toContain('address=127.0.0.1')
+  }, 60_000)
+
+  it('bounds the node-level reach log at REACH_LOG_LIMIT, on a node with a fetch service and on one without', async () => {
+    const { node } = await reachingNode('log-bound', 0xd0, () => [], true)
+    const task = await declaringTask(node, MODULE_FETCHES_ONCE)
+    const dispatches = REACH_LOG_LIMIT + 6
+    for (let i = 0; i < dispatches; i++) {
+      const outcome = await node.executor.execute(task)
+      expect(outcome.ok).toBe(false)
+    }
+    expect(node.reachLog.length).toBe(REACH_LOG_LIMIT)
+    expect(node.reachLog.every((line) => line.startsWith('reach refused (not-granted)'))).toBe(true)
+
+    // A node pinned to the publisher with no reach grants has no fetch service, so its adapter
+    // refuses `reach-not-offered` into the node's own ring, under the same bound.
+    const bare = await startNode('log-bound-no-service', { trustAnchors: [publisherKey] })
+    expect(bare.offersNetworkReach).toBe(false)
+    const unserved = await declaringTask(bare, MODULE_FETCHES_ONCE)
+    for (let i = 0; i < dispatches; i++) {
+      const outcome = await bare.executor.execute(unserved)
+      expect(outcome.ok).toBe(false)
+      if (!outcome.ok) expect(outcome.reason).toContain('(no-reach-grants: ')
+    }
+    expect(bare.reachLog.length).toBe(REACH_LOG_LIMIT)
+    expect(bare.reachLog.every((line) => line.startsWith('reach refused (reach-not-offered)'))).toBe(true)
+  }, 120_000)
 })

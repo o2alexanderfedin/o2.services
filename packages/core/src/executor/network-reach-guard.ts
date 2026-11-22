@@ -34,7 +34,7 @@
  * would only compose onto one of them.
  *
  * **Reading `task.moduleRecord.wantsNetworkReach` before it is verified is
- * safe only because this phase refuses and never grants.** Nothing below calls
+ * safe only because this guard refuses and never grants.** Nothing below calls
  * `provenance.resolver.accept` or any other verification — it reads a field off
  * whatever record the dispatcher attached to the task, unverified, and acts on it.
  * A forged declaration refuses its own forger, and lying in it wins nothing, because
@@ -44,6 +44,17 @@
  * a grant must never be made at a point that reads an unverified record
  * — a grant is exactly the direction in which an unverified read can be turned into
  * a bypass, and refusal is the one direction in which it cannot.
+ *
+ * **That grant decision now exists (CAP-02, plan 47-13), and it honours the argument
+ * above by where it sits, not by anything in this file.** `reach-grant.ts`'s
+ * `grantNetworkReach` is composed INSIDE `guardModuleProvenance` on the signed branch
+ * of each factory's `provenance` ternary, so it reads the field only from a record the
+ * resolver has accepted and whose CID matches the task. This guard still reads the
+ * unverified field, still only refuses, and is unchanged. On a node that runs unsigned
+ * artifacts the ternary composes `refuseDeclaredReach` instead, which refuses every
+ * declaring task, so no grant is reachable there. The refusal arms below beyond the
+ * first are the grant adapter's; they live in this union so one exhaustive pair of
+ * describe functions covers every network-reach refusal a node can give.
  *
  * The ordering is the entire "before instantiation" claim, restated for this
  * guard's own subject: `inner.execute` for a real `WasmExecutor` is what reaches
@@ -56,22 +67,92 @@
 
 import type { ExecutionOutcome, Executor, Task } from '../ports.ts'
 
+/**
+ * Why a node that verifies modules still cannot grant reach: it was given no reach grants,
+ * it runs unsigned artifacts (so there is no verified record to grant from), or it holds no
+ * certificate and so signs nothing a requestor could name it by. A capability mismatch, named.
+ */
+export type ReachNotOfferedWhy = 'no-reach-grants' | 'unsigned-artifacts' | 'signs-nothing'
+
 /** Why a task was refused for the module's declared reach. */
-export type NetworkReachRefusal = {
-  readonly kind: 'declared-against-sovereign'
-  readonly moduleCid: string
-  readonly label: 'sovereign'
+export type NetworkReachRefusal =
+  | {
+      readonly kind: 'declared-against-sovereign'
+      readonly moduleCid: string
+      readonly label: 'sovereign'
+    }
+  /** CAP-02: a grant applies only to a task labelled public; an absent label is never public. */
+  | { readonly kind: 'not-public'; readonly moduleCid: string; readonly label: 'sovereign' | 'absent' }
+  /** CAP-02: this node offers no network reach at all. */
+  | { readonly kind: 'reach-not-offered'; readonly moduleCid: string; readonly why: ReachNotOfferedWhy }
+  /**
+   * CAP-02: no configured chain grants this module a non-empty effective set. `reasons` are
+   * the operator's (one per chain) and never reach the requestor.
+   */
+  | {
+      readonly kind: 'not-granted'
+      readonly moduleCid: string
+      readonly nodeId: string
+      readonly reasons: readonly string[]
+    }
+
+/** `text` with every character outside printable ASCII replaced by `?`. */
+export function printableAscii(text: string): string {
+  return text.replace(/[^\x20-\x7e]/g, '?')
+}
+
+const NOT_OFFERED: Readonly<Record<ReachNotOfferedWhy, string>> = {
+  'no-reach-grants': 'it was configured with no reach grants',
+  'unsigned-artifacts': 'it runs unsigned artifacts, so it has no verified record to grant from',
+  'signs-nothing': 'it holds no certificate, so it signs nothing',
 }
 
 /**
- * Exhaustive by construction, with no `default` arm — the shape
- * `describeModuleRefusal` already uses, so a second variant is a compile error
- * rather than a silent fallthrough into wording nobody wrote.
+ * What the requestor reads. Exhaustive by construction, with no `default` arm — the shape
+ * `describeModuleRefusal` already uses, so a new variant is a compile error rather than a
+ * silent fallthrough into wording nobody wrote.
+ *
+ * The `not-granted` arm says only that reach was not granted, in the fetch service's exact
+ * words, so the text is no oracle for the operator's grants: it names no host, no
+ * delegation and no key. Every arm added by CAP-02 is ASCII-only, because the egress tap
+ * scans a reply byte for byte against registered payloads.
  */
 export function describeNetworkReachRefusal(refusal: NetworkReachRefusal): string {
   switch (refusal.kind) {
     case 'declared-against-sovereign':
       return `module ${refusal.moduleCid} declares network reach (wantsNetworkReach), and the task is labelled sovereign — a module that wants the internet cannot run against sovereign data`
+    case 'not-public':
+      return (
+        `module ${printableAscii(refusal.moduleCid)} declares network reach, and the task is ` +
+        (refusal.label === 'absent' ? 'not labelled' : 'labelled sovereign') +
+        ': network reach is granted only to a task labelled public'
+      )
+    case 'reach-not-offered':
+      return (
+        `module ${printableAscii(refusal.moduleCid)} declares network reach, and this node does not offer it ` +
+        `(${refusal.why}: ${NOT_OFFERED[refusal.why]}): capability mismatch`
+      )
+    case 'not-granted':
+      return `network reach not granted on ${printableAscii(refusal.nodeId)}`
+  }
+}
+
+/**
+ * What the operator's reach log reads: the arm, the module and, for `not-granted`, every
+ * chain's own reason (which chain, which link, which host). Exhaustive, no `default` arm,
+ * ASCII-only.
+ */
+export function describeNetworkReachRefusalForOperator(refusal: NetworkReachRefusal): string {
+  const head = `reach refused (${refusal.kind}) module=${printableAscii(refusal.moduleCid)}`
+  switch (refusal.kind) {
+    case 'declared-against-sovereign':
+      return `${head} label=sovereign`
+    case 'not-public':
+      return `${head} label=${refusal.label}`
+    case 'reach-not-offered':
+      return `${head} why=${refusal.why}`
+    case 'not-granted':
+      return `${head} node=${printableAscii(refusal.nodeId)}: ${refusal.reasons.map(printableAscii).join('; ')}`
   }
 }
 
