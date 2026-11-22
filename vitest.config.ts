@@ -1225,8 +1225,17 @@ const NODE_MEASUREMENT = {
    * this field keeps counting what it measured: the `packages/**` node-environment specs, in
    * `node` and `agents` together. `slow-specs.node.test.ts` models it the same way. No span
    * was retaken for the move: a file's own cost does not change with the lane it runs in.
+   *
+   * ## 2026-11-22 (Phase 47, plan 12, CAP-04): 279 -> 280, and `tests` again does NOT follow
+   *
+   * `packages/net/src/fetch-service.test.ts` arrives with 31 cases: every refusal arm of the one
+   * fetch service before its port, the audience split, the response cap at its boundary.
+   * Measured by collection: `npx vitest list --project node --filesOnly` read 251 before the
+   * file existed and 252 with it, and the sorted diff is exactly this one path (the `agents`
+   * project's 31 are unchanged, so the two-project figure moves by the same one). `tests`
+   * stays at 4055 for the reason 47-01 gives above.
    */
-  files: 279,
+  files: 280,
   tests: 4055,
   /**
    * Sum of the per-file costs the table below records, over **every** file of **both**
@@ -1775,8 +1784,15 @@ const NODE_MEASUREMENT = {
    * file and `279 - 84 = 195`. Measured by collection as well:
    * `O2_UNIT_ONLY=1 npx vitest list --project node --filesOnly` reads 195 with this row in
    * place, the new file absent from the list.
+   *
+   * **`unitFiles` 195 -> 196 on 2026-11-22 (Phase 47, plan 12, CAP-04).** The same arrival the
+   * `files` note above describes, `fetch-service.test.ts`. It joins the unit set: solo, three
+   * runs back to back, vitest `Duration` 868, 864 and 946 ms, `real` 1.89, 1.91 and 2.09 s,
+   * `(user+sys)/real` 1.30, 1.25 and 1.16, machine load averages 15 to 20 on 32 cores. Measured
+   * by collection: `O2_UNIT_ONLY=1 npx vitest list --project node --filesOnly` went 197 -> 198
+   * with this one path added.
    */
-  unitFiles: 195,
+  unitFiles: 196,
   unitTests: 3280,
   // 10.24 s against the 2026-08-25 layer's 6.95 s, on the same contended host as the
   // run above and for the same reason — a fast loop is where a foreign core shows most.
