@@ -308,6 +308,28 @@ the combination.
 Select a project explicitly (`vitest run --project node`). A bare path filter fans
 out across all five and is far slower than it looks.
 
+**The `e2e` lane needs `turnserver` (coturn) on `PATH`.** `turn-end-to-end` and
+`turn-fallback` start a loopback coturn and fail, not skip, when it is absent. With
+Homebrew: `brew install coturn`. With no Homebrew, build it from source into a
+private prefix, and install nothing system-wide (done on 2026-11-21 with coturn
+4.19.2, OpenSSL 4.1.0 and libevent 2.1.13-stable):
+
+```bash
+PREFIX=$HOME/.local/coturn        # any directory you own
+# OpenSSL (release tarball from github.com/openssl/openssl/releases)
+./Configure --prefix=$PREFIX --openssldir=$PREFIX/ssl --libdir=lib no-shared no-tests \
+  && make -j8 && make install_sw
+# libevent (release tarball from github.com/libevent/libevent/releases)
+PKG_CONFIG_PATH=$PREFIX/lib/pkgconfig CPPFLAGS=-I$PREFIX/include LDFLAGS=-L$PREFIX/lib \
+  ./configure --prefix=$PREFIX --disable-shared --disable-samples && make -j8 && make install
+# coturn (tag tarball from github.com/coturn/coturn/releases)
+PKG_CONFIG_PATH=$PREFIX/lib/pkgconfig CPPFLAGS=-I$PREFIX/include LDFLAGS=-L$PREFIX/lib \
+  ./configure --prefix=$PREFIX && make -j8 && make install
+PATH=$PREFIX/bin:$PATH npx vitest run --project e2e
+```
+
+The lane is green only while that prefix is on `PATH` for the run.
+
 Multi-node tests come in three shapes: in-process over a memory transport for
 determinism, real OS processes spawned via `spawn(process.execPath, …)` for
 genuine cross-process behaviour, and Playwright browser contexts for real WebRTC.

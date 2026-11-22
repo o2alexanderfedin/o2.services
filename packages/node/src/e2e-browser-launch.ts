@@ -257,9 +257,19 @@ export const HERMETIC_PROXY = {
  *
  * ## The fence
  *
- * `--listening-ip=127.0.0.1 --relay-ip=127.0.0.1`, a fresh port per run, `--no-tls --no-dtls
- * --no-cli`, and a secret generated per run with `randomBytes` that is never written to a
- * tracked file. **A coturn bound to a LAN address is an open relay on somebody's network.**
+ * `--listening-ip=127.0.0.1 --relay-ip=127.0.0.1`, a fresh port per run, `--no-tls --no-cli`,
+ * and a secret generated per run with `randomBytes` that is never written to a tracked file.
+ * **A coturn bound to a LAN address is an open relay on somebody's network.**
+ *
+ * **AMENDED 2026-11-21: `--no-dtls` is gone from the argument list.** coturn 4.18.0 removed
+ * the option (`src/apps/relay/mainrelay.c` names `"no-dtls"` once at tag 4.17.2 and not at
+ * 4.18.0 or 4.19.0), and 4.19.2 refuses it: `turnserver: unrecognized option '--no-dtls'`,
+ * then the usage text, and the harness timed out waiting for a listener. Homebrew's stable
+ * coturn is 4.19.2 on that date, so the install line below produced that red too. Nothing is
+ * lost from the fence: since 4.17.0 coturn starts DTLS listeners only when `--dtls` is given
+ * (ChangeLog #2026), so the flag was already a no-op on the 4.17.2 measured above. Probed on
+ * 4.19.2 with the remaining arguments: one `UDP listener opened`, no DTLS listener, and the
+ * `ALLOCATE processed, success` and `error 401` lines in the form the readers below match.
  */
 
 export interface CoturnHarness {
@@ -307,7 +317,7 @@ export async function startCoturn(options: { readonly port?: number } = {}): Pro
       '--relay-ip=127.0.0.1',
       `--listening-port=${String(port)}`,
       '--no-tls',
-      '--no-dtls',
+      // No `--no-dtls`: coturn >= 4.18 refuses it, and DTLS is off unless `--dtls` is given.
       '--no-cli',
       // The scheme under test: a username carrying its own expiry, HMAC'd with a shared secret.
       '--use-auth-secret',
@@ -347,7 +357,9 @@ export async function startCoturn(options: { readonly port?: number } = {}): Pro
             `could not start 'turnserver': ${String(spawnError)}\n` +
               `coturn is REQUIRED by this spec and a skip would be a vacuous green. Install it:\n` +
               `  brew install coturn\n` +
-              `(verified 2026-09-02 as coturn 4.17.2, bottled.)`,
+              `or, with no Homebrew, build it from source into a prefix and put <prefix>/bin on\n` +
+              `PATH (README.md, Testing). Verified as coturn 4.17.2 (2026-09-02) and 4.19.2\n` +
+              `(2026-11-21, built from source).`,
           ),
         )
         return
