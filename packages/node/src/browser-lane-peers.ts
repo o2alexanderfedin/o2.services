@@ -150,10 +150,17 @@ export async function stopLanePeers(ids: readonly string[]): Promise<void> {
       if (peer === undefined) return
       held.delete(id)
       await peer.node.stop().catch(() => {})
-      // Retried, because measured: a plant run raised `ENOTEMPTY ... rmdir '<dir>/.datastore'`
-      // from this line on webkit, with a write still landing after `stop` resolved. The same
-      // teardown race 47-GAPS A14 records for `sovereign-at-rest`; `rm` retries ENOTEMPTY itself.
-      await rm(peer.dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+      // No retry. A plant run on webkit (47-gaps-2) raised `ENOTEMPTY ... rmdir
+      // '<dir>/.datastore'` here, and this line retried it. The writer was libp2p's address
+      // manager, whose debounced `/peers/<self>` write lands about 1000 ms after `stop()`
+      // began. Since c92151e7 `FabricNode.stop()` closes the datastore it created, so that
+      // write is refused and nothing reaches this directory after `stop()` resolves. Measured
+      // on these peers, 2026-11-21, two writes per pair after `stop()` resolved: all refused,
+      // quiet and with 64 disk writers running; with the close planted out, all of them went
+      // to the directory (here after `rm` had finished, so `ENOENT`; during `rm` it is the
+      // `ENOTEMPTY` above). 47-GAPS-4-REPORT.md, A14. A retry here would hide a regression of
+      // that close; `datastore-persistence.node.test.ts`'s 47-GAPS A14 case goes red without it.
+      await rm(peer.dir, { recursive: true, force: true })
     }),
   )
 }
