@@ -1032,9 +1032,23 @@ describe('CHURN-02 / criterion 3 — a straggler is duplicated mid-run across re
      * how many nodes their owner has, and nothing else.
      *
      * The **thaw** is an event and not an interval: the frozen processes are resumed the
-     * moment any duplicate's own `execute` resolves. It is why no delay constant appears
-     * anywhere in this file. **It cannot fail to fire**: the paired owner's spare is never
-     * frozen, so its duplicate always lands on a running process.
+     * moment the **last of the two expected duplicates** — the tracked public shard's and the
+     * paired shard's — has settled. It is why no delay constant appears anywhere in this
+     * file. Neither duplicate lands on a frozen process (the public target and the paired
+     * owner's spare are never frozen), so in a run that duplicates both it always fires.
+     *
+     * **It fired on the FIRST duplicate until 2026-11-21, and that was a race in this
+     * fixture** (47-GAPS A14). Two node lanes went red with `no duplicate was dispatched …
+     * the frozen public dispatch ran 455ms against a threshold of 363ms`. What both runs'
+     * printed lines read: `dispatches 23 against 22 shards`, so one duplicate, and the shard
+     * list shows it on the tracked public shard; `frozen-to-released` 415 ms and 527 ms;
+     * the paired-owner shard settled at 420 ms and 460 ms, unduplicated. Read from that,
+     * not observed directly: the public duplicate answered, the thaw released the paired
+     * owner's frozen node, and that node answered before the scheduler judged the paired
+     * shard a straggler. When the paired shard was judged was not recorded. The assertion
+     * after the thaw check below holds the order without load: the thaw is decided no
+     * earlier than both expected duplicates settled, which the first-duplicate thaw breaks
+     * on any host, because the two duplicates never settle at the same instant.
      */
     const log: Dispatch[] = []
     const frozen = [victim, paired[0], solo]
@@ -1071,6 +1085,11 @@ describe('CHURN-02 / criterion 3 — a straggler is duplicated mid-run across re
       })()
     }
 
+    /** The shards whose duplicates the assertions below require; see the thaw note above. */
+    const EXPECTED_DUPLICATES = [trackedIndex, PAIRED_INDEX] as const
+    const duplicateSettled = (partition: number): boolean =>
+      log.some((d) => d.duplicate && d.partitionIndex === partition && d.settledAt !== null)
+
     const armed: readonly Executor[] = everyAgent.map((agent) => {
       const inner = new RemoteExecutor(agent.peerId, requestor.rpc, chainSupplierFor(agent.peerId))
       return {
@@ -1092,7 +1111,7 @@ describe('CHURN-02 / criterion 3 — a straggler is duplicated mid-run across re
             return await inner.execute(task)
           } finally {
             record.settledAt = performance.now()
-            if (duplicate) thaw()
+            if (duplicate && EXPECTED_DUPLICATES.every(duplicateSettled)) thaw()
           }
         },
       }
@@ -1217,6 +1236,14 @@ describe('CHURN-02 / criterion 3 — a straggler is duplicated mid-run across re
     // The event-driven thaw fired, which is a *consequence* of a duplicate having answered
     // rather than an independent fact — see the note beside the freeze assertion above.
     expect(thawedAt).not.toBeNull()
+    // 47-GAPS A14: the thaw waited for BOTH expected duplicates, so neither shard's frozen
+    // primary was released before its own duplicate had answered. See the thaw note.
+    const expectedSettles = [trackedDuplicate.settledAt, pairedDuplicate.settledAt]
+    expect(
+      thawedAt !== null && expectedSettles.every((at) => at !== null && at <= (thawedAt as number)),
+      `the thaw was decided at ${String(thawedAt === null ? null : Math.round(thawedAt))}, and ` +
+        `the expected duplicates settled at ${expectedSettles.map((at) => (at === null ? 'never' : Math.round(at))).join(' and ')}`,
+    ).toBe(true)
 
     // ---- (2) The job reports the same events, and names the nodes placement did not pick.
     const tracked = on.shards[trackedIndex] as ShardResult
@@ -1228,9 +1255,10 @@ describe('CHURN-02 / criterion 3 — a straggler is duplicated mid-run across re
 
     // ---- (3) The first result won, whichever copy produced it, and it is correct. ----
     //
-    // **Which copy won is deliberately not asserted.** The thaw fires when the first
-    // duplicate anywhere in the job answers, so the frozen primary is racing its own
-    // duplicate from that instant and either may arrive first. What matters is that the
+    // **Which copy won is deliberately not asserted.** Since 2026-11-21 the thaw fires once
+    // both expected duplicates have settled, so on this fixture the duplicate arrives first;
+    // but the claim is not about which copy, and a scheduler that took the primary's answer
+    // when it came first would be equally right. What matters is that the
     // race was settled by an answer and that the answer is the one the off arm produced —
     // both copies compute the same pure function of the same content-addressed input, which
     // is `speculation.ts`'s whole argument for why a loser is harmless.
