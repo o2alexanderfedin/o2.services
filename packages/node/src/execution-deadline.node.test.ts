@@ -89,8 +89,8 @@ it('SCHED-06 — a module that never returns is failed by the deadline, and the 
    * server pulls both over the wire — the same route any peer's module arrives by.
    */
   const execOnce = async (
-    moduleBytes: Uint8Array,
-    inputBytes: Uint8Array,
+    moduleBytes: Uint8Array<ArrayBuffer>,
+    inputBytes: Uint8Array<ArrayBuffer>,
   ): Promise<{ reply: ReturnType<typeof parseResponse>; ms: number }> => {
     const moduleCid = await client.store.put(moduleBytes)
     const inputCid = await client.store.put(inputBytes)
