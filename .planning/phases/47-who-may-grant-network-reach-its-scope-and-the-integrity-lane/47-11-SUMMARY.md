@@ -18,11 +18,11 @@ affects:
   - "47-13 (the grant adapter: FetchSessions is still off the barrel; it must add the value export and pass the store to WasiExecutor in both factories, fabric-node.ts:3001 and browser-node.ts:2618)"
   - "47-25 (barrel audit: list below)"
 actuals:
-  size_chars_over_4: 7488  # added lines under packages/ over 1ceb050b..24768968 (29953 chars)
+  size_chars_over_4: 8468  # added lines under packages/ over 1ceb050b..6c9436b7 (33874 chars)
   tasks: 2
-  commits: 3  # 2 task commits and 1 census fix; this file's docs commit is not counted
+  commits: 4  # 2 task commits, 1 census fix, 1 gap fix; the docs commits are not counted
 plan_head_before: 1ceb050b8012f99a9e947867d951265b48c7c300
-plan_head_after: 24768968
+plan_head_after: 6c9436b793d277bbedbbd2ef0e2b5fd325a93189
 tech-stack:
   added: []
   patterns:
@@ -38,13 +38,15 @@ key-files:
     - packages/aot/src/fixtures/wasi-fixture-bytes.ts
     - packages/aot/src/fixtures/wasi-fixtures.node.test.ts
     - packages/aot/scripts/compile-wasi-fixture.mjs
+    - packages/aot/src/abi-router.ts
+    - packages/aot/src/abi-router.test.ts
     - packages/core/src/index.ts
     - packages/node/src/reachability.node.test.ts
 decisions:
   - "FetchSessions stays OFF the barrel. The guard's first run named core/FetchSessions: the census classifies by declaration flags (reachability.ts classify), so a class is callable even on an `export type` line. 47-13 adds the value export with its first production construction and does not own a register file, so a row written here would go stale in a commit that cannot fix it. The aot option is typed NonNullable<WasmExecutorOptions['fetchSessions']>"
   - "The WASI arm reuses answerFetch from wasm.ts rather than repeating its failure texts, so four barrel functions were added beyond the plan's three (Rule 3)"
   - "A task without a session is offered an empty `o2` namespace, so the engine names `fetch` in the link error. Without it V8 names only the namespace (P2 below)"
-  - "The fixture fills its request body from random_get and clock_time_get before it fetches, so a replay that did not restart the entropy stream would send other bytes (advisor). The plan's fixture read nothing before the fetch, which would have left the determinism must-have untested"
+  - "Before it fetches, the fixture fills its request body from random_get, clock_time_get and one byte of stdin, and writes its output's first byte. So a replay that did not rebuild the entropy stream, the stdin cursor or the stdout sink, or that read a moving clock, fails a case. The plan's fixture read nothing before the fetch, which would have left the determinism must-have untested"
 requirements-completed: []
 ---
 
@@ -59,7 +61,7 @@ verdict and core's answering step. Without a session the module fails at instant
 ## Performance
 
 - Started 2026-11-22T22:10:23Z, finished 2026-11-22T22:28:30Z (UTC)
-- 2 tasks, 2 task commits and 1 census fix, 10 files
+- 2 tasks, 2 task commits, 1 census fix and 1 gap fix, 12 files
 
 ## Accomplishments
 
@@ -71,8 +73,9 @@ verdict and core's answering step. Without a session the module fails at instant
   unchanged. A pending fetch goes through `answerFetch`.
   Through a session, `wasiFetch` gives ok, its output is the session's response, the session
   is asked once with `{url: 'https://reach.o2.test/wasi', method: 'GET', headers: {}, body}`
-  where `body` = 8 bytes of `seededStream(taskSeed(task))` + `FIXED_REALTIME_NANOS` LE,
-  compile ran once and instantiate twice, and `hostCalls` is 6. `execMs` is 10 + 3 from an
+  where `body` = 8 bytes of `seededStream(taskSeed(task))` + `FIXED_REALTIME_NANOS` LE
+  (+ one byte of stdin since `6c9436b7`). Compile ran once and instantiate twice. `hostCalls`
+  was 6, and is 8 since `6c9436b7`. `execMs` is 10 + 3 from an
   injected clock, and the session wait is left out. Two shards of one job send different
   bodies. With no session, or with a session on an equal but different task object, the run
   fails `instantiation-failed`, and the text names `fetch`.
@@ -86,6 +89,16 @@ verdict and core's answering step. Without a session the module fails at instant
   `core/buildFetchImports` and `core/fetchRunVerdict`. Every production call to them is inside
   `WasmExecutor.runOnce` or `WasiExecutor.runOnce`, which is the door the 2026-09-30 note
   names. I added both, with a dated note.
+- **Gap fix, `6c9436b7`.** I ran the browser lane over all of `packages/aot`, not over one file
+  (advisor). It was red on Firefox, in `abi-router.test.ts > costs the same in the other
+  direction`: `expected 'instantiation failed: import object f...' to contain 'o2'`. The
+  received text was `import object field 'input_len' is not a Function`. The empty `o2` that
+  this plan offers to every WASI task changes the text: Firefox names only the missing field.
+  The case now asserts `input_len`, which all three engines contain. Under V8 the measured text is
+  `Import #0 "o2" "input_len": function import requires a callable`, and the `abi-router.ts`
+  docblock records it. The same commit extends `wasi-fetch.wat`: it reads one byte of stdin
+  into the body and writes `0x81` to stdout before it fetches, so stdout is `[response]`.
+  It also replaces the guessed paths in the `reachability.node.test.ts` note with traced ones.
 
 ## The guard's first run (Task 1, with every barrel line in place, before any register edit)
 
@@ -112,20 +125,27 @@ Verbatim:
 
 ## Barrel exports for 47-25
 
-| export | kind | guard (Task 1 run) |
-|---|---|---|
-| `buildFetchImports` | function | not named. Reached via `WasiExecutor.runOnce` / `WasmExecutor.runOnce`, and through member edges only (ablation list, `24768968`) |
-| `fetchRunVerdict` | function | not named. Same callers and the same member-edge-only path as `buildFetchImports` |
-| `describeGuestFetchRefusal` | function | not named. Callers: `WasiExecutor.runOnce`, `answerFetch`, `WasmExecutor.runOnce`, `WorkerExecutor` |
-| `answerFetch` | function | not named. Callers: `WasiExecutor.run`, `WasmExecutor.execute`, `WorkerExecutor.#fetchFor` |
-| `parseGuestFetchRequest` | function | not named. No aot caller. Callers in core: `buildFetchImports`, `WorkerExecutor` |
-| `encodeGuestFetchResponse` | function | not named. No aot caller. Caller in core: `answerFetch` |
-| `FetchLogEntry` | type, not callable | n/a |
-| `FetchSessions` | **not exported**. Class, callable by the census | named in the first run, then removed. 47-13 exports the value |
+The traced caller of each function comes from a parent-pointer BFS over `buildCallGraph()`
+from its roots. The script was a temporary spec, deleted after the run. **None of the six is
+reached through aot.** `wasi-executor.ts#execute` has no in-edges (port dispatch), and
+`wasi-executor.ts#run` and `#runOnce` are unreached. Each function is reached through core's
+own callers from 47-05 and 47-10:
 
-The callers in this table come from reading the source, except the member-edge-only claim for
-the first two, which the ablation measured. Which non-member path keeps the other four reached
-was not traced.
+| export | kind | guard (Task 1 run) | traced path (callee <= caller <= ... <= root) |
+|---|---|---|---|
+| `buildFetchImports` | function | not named | `wasm.ts#runOnce <= task-run.ts#runReplay <= runTask <= runTaskAndPost <= browser/src/task-executor.worker.ts <= worker-factory.ts <= browser/demo/main.ts`. Member edge (`runOnce`) on the way, so it is on the ablation list |
+| `fetchRunVerdict` | function | not named | same path as `buildFetchImports` |
+| `describeGuestFetchRefusal` | function | not named | `worker-executor.ts#WorkerExecutor <= fabric-node.ts#FabricNode <= bin/agent.ts` |
+| `parseGuestFetchRequest` | function | not named | `worker-executor.ts#WorkerExecutor <= fabric-node.ts#FabricNode <= bin/agent.ts` |
+| `answerFetch` | function | not named | `worker-executor.ts#WorkerExecutor <= fabric-node.ts#FabricNode <= bin/agent.ts` |
+| `encodeGuestFetchResponse` | function | not named | `wasm.ts#answerFetch <= worker-executor.ts#WorkerExecutor <= fabric-node.ts#FabricNode <= bin/agent.ts` |
+| `FetchLogEntry` | type, not callable | n/a | n/a |
+| `FetchSessions` | **not exported**. A class, so the census counts it callable | named in the first run, then taken off the barrel | 47-13 exports the value with its first construction |
+
+The aot package calls `buildFetchImports`, `fetchRunVerdict`, `describeGuestFetchRefusal`
+and `answerFetch` in source. It does not call `parseGuestFetchRequest` or
+`encodeGuestFetchResponse`. The walk attributes a `#private` method's body to its class node,
+so the calls inside `WorkerExecutor`'s private methods land on `WorkerExecutor`.
 
 ## Watched plants
 
@@ -135,13 +155,20 @@ snapshot taken just before it. The command was `npx vitest run --project node pa
 | id | plant | result |
 |---|---|---|
 | P1 | one entropy stream for the whole process (`globalThis`) | EXIT 1, 5 failed: 2 older entropy cases and 3 CAP-04 cases, `not-replay-stable ... request 0`. **Not a reading of the new case alone**, because the older cases catch it too |
-| P1b | one stream per task object, shared across that task's replays | EXIT 1, 4 failed, all CAP-04 (`not-replay-stable`). No older case catches it, so it is the reading for the determinism must-have |
+| P1b | one stream per task object, shared across that task's replays | EXIT 1, 4 failed, all CAP-04 (`not-replay-stable`). No older case catches it, so it is the reading for the entropy half of the must-have. Re-read as P1c on the `6c9436b7` fixture: the same 4 cases, the same text |
 | P2 | `o2` offered only with a session | EXIT 1, 1 failed: the no-session case, `expected 'instantiation failed: WebAssembly.ins...' to contain 'fetch'` |
 | P3 | the `needs-fetch` verdict ignored | EXIT 1, 3 failed: `trap during execution: Symbol(o2.needs-fetch)` |
 | P4 | the `refused` verdict ignored | EXIT 1, 1 failed: the divergence case |
 | P5b | `AbiExecutor` sends WASI modules to native | EXIT 1, 1 failed: the routing case |
 | P6b | the session refusal text replaced | EXIT 1, 1 failed: the refusal case |
 | P7 | one extra `runOnce` after a refusal | EXIT 1, 1 failed: the refusal case, `expected 2 to be 1` |
+| P8 | one stdin per task object (`6c9436b7` fixture) | EXIT 1, 7 failed: 6 CAP-04 cases and one older case (`shards, executes redundantly ... agreement`). The replay finds stdin spent, `guest exited with status 75` |
+| P9 | one stdout sink per task object (`6c9436b7` fixture) | EXIT 1, 3 failed: the tracer and the routing case (`expected [ [ {...} ] ] to strictly equal [ {...} ]`) and the same older case |
+| P10 | a moving realtime clock (`performance.now()`) | EXIT 1, 10 failed: 5 older clock cases and 5 CAP-04 cases. **Not isolated to the new cases**: the older clock cases catch it too. No plant moved the clock only between replays |
+
+P1 to P7 were read on the `e182c3bd`/`e131c675` fixture, and P1c and P8 to P10 on the
+`6c9436b7` fixture. P8 and P9 were first readable on the newer fixture: on the older one, a
+hoisted stdin or stdout would have stayed green, which is why the fixture was extended.
 
 **Two readings were not isolated.** P5 (`return this.#native.execute(task)`) could not be
 undone by the scripted inverse, because that text occurs more than once in `abi-router.ts`.
@@ -162,12 +189,18 @@ P5b and P6b, each alone. The table shows those isolated readings.
 3. **`FetchSessions` is not on the barrel**, though the plan asks for a type export. Reason:
    the decisions entry above. The spec takes the class by relative path
    (`../../core/src/executor/guest-fetch.ts`), as other packages' specs take core fixtures.
+3a. **[Rule 3] `packages/aot/src/abi-router.test.ts` and `abi-router.ts` were edited
+   (`6c9436b7`).** This plan made the converse routing case red on Firefox, and that file is a
+   census of this plan's change in the brief's sense. The assertion moved from the namespace
+   to the missing field, which every engine names. That is a different claim, not a weaker one:
+   the refusal still has to name what is missing.
 4. **[Rule 3] `packages/node/src/reachability.node.test.ts` was edited** (census fix). The brief
    makes a census spec reddened by this plan's change this plan's to fix. The red reading is the
    lane run quoted above. It is the planted-red check, and the case was green after the edit.
 5. **`UNREACHABLE_CEILING` read 122 at HEAD, not 121 as the plan says.** It did not move.
-6. **The fixture differs from the plan's behaviour line.** Its body carries entropy and the
-   clock, and it has a 16-byte body rather than an empty one, for the determinism must-have.
+6. **The fixture differs from the plan's behaviour line.** Its 17-byte body carries entropy,
+   the clock and one byte of stdin. It writes `0x81` before it fetches, so stdout is
+   `[response]` and not the response alone. Both changes serve the determinism must-have.
 7. **`hostCalls` now counts the final run's `o2` calls as well.** This follows the native arm.
    The `WasiRunOutcome.hostCalls` docblock says so. A task without a session counts as before,
    because the empty `o2` adds no calls.
@@ -179,35 +212,39 @@ P5b and P6b, each alone. The table shows those isolated readings.
   `browser-node.ts:2618`). That wiring is 47-13's.
 - **No register row was written.** So the must-have "a `HIDDEN_BY_DISPATCH` row ... or an
   `OPEN_FINDINGS` row" holds vacuously: the guard named none of the plan's three functions.
-- **The WASI arm is not on a compute thread.** `WasiExecutor` runs inline. There is no
-  WASI `runTask` path, so a WASI guest's replay is not exercised on a Worker. This was not in
-  this plan's scope, and no plan of this phase that I read schedules it. I record it here and
-  did not add a `47-GAPS.md` row, because whether WASI runs on the worker tier at all is a
-  design question, not a defect in these files.
-- **P1's reading is not isolated** (see the table). P1b is.
+- **The WASI arm is not on a compute thread.** `WasiExecutor` runs inline, so a WASI guest's
+  replay never runs on a Worker. This is a recorded standing limit, not a gap of this plan:
+  `fabric-node.ts:2972-2986` says the WASI arm runs inline, that the per-task deadline does
+  not bound it, and that closing this means moving the ABI choice into `runTask`. That move
+  is blocked by `@o2/core`'s purity rule. `browser-node.ts` carries the same note. The
+  session wait does not hold the thread, because `answerFetch` is awaited between runs.
+- **P1's and P10's readings are not isolated** (see the table). P1b/P1c are. For the clock,
+  no plant moves it only between replays.
 
 ## Test lanes
 
-- `npm run typecheck` EXIT 0 after each of the three commits, read directly.
+- `npm run typecheck` EXIT 0 after each of the four code commits, read directly.
 - Task 1 verify (wasi-executor, mutation-guard, reachability-guard, `--reporter=verbose`):
   EXIT 0, 384 tests, and the CAP-04 describe title printed.
 - Task 2 verify (+ wasi-fixtures, abi-router): EXIT 0, 441 tests.
 - Browser `wasi-executor.test.ts`: EXIT 0. 140 tests each on chromium, firefox and webkit,
   420 in all. At Task 1 it was 137 each, and the no-session text named `fetch` on all three
   engines.
-- **Full node lane after the final code commit (`24768968`):**
+- **Browser, all of `packages/aot`:** at `24768968` it gave EXIT 1, with 1 failed on Firefox
+  (`abi-router.test.ts`, above). At `6c9436b7` it gave **EXIT 0**: 678 passed, 9 skipped (687).
+- **Full node lane after the final code commit (`6c9436b7`):**
   `/usr/bin/time -p npx vitest run --project node` gave **EXIT 0**: 247 passed / 4 skipped
-  (251 files), 4070 tests passed, 38 skipped. real 76.37, user 661.57, sys 158.15,
-  `(user+sys)/real` 10.73. The host-conditions reporter read load/core 0.62 before and 1.10
+  (251 files), 4070 tests passed, 38 skipped. real 67.96, user 652.52, sys 150.31,
+  `(user+sys)/real` 11.81. The host-conditions reporter read load/core 0.47 before and 1.21
   after ("quiet").
-  The previous run, at `e131c675`, gave EXIT 1 with one red file, the census case fixed in
-  `24768968`: real 69.32, user 656.37, sys 149.66.
+  Earlier lanes: at `24768968`, EXIT 0 (real 76.37, ratio 10.73). At `e131c675`, EXIT 1 with
+  one red file, the census case fixed in `24768968` (real 69.32, user 656.37, sys 149.66).
 - The agents lane was not run. This plan adds and changes no spec that spawns an agent.
 - STATE.md, ROADMAP.md, REQUIREMENTS.md and config.json were not touched.
 
 ## Self-Check: PASSED
 
-- FOUND (`git merge-base --is-ancestor`) `e182c3bd`, `e131c675`, `24768968`.
+- FOUND (`git merge-base --is-ancestor`) `e182c3bd`, `e131c675`, `24768968`, `6c9436b7`.
 - `grep -c "fetchSessions" packages/aot/src/wasi-executor.ts` is at least 2.
   `packages/aot/src/fixtures/wasi-fetch.wasm` is present.
 - J2's `find` in `core/src/index.ts` still matches once (mutation-guard green).
