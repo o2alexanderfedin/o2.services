@@ -3110,7 +3110,7 @@ choice 2026-11-20** as APP-01 and APP-02. Decisions are in `47-CONTEXT.md`.
   7. Each new guard has a mutation-ledger entry whose signature was read off a real planted run.
      Each plant is restored by surgical inverse and verified with `cmp`.
 **Depends on:** Phase 46
-**Plans:** 6/25 plans executed in 11 waves
+**Plans:** 11/25 plans executed in 11 waves
 
 Plans:
 - [x] `47-01-PLAN.md` — install, the per-plan worktree decision, and the hermetic HTTPS harness with its decision rule (wave 1)
@@ -3119,11 +3119,11 @@ Plans:
 - [x] `47-04-PLAN.md` — CAP-05: the `network-attested` arm, one executor at a time, at-least-once with attempts counted, never compared (wave 2)
 - [x] `47-05-PLAN.md` — CAP-04: native guest fetch by trap-and-replay, decided from host state; native replay cost measured (wave 2)
 - [x] `47-06-PLAN.md` — APP-02: the no-StackBlitz guard over sources and manifests (wave 2)
-- [ ] `47-07-PLAN.md` — CAP-02: the `reach` ability with signed `hosts`/`subject` on `Delegation`, a 120550c1 literal, both wire halves (wave 3)
-- [ ] `47-08-PLAN.md` — APP-01: the browser-tier criteria and two tabs on `/spic/rpc/1.0.0` over direct WebRTC (wave 3)
-- [ ] `47-09-PLAN.md` — CAP-05: every `status === 'agreed'` consumer reviewed; reduce refuses a network-attested partial (wave 3)
-- [ ] `47-10-PLAN.md` — CAP-04: replay on the compute thread, deadline once per task, compile once (wave 3)
-- [ ] `47-11-PLAN.md` — CAP-04: WASI guests on the same `o2` fetch namespace; its barrel exports registered in the commit that adds them (wave 3)
+- [x] `47-07-PLAN.md` — CAP-02: the `reach` ability with signed `hosts`/`subject` on `Delegation`, a 120550c1 literal, both wire halves (wave 3)
+- [x] `47-08-PLAN.md` — APP-01: the browser-tier criteria and two tabs on `/spic/rpc/1.0.0` over direct WebRTC (wave 3)
+- [x] `47-09-PLAN.md` — CAP-05: every `status === 'agreed'` consumer reviewed; reduce refuses a network-attested partial (wave 3)
+- [x] `47-10-PLAN.md` — CAP-04: replay on the compute thread, deadline once per task, compile once (wave 3)
+- [x] `47-11-PLAN.md` — CAP-04: WASI guests on the same `o2` fetch namespace; its barrel exports registered in the commit that adds them (wave 3)
 - [ ] `47-12-PLAN.md` — CAP-04: the one fetch service, every refusal before egress, audience split; built only where reach can be offered (wave 3)
 - [ ] `47-13-PLAN.md` — CAP-02: the grant inside provenance on both tiers, and success criterion 1 at a real FabricNode (wave 4)
 - [ ] `47-14-PLAN.md` — APP-02: the versioned host-runtime protocol and the host, proved at real FabricNodes; its barrel exports registered in the commit that adds them (wave 4)
