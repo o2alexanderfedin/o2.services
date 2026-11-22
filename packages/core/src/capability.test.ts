@@ -13,6 +13,10 @@ import type { DelegationSigner } from './capability.ts'
 import type { Delegation } from './capability.ts'
 import { encodeCanonical } from './canonical/encode.ts'
 import type { CanonicalValue } from './canonical/encode.ts'
+import { CID } from 'multiformats/cid'
+import { base58btc } from 'multiformats/bases/base58'
+import { verifyReachGrant } from './executor/reach-grant.ts'
+import { signName, signNameDelegation } from './naming.ts'
 
 /**
  * AUTH-03 — a task without a valid chain is refused, and the refusal names the link.
@@ -687,5 +691,222 @@ describe('CAP-02 - an operator grants reach through an ordinary delegation', () 
     expect(refused.ok).toBe(false)
     if (refused.ok) return
     expect(refused.failure).toEqual({ kind: 'not-delegable', index: 1 })
+  })
+})
+
+/**
+ * CAP-02 (47-13) - the grant decision over a verified record: `verifyReachGrant` refuses each
+ * shape with its own operator reason, intersects hosts over the links, and applies the
+ * publisher rule `record.delegation?.root ?? record.signer`.
+ */
+describe('CAP-02 - verifyReachGrant decides a grant from the operator chain and the verified record', () => {
+  const operator = keypair(61)
+  const fleet = keypair(62)
+  const node = keypair(63)
+  const publisher = keypair(64)
+  const signer = keypair(65) // a delegate signing under the publisher
+  const other = keypair(66)
+  const CID_TEXT = 'bafyreidykglsfhoixmivffc5uwhcgshx4j465xwqntbmu43nb2dzqwfvae'
+  const MODULE = CID.parse(CID_TEXT)
+  const DECLARED = ['a.example.com', 'b.example.com']
+
+  const record = signName(publisher.priv, {
+    name: 'reaches',
+    cid: MODULE,
+    version: 1,
+    expiresAt: LATER,
+    wantsNetworkReach: true,
+    wantedHosts: DECLARED,
+  })
+
+  /** A reach link; `hosts: undefined` or `subject: undefined` leaves that key out of the link. */
+  function link(
+    issuer: { priv: Uint8Array },
+    audience: string,
+    extra: {
+      readonly hosts?: readonly string[] | undefined
+      readonly subject?: Delegation['subject'] | undefined
+      readonly abilities?: Delegation['abilities']
+      readonly ownerId?: string
+      readonly expiresAt?: number
+    } = {},
+  ): Delegation {
+    const hosts = 'hosts' in extra ? extra.hosts : DECLARED
+    const subject = 'subject' in extra ? extra.subject : { moduleCid: CID_TEXT }
+    return delegate(issuer.priv, {
+      ownerId: extra.ownerId ?? operator.pub,
+      expiresAt: extra.expiresAt ?? LATER,
+      audience,
+      abilities: extra.abilities ?? ['reach'],
+      ...(hosts === undefined ? {} : { hosts }),
+      ...(subject === undefined ? {} : { subject }),
+    })
+  }
+
+  function decide(
+    chains: readonly (readonly Delegation[])[],
+    overrides: Partial<Parameters<typeof verifyReachGrant>[0]> = {},
+  ): ReturnType<typeof verifyReachGrant> {
+    return verifyReachGrant({
+      record,
+      moduleCid: CID_TEXT,
+      chains,
+      operatorKey: operator.pub,
+      nodeKey: node.pub,
+      nodeId: 'n0',
+      now: () => NOW,
+      ...overrides,
+    })
+  }
+
+  function reasonOf(chains: readonly (readonly Delegation[])[], overrides: Partial<Parameters<typeof verifyReachGrant>[0]> = {}): string {
+    const verdict = decide(chains, overrides)
+    if (verdict.ok) throw new Error('expected a refusal, and the grant was made')
+    expect(verdict.reasons.length).toBe(Math.max(chains.length, 1))
+    return verdict.reasons.join(' | ')
+  }
+
+  it('grants a direct operator -> node link that names the module, over the declared hosts', () => {
+    const verdict = decide([[link(operator, node.pub)]])
+    expect(verdict.ok).toBe(true)
+    if (!verdict.ok) return
+    expect(verdict.effective).toEqual(DECLARED)
+    expect(verdict.scope.isDeclared('a.example.com')).toBe(true)
+    expect(verdict.scope.isGranted('a.example.com')).toBe(true)
+    expect(verdict.scope.isGranted('c.example.com')).toBe(false)
+    expect(verdict.scope.nodeId).toBe('n0')
+    expect(verdict.scope.expiresAt).toBe(LATER)
+  })
+
+  it('refuses each shape with its own operator reason', () => {
+    const deep: Delegation[] = Array.from({ length: MAX_CHAIN_DEPTH + 1 }, () => link(operator, node.pub))
+    const cases: readonly (readonly [string, readonly (readonly Delegation[])[], string, Partial<Parameters<typeof verifyReachGrant>[0]>?])[] = [
+      ['no chains', [], 'no reach chain is configured on this node'],
+      ['an empty chain', [[]], 'chain 0: no capability chain supplied'],
+      ['a wrong root', [[link(other, node.pub)]], `is issued by ${other.pub}, but the data owner's key is ${operator.pub}`],
+      ['an ownerId that is not the operator key', [[link(operator, node.pub, { ownerId: 'alice' })]], 'is scoped to owner alice'],
+      ['a wrong audience', [[link(operator, other.pub)]], `chain ends at ${other.pub}, but this node is ${node.pub}`],
+      ['an expired link', [[link(operator, node.pub)]], `expired at ${LATER}`, { now: () => LATER }],
+      [
+        'a link without reach',
+        [[delegate(operator.priv, { ownerId: operator.pub, expiresAt: LATER, audience: node.pub, abilities: ['execute'] })]],
+        'does not carry the "reach" ability',
+      ],
+      [
+        'a re-delegated link whose parent lacks delegate',
+        [[link(operator, fleet.pub), link(fleet, node.pub)]],
+        'was re-delegated, but its issuer was never granted "delegate"',
+      ],
+      ['a chain past MAX_CHAIN_DEPTH', [deep], `more than the ${MAX_CHAIN_DEPTH} allowed`],
+      ['a link without hosts', [[link(operator, node.pub, { hosts: undefined })]], 'chain 0: link 0 carries no hosts'],
+      ['link 0 without a subject', [[link(operator, node.pub, { subject: undefined })]], 'chain 0: link 0 names no subject'],
+      [
+        'a subject naming another module',
+        [[link(operator, node.pub, { subject: { moduleCid: 'bafkreigh2akiscaildcqabsyg3dfr6chu3fgpregiymsck7e7aqa4s52zy' } })]],
+        `names module bafkreigh2akiscaildcqabsyg3dfr6chu3fgpregiymsck7e7aqa4s52zy, not ${CID_TEXT}`,
+      ],
+      [
+        'a publisher subject naming another key',
+        [[link(operator, node.pub, { subject: { publisher: other.pub } })]],
+        `names publisher ${other.pub}, not ${publisher.pub}`,
+      ],
+      [
+        'an empty effective set',
+        [[link(operator, node.pub, { hosts: ['c.example.com'] })]],
+        'grants [c.example.com] and the module declares [a.example.com, b.example.com], so the effective set is empty',
+      ],
+    ]
+    const seen = new Set<string>()
+    for (const [label, chains, expected, overrides] of cases) {
+      const reason = reasonOf(chains, overrides ?? {})
+      expect(reason, label).toContain(expected)
+      expect(reason, label).toMatch(/^[\x20-\x7e]*$/)
+      seen.add(reason)
+    }
+    // Each its own reason: no two shapes collapse into one text.
+    expect(seen.size).toBe(cases.length)
+  })
+
+  it('[Pitfall 2] an onward link cannot widen: operator -> fleet grants a, fleet -> node lists a and b, and only a is granted', () => {
+    const first = link(operator, fleet.pub, { abilities: ['reach', 'delegate'], hosts: ['a.example.com'] })
+    const second = link(fleet, node.pub, { hosts: ['a.example.com', 'b.example.com'] })
+    const verdict = decide([[first, second]])
+    expect(verdict.ok).toBe(true)
+    if (!verdict.ok) return
+    expect(verdict.effective).toEqual(['a.example.com'])
+    expect(verdict.scope.isGranted('a.example.com')).toBe(true)
+    expect(verdict.scope.isGranted('b.example.com')).toBe(false)
+    expect(verdict.scope.isDeclared('b.example.com')).toBe(true)
+  })
+
+  it('an onward link may narrow by subject, and one naming another module refuses', () => {
+    const first = link(operator, fleet.pub, { abilities: ['reach', 'delegate'], subject: { publisher: publisher.pub } })
+    expect(decide([[first, link(fleet, node.pub, { subject: { moduleCid: CID_TEXT } })]]).ok).toBe(true)
+    expect(decide([[first, link(fleet, node.pub, { subject: undefined })]]).ok).toBe(true)
+    expect(
+      reasonOf([[first, link(fleet, node.pub, { subject: { moduleCid: 'bafkreigh2akiscaildcqabsyg3dfr6chu3fgpregiymsck7e7aqa4s52zy' } })]]),
+    ).toContain('chain 0: link 1 names module')
+  })
+
+  it('a publisher subject matches a record signed directly by that key, and one signed by a delegate under it', () => {
+    const subject = { publisher: publisher.pub }
+    expect(decide([[link(operator, node.pub, { subject })]]).ok).toBe(true)
+
+    const delegation = signNameDelegation(publisher.priv, { delegate: signer.pub, expiresAt: LATER })
+    const delegated = signName(signer.priv, {
+      name: 'reaches',
+      cid: MODULE,
+      version: 1,
+      expiresAt: LATER,
+      wantsNetworkReach: true,
+      wantedHosts: DECLARED,
+      delegation,
+    })
+    expect(delegated.signer).toBe(signer.pub)
+    expect(decide([[link(operator, node.pub, { subject })]], { record: delegated }).ok).toBe(true)
+    // The delegate's own key is not the publisher: the rule reads the root.
+    expect(reasonOf([[link(operator, node.pub, { subject: { publisher: signer.pub } })]], { record: delegated })).toContain(
+      `names publisher ${signer.pub}, not ${publisher.pub}`,
+    )
+  })
+
+  it('takes the first chain that covers the module, and its own reference, never a union across chains', () => {
+    const narrow = link(operator, node.pub, { hosts: ['a.example.com'] })
+    const wide = link(operator, node.pub, { hosts: ['b.example.com'] })
+    const verdict = decide([[link(other, node.pub)], [narrow], [wide]])
+    expect(verdict.ok).toBe(true)
+    if (!verdict.ok) return
+    expect(verdict.scope.grantRef).toBe(`chain 1 sig ${narrow.signature.slice(0, 16)}`)
+    expect(verdict.scope.isGranted('a.example.com')).toBe(true)
+    expect(verdict.scope.isGranted('b.example.com')).toBe(false)
+  })
+
+  it('[probe CAP-02/concurrency] re-reads the clock at every isGranted, so a grant that expires mid-task refuses the next request', () => {
+    let clock = NOW
+    const verdict = decide([[link(operator, node.pub, { expiresAt: NOW + 10 })]], { now: () => clock })
+    expect(verdict.ok).toBe(true)
+    if (!verdict.ok) return
+    clock = NOW + 9
+    expect(verdict.scope.isGranted('a.example.com')).toBe(true)
+    clock = NOW + 10
+    expect(verdict.scope.isGranted('a.example.com')).toBe(false)
+  })
+
+  it('[probe CAP-02/encoding] compares the CID as its exact string and a host exactly, never folded', () => {
+    // The same CID in another base is another string, and is refused.
+    const otherBase = MODULE.toString(base58btc)
+    expect(otherBase).not.toBe(CID_TEXT)
+    expect(reasonOf([[link(operator, node.pub, { subject: { moduleCid: otherBase } })]])).toContain(`names module ${otherBase}`)
+    // A key in upper-case hex is another string, and is refused at the root.
+    expect(decide([[link(operator, node.pub)]], { operatorKey: operator.pub.toUpperCase() }).ok).toBe(false)
+    const verdict = decide([[link(operator, node.pub)]])
+    if (!verdict.ok) throw new Error('expected a grant')
+    expect(verdict.scope.isGranted('A.example.com')).toBe(false)
+    expect(verdict.scope.isGranted('a.example.com.')).toBe(false)
+  })
+
+  it('[probe CAP-02/empty] a record that declares reach with no host list has an empty effective set', () => {
+    const bare = signName(publisher.priv, { name: 'bare', cid: MODULE, version: 1, expiresAt: LATER, wantsNetworkReach: true })
+    expect(reasonOf([[link(operator, node.pub)]], { record: bare })).toContain('the module declares [], so the effective set is empty')
   })
 })

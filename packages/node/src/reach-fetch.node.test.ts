@@ -1170,8 +1170,38 @@ describe('CAP-02 - success criterion 1 at a real FabricNode', () => {
     expect(refused).toContain('address=127.0.0.1')
   }, 60_000)
 
+  it('[T-47-30] never grants from an unverified record: a record no pinned anchor signed is refused by provenance, and no grant is made', async () => {
+    const { node, targets } = await reachingNode(
+      'unverified',
+      0xd6,
+      (nodeKey) => [[reachLink(nodeKey, { moduleCid: nativeCid.toString() })]],
+      true,
+    )
+    const genuine = await declaringTask(node, MODULE_FETCHES_ONCE)
+    // The same fields, signed by a key this node does not pin. The chain names the module by CID,
+    // so a grant decided before provenance would cover it.
+    const forged = signName(new Uint8Array(32).fill(0xbd), {
+      name: 'cap02-reaches',
+      cid: genuine.moduleCid,
+      version: 1,
+      expiresAt: Date.now() + HOUR,
+      wantsNetworkReach: true,
+      wantedHosts: [REACH_HOST],
+    })
+    const before = server.requests.length
+
+    const outcome = await overRpc(node, { ...genuine, moduleRecord: forged })
+    expect(outcome.ok).toBe(false)
+    if (outcome.ok) return
+    expect(outcome.reason).toContain('module provenance refused')
+    expect(server.requests.length).toBe(before)
+    expect(targets).toEqual([])
+    expect(fetchEntries(node)).toEqual([])
+    expect(node.reachLog).toEqual([])
+  }, 60_000)
+
   it('bounds the node-level reach log at REACH_LOG_LIMIT, on a node with a fetch service and on one without', async () => {
-    const { node } = await reachingNode('log-bound', 0xd0, () => [], true)
+    const { node } = await reachingNode('log-bound', 0xd5, () => [], true)
     const task = await declaringTask(node, MODULE_FETCHES_ONCE)
     const dispatches = REACH_LOG_LIMIT + 6
     for (let i = 0; i < dispatches; i++) {
