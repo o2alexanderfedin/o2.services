@@ -156,13 +156,18 @@ are not affected.
 The five sub-items are `enrollment-cost`, `owner-domain-agents`, `result-signature`,
 `quorum-agents` and `closed-fabric-agents`.
 
-**The texts, read in full and sorted** across the past lane logs:
-- `rpc to <provider> timed out after 30000ms` (most of them).
-- `rpc send to <provider> failed: The connect…`.
-- `… failed: [object Event]`. This is 47.1-GAPS G1's, not this row's.
+**The texts, sorted**, across the past lane logs and this batch's three 32-writer arms:
+- `rpc to <provider> timed out after 30000ms`: most of them. Seen at 32 writers (tree arm 2,
+  async arm 3).
+- `rpc send to <provider> failed: …`, with five endings: `The operation was aborted due to
+  timeout` (2), `Cannot write to a stream that is closed`, `Unexpected EOF - stream closed after
+  reading 0/1 bytes`, `The connection muxer is …` (cut in the log itself) and `[object Event]`
+  (1 each). Seen at 32 writers (tree arm 2, budget arm 1). `[object Event]` was not seen in any
+  arm; it is 47.1-GAPS G1's, not this row's.
 - `--peer-addr … could not be dialled: The operation was aborted due to timeout` (exit 2,
-  closed-fabric).
-- `result-signature`'s `expected false to be true` at `combineOn`.
+  closed-fabric). Seen at 32 writers (tree arm 1).
+- `result-signature`'s `expected false to be true` at `combineOn`. Seen at 32 writers (budget
+  arm 1).
 
 **Cause, measured: awaited datastore writes under disk-write contention.** `enrol-probe.ts` runs
 a provider and an enrolling `FabricNode` in one process. It times every `FsDatastore.put` and the
@@ -174,9 +179,14 @@ authority's `enrol`, and samples the event-loop lag.
 | 64 disk writers, run 1 | 6771 ms | 43 996 ms, **failed** `timed out after 30000ms` | 37 | 25 387 ms | 1341 ms | **never** | 6714 ms |
 | 64 disk writers, run 2 | 2007 ms | 41 635 ms, **failed**, the same text | 31 | 20 183 ms | 1128 ms | **never** | 6992 ms |
 
-In a quiet run, 55 of 58 writes were `/peers/…` records, and every one carried new bytes. So
-skipping unchanged writes would remove nothing. That check keyed values by key across both
-nodes' stores, which share key names. It was not re-keyed per store.
+In a quiet run, 55 of 58 writes were `/peers/…` records. Skipping unchanged writes in the store
+would remove none of them, and the reason is in libp2p, not in the instrument (whose byte check
+keyed values across both nodes' stores, so it does not settle this by itself):
+`@libp2p/peer-store`'s `#saveIfDifferent` (`dist/src/store.js`) sets `peer.updated = Date.now()`
+and then calls `datastore.put` **unconditionally**. `peerEquals` is computed only for the
+`updated` flag it returns. So every patch writes, and the bytes always differ by the timestamp.
+The timestamp drives peer expiry (`maxPeerAge`), so a store that dropped such writes would change
+expiry.
 
 **What does not fix it, measured A/B.** No repo edit was kept. First, the same probe in one
 64-writer session:
@@ -201,15 +211,19 @@ put spans and loop lag, buffered.
   `timed out after 30000ms`. So the cost is the latency of **awaited** writes, not a blocked
   loop. The candidate was reversed by its inverse. `cmp` against the pre-edit copies printed
   nothing, and `git diff --quiet` held for both files.
-- With a 300 s RPC budget the enrolments completed in 6.2 s to 22.7 s, and the files still went
-  red on **other** budgets:
-  - `did not announce in time` (60 s);
-  - `relay reservation refused: PERMISSION_DENIED`;
+- With a 300 s RPC budget: 40 agent processes started, and 32 wrote a start record; **8 never
+  settled** (killed at teardown, or still waiting). Of the enrolling starts that settled, 15
+  resolved, in 6.2 s to 19.0 s. Three threw: two `failed (refused …)` from one provider, which
+  are `enrollment-cost`'s own expected refusals (that file passed), and one `unreachable`
+  (`rpc send … failed: The operation was aborted due to timeout`) at 20.0 s. The files still
+  went red on **other** budgets:
+  - `did not announce in time` (60 s), twice;
   - `EncryptionFailedError: The operation was aborted due to timeout` (the Noise handshake);
-  - `enrollment … failed (refused …)`;
   - an `ENOTEMPTY` in `closed-fabric-agents`' `afterAll` (row A22 below).
 
-  So no one budget is the fix.
+  One announce timeout's stderr also carries `relay reservation refused: PERMISSION_DENIED` for
+  `member-at-seed`, an enrolled member. Whether that refusal is a timed-out admission check was
+  not checked. So no one budget is the fix.
 - An earlier lane was instrumented per put without buffering, so the instrument added writes;
   it is not counted as a clean reading. It read 277 agent processes issuing 99 792 puts in one
   node lane, p99 238 ms, max 5185 ms. The count does not depend on the instrument.
@@ -224,6 +238,8 @@ without load. Each remaining fix changes something this batch may not decide alo
    lane time, and it is a `vitest.config.ts` change.
 3. **A budget lever.** `bin/agent.ts` has no `--rpc-timeout-ms`. Adding a flag to a production
    binary is the owner's call, and the budget arm shows it is not enough alone.
+4. **Upstream.** `@libp2p/peer-store` could skip the write when `peerEquals` holds and the last
+   write is recent. That is a change to libp2p and to peer expiry, not to this repository.
 
 ## A22 (new): agent-spec teardowns resolve before a SIGKILLed child has exited
 
@@ -274,5 +290,16 @@ Other lanes, for the files this batch touched:
   lanes' own disk activity was not measured.
 - **`speculation-agents`' interleaving is read from printed lines**, not observed. The new
   assertion holds the order the fix needs, on any host.
+- **The G4 docblock differs slightly from the logs.** It says 47.1-05's three reds were "on
+  three different cases"; 7623 ms and 12202 ms were the same case (the runner case), so two
+  cases. Its 16-writer row gives `seed` up to 1.1 s and the case up to 3.1 s; one 16-writer
+  session read `seed` 1.3 s and a case of about 3.7 s. The spec was not edited for this, because
+  a spec edit after the final lanes would move their reading. The budget's derivation (the
+  64-writer readings) is unaffected.
+- **The new thaw assertion reads the first duplicate record per shard**, and the thaw condition
+  accepts any settled duplicate of that shard. The tracked shard is held to exactly one
+  duplicate (`attempted` has two entries). The paired shard is not. If the paired shard ever
+  carried two duplicates and the later settled first, the assertion would go red without a
+  defect. That was not observed.
 - **`browser-lane-peers`: an `ENOTEMPTY` was not reproduced** in any arm. The evidence is that
   every post-stop write is refused with the close in, and reaches the directory without it.
