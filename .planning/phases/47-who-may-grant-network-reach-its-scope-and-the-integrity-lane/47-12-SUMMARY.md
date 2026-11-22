@@ -15,13 +15,13 @@ provides:
   - "packages/node/src/reach-address.ts: createAddressPinner, createPinnedHttpsPort, nonPublicRule, NON_PUBLIC_RANGES, ReachAddressConfigError (47-GAPS A15)"
   - "FabricNodeOptions.reachGrants / BrowserNodeOptions.reachGrants (optional), offersNetworkReach, reachLog, REACH_LOG_LIMIT"
 affects:
-  - "47-13 (grant adapter: builds FetchScope from operatorKey + chains, uses the private #fetchService in both factories)"
+  - "47-13 (grant adapter: builds FetchScope from operatorKey + chains, uses the private #fetchService in both factories; reachGrants.resolve lets a real-node case pin the hermetic reach.o2.test, and a private answer refused THROUGH a real node is 47-13's case, since no caller exists before it)"
   - "47-18 (the file flag that feeds reachGrants, including addresses, to bin/agent.ts)"
   - "47-25 (barrel audit: list below)"
 actuals:
-  size_chars_over_4: 28903  # 115613 chars of `git diff 7227d3c1..68e5eafa` / 4; key renamed because the vocabulary guard refuses the template's word
+  size_chars_over_4: 34642  # 138570 chars of `git diff 7227d3c1..3d8e2bbf` / 4; key renamed because the vocabulary guard refuses the template's word
   tasks: 3
-  commits: 6
+  commits: 9  # 7 plan commits plus the two SUMMARY commits
 tech-stack:
   added: []
   patterns:
@@ -65,7 +65,7 @@ coverage:
     requirement: CAP-04
     verification:
       - kind: unit
-        ref: "packages/net/src/fetch-service.test.ts (31 cases)"
+        ref: "packages/net/src/fetch-service.test.ts (32 cases)"
         status: pass
     human_judgment: false
   - id: D3
@@ -86,13 +86,13 @@ coverage:
         ref: "packages/node/src/reach-fetch.node.test.ts#47-GAPS A15 - the fetch service connects only to an address it checked"
         status: pass
       - kind: other
-        ref: "npm run test:mutations -- --only=RA1,RA2,RA3,RA4,FS1,FS2,FS3,FR1"
+        ref: "npm run test:mutations -- --only=RA1,RA2,RA3,RA4,RA5,FS1,FS2,FS3,FS4,FR1,FR2"
         status: pass
     human_judgment: false
-duration: "about 55 min (14:20 to 15:17 local, 2026-11-22)"
+duration: "start not measured; first commit 14:57, last code commit 15:23 local, 2026-11-22"
 completed: 2026-11-22
 plan_head_before: 7227d3c1
-plan_head_after: 68e5eafa
+plan_head_after: 3d8e2bbf
 ---
 
 # Phase 47 Plan 12: The one fetch service, every refusal before egress, audience split Summary
@@ -114,26 +114,28 @@ name once, checks every address, and connects to exactly the address it checked.
 | `9abd9ec2` | A15 | mutation ledger RA1-RA4, FS1-FS3, FR1; FS2's case gets a literal title |
 | `b56f3de6` | A15 | 47-GAPS A15 closed |
 | `68e5eafa` | fix | FR1 re-cut: the first cut named `'runs-unsigned-artifacts'` in `mutation-ledger.ts`, which `trust-anchors.node.test.ts` forbids (found by the first full lane) |
+| `3d8e2bbf` | review | the production port under test (POST body, cap while streaming, silent server, abort); a node that refuses a malformed listing (FR2); the service races its port against the signal (FS4); `ReachGrantsOption.resolve`; ledger RA5, FR2, FS4 |
 
 Every commit went through the hook (`cheap guards passed`). `git show --stat` for each listed only
 this plan's files.
 
 ## Readings
 
-- **Final node lane** (after `68e5eafa`): `npx vitest run --project node`, `Test Files 248 passed | 4
-  skipped (252)`, `Tests 4130 passed | 38 skipped (4168)`, **EXIT=0**, `real 72.68`, `user 667.03`,
-  `sys 175.15`. Load averages 25 before and 47 after (32 cores, other projects).
+- **Final node lane** (after `3d8e2bbf`, the last code commit): `npx vitest run --project node`,
+  `Test Files 248 passed | 4 skipped (252)`, `Tests 4139 passed | 38 skipped (4177)`, **EXIT=0**,
+  `real 69.07`, `user 662.84`, `sys 149.21`. Load averages 25 before and 47 after (32 cores, other
+  projects). The lane after `68e5eafa` was also EXIT=0 (4130 passed, `real 72.68`).
 - **The first full lane** (after `b56f3de6`): EXIT=1, with 3 failed. `trust-anchors` was mine
   (FR1's find and replace named the opt-out literal), fixed in `68e5eafa`. `enrolment-residual`
   (`did not answer a records request within 700ms`) and `git-flow-rules` (`Test timed out in
   5000ms`) ran at load 31. Both were green in the final lane, and I did not change them.
-- **Typecheck:** `npm run typecheck` EXIT=0 after every code commit, the last after `68e5eafa`.
+- **Typecheck:** `npm run typecheck` EXIT=0 after every code commit, the last after `3d8e2bbf`.
 - **Browser:** `npx vitest run --project browser packages/browser/src/network-reach-composition.browser.test.ts`,
-  EXIT=0, 21/21, chromium, firefox and webkit with 7 each.
-- **Mutation script:** `npm run test:mutations -- --only=RA1,RA2,RA3,RA4,FS1,FS2,FS3,FR1` caught
-  all 8 with the recorded signature. FR1 was caught again after the re-cut. The script's EXIT=1 on
-  both runs came only from its own "tree not clean" check: my staged edits were uncommitted at
-  that time.
+  EXIT=0, 21/21, chromium, firefox and webkit with 7 each, re-run after `3d8e2bbf`.
+- **Mutation script, on a clean tree after `3d8e2bbf`:** `npm run test:mutations --
+  --only=RA1,RA2,RA3,RA4,RA5,FS1,FS2,FS3,FS4,FR1,FR2` caught 11 of 11 with the recorded
+  signature, EXIT=0, and `git status --porcelain` was empty afterwards. The two earlier runs had
+  EXIT=1 only from the script's own "tree not clean" check.
 
 ## Mutations watched red (each planted alone, restored by surgical inverse, `cmp` exit 0)
 
@@ -141,7 +143,7 @@ this plan's files.
 |-------|------|-----|----------|
 | egress record skipped (FS3) | fetch-service.ts | tracer case | `expected [] to deeply equal [ { …(2) } ]`, `1 failed \| 7 passed` |
 | granted check off (FS2) | fetch-service.ts | ungranted arm + audience split | `2 failed \| 29 passed` |
-| requestor text names the host | fetch-service.ts | 3 cases | `expected 'network reach not granted on node-und…' to be …` |
+| requestor text names the host | fetch-service.ts | 4 cases (`Failed Tests 4`) | `expected 'network reach not granted on node-und…' to be …` |
 | cap `>` to `>=` | fetch-service.ts | exactly-MAX case | `1 failed \| 30 passed` |
 | pinner skipped (FS1) | fetch-service.ts | 3 cases | `expected +0 to be 1` |
 | name-only, no public check (RA1) | reach-address.ts | 6 addresses + refusal-recorded | `7 failed \| 21 passed`; `fetch answered host=reach.o2.test …` |
@@ -152,6 +154,9 @@ this plan's files.
 | anchors condition dropped | fabric-node.ts | unsigned case | `expected true to be false` |
 | reachGrants condition dropped | fabric-node.ts | no-grants case | red; **not isolated as to cause**: with `reach` undefined the next line reads `reach.port`, so the red may be that throw and not the getter |
 | certificate condition dropped | browser-node.ts | no-certificate case, 3 engines | `expected true to be false`, `3 failed \| 18 passed` |
+| port abort listener removed (RA5) | reach-address.ts | abort case | `the port did not settle within one event-loop turn of the abort`, `1 failed \| 32 passed` |
+| factory drops `addresses` (FR2) | fabric-node.ts | malformed-listing case | start resolved instead of rejecting, `1 failed \| 32 passed` |
+| service does not race the port (FS4) | fetch-service.ts | port-ignores-signal case | `Test timed out in 5000ms.`, `1 failed \| 31 passed` |
 
 ## The hermeticity hole found and closed during the plants
 
@@ -181,8 +186,8 @@ is a DNS query, and no HTTP was sent.
 | Refused by name before anything leaves (expired, not HTTPS, port/userinfo, not declared, not granted) | Met (port calls 0, manifest empty, per arm) |
 | Requestor text vs operator log | Met (positive and negative assertions) |
 | Recorded as `https://<host>` with byte count; scanned against the guarded payloads | Met. Request line, headers and body are scanned, so this is more than the body |
-| `redirect: 'error'`, `credentials: 'omit'`, a timeout on every tier; outcomes as data | Met at the service. The Node port rejects 3xx itself. Browser CORS failures as `network` are **not measured**, because no browser case calls a real `fetch` |
-| Cap while reading | Met (exactly MAX delivered, MAX+1 refused, the read cancelled) |
+| `redirect: 'error'`, `credentials: 'omit'`, a timeout on every tier; outcomes as data | Met at the service, and on the Node production port: 302 rejected, a silent server ends as `timeout`, abort settles in one turn. Browser CORS failures as `network` are **not measured**, because no browser case calls a real `fetch` |
+| Cap while reading | Met on a fake port (exactly MAX, MAX+1, the read cancelled) and on the production port over TLS (`/past-cap`) |
 | Construction rule, `offersNetworkReach` | Met on node and 3 engines |
 | Reachability guard green at every commit with no register edit | Met |
 | Probes empty, encoding, precision | Met (fetch-service.test.ts) |
@@ -198,18 +203,24 @@ is a DNS query, and no HTTP was sent.
    needs connect-time pinning, and the global `fetch` gives no resolver hook.
 3. **[Rule 3] `log` callback became `logLimit` + `FetchService.log`.** The bound can then be
    tested. `reachLog` reads it.
-4. **[Rule 2] `url-malformed` arm.** A URL that does not parse is named. Without this arm it
+4. **[Rule 2] The port is raced against the service's signal** (FS4), so the timeout holds
+   whatever a port does with `init.signal`. Added after review.
+5. **[Rule 2] `url-malformed` arm.** A URL that does not parse is named. Without this arm it
    would throw.
-5. **[Measured] `reach-fetch.node.test.ts` is no longer a unit file.** It now starts real nodes:
+6. **[Measured] `reach-fetch.node.test.ts` is no longer a unit file.** It now starts real nodes:
    `MEASURED_NODE_SPANS` row 8 120 ms (median of 5), and `unitFiles` is back to 195.
-6. **[Rule 1] FR1 re-cut** (`68e5eafa`). The full lane found it; details above.
+7. **[Rule 1] FR1 re-cut** (`68e5eafa`). The full lane found it; details above.
+8. **[Rule 2] `ReachGrantsOption.resolve`** (test-only), so a real node can pin a hermetic name.
+   Without it, 47-13's real-node control would end at the system resolver with `ENOTFOUND`.
 
-**Total deviations:** 6. **Impact:** the service shape gained one required option (`pin`). 47-13
+**Total deviations:** 8. **Impact:** the service shape gained one required option (`pin`). 47-13
 constructs nothing, so it is not affected.
 
 ## A15 / #63
 
-- 47-GAPS A15: **closed** at `2d7989c8` and `9abd9ec2` (and `b56f3de6` for the row).
+- 47-GAPS A15: **closed** at `2d7989c8`, `9abd9ec2` and `3d8e2bbf` (and `b56f3de6` for the row).
+  Through a real node, only the factory wiring is proved (FR2: a malformed listing refuses the
+  start). A private answer refused through a real node needs a caller, so it is 47-13's case.
 - #63: commented (issuecomment-7087461815) with each of the five acceptance bullets mapped. All
   five are met in code and tests. Bullet 4 is proved with a listed loopback address, because a
   real 10/8 socket would not be hermetic.
