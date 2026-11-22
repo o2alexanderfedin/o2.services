@@ -1,0 +1,278 @@
+# Phase 47 gap closure, batch 4: A13, A14 (the remaining sub-items) and 47.1-GAPS G4
+
+Owner instruction, 2026-11-21: "ensure all gaps are fixed." A row closes only when the fix is
+in, a case fails without it, a plant was watched red and restored with `cmp`, and the observed
+text is recorded. A13 and G4 meet that. A14 closes two more sub-items. Its five enrolment-cluster
+sub-items do **not** close, for a measured reason, and they end this batch at a checkpoint.
+
+Sequential executor on the main working tree. Every commit was made with explicit paths through
+`.githooks/pre-commit`, and the 9 cheap guards passed each time. `git show --stat` listed only
+this batch's files each time.
+
+## Commits
+
+| Commit | Row | What |
+|--------|-----|------|
+| `9bbf3c49` | 47.1 G4 | `git-flow-rules` A16 cases: a 60 s budget from a measurement of disk-write contention |
+| `29284dd6` | A13 | the reach-fetch abort case fails by name; the app-endpoint P2 plant alone reads both halves |
+| `ff2cc44a` | A14 browser-lane-peers | the `rm` retry is gone; the datastore close it hid is measured |
+| `d9aa74f1` | A14 speculation-agents | the fixture thaws after both expected duplicates settle, not after the first |
+| (docs) | registers | this report, rows A13, A14 and A22 (new), and G4 |
+
+**Plant protocol.** `scratchpad/4/plant.py` is the 3b script, unchanged: one exact-once
+replacement, a copy taken just before planting, the command, the restore at the planted offset
+in a `finally`, then `cmp` against the copy. Every plant below printed `CMP=0`. One plant at a
+time, with no other edit in the tree.
+
+**Contention sources.** The host ran other projects' `cpp2rust` processes (4 at about 100%) and
+a Python job throughout. None were touched. Added contention, stopped by recorded PID only:
+- CPU burners (`node -e 'for(;;){}'`).
+- Disk writers (`ioburn.mjs`): each writes 4 MiB and calls `fsync`, in a loop, in a scratchpad
+  directory.
+
+Each reading below names the source and the count.
+
+## 47.1 G4: `git-flow-rules`, the four A16 cases on a 5000 ms default
+
+**Cause, measured.** `gfr-probe.mjs` repeats the A16 `fakeRoot` and `runHook` with a mark per
+phase. A spawn calibration (20 x `git --version`) runs beside it in the same run.
+
+| contention | spawn cal. | `init` | `seed` | `hook` | `rm` | case, with runner |
+|------------|-----------|--------|--------|--------|------|-------------------|
+| none (load 8) | 465 ms | 81 ms | 95 ms | 540 ms | 6 ms | 0.74 s to 0.86 s |
+| a full node lane running (load 24 to 96) | 921 to 1004 ms | | | | | 1.37 s to 2.06 s (1.46 to 2.23 calibrations) |
+| 128 CPU burners (load 77 to 86) | 783 to 791 ms | | | | | 1.33 s to 1.35 s |
+| 16 disk writers | 477 ms | 0.7 s to 1.4 s | 0.6 s to 1.1 s | 0.7 s to 1.1 s | 0.1 s to 0.8 s | 2.8 s to 3.1 s |
+| 64 disk writers | 475 to 516 ms | 0.3 s to 12.0 s | 0.5 s to 11.4 s | 2.1 s to 2.7 s | 4.1 s to 5.7 s | 7.8 s to 25.8 s |
+
+- The spawn cost barely moves. CPU contention costs 1.7 times. Disk-write contention costs up
+  to 30 times, in the phases that create and remove files.
+- `-c core.fsync=none` on the fake root's git calls did not change the 16-writer reading. So the
+  cost is file creation, not the flush.
+- A file-creation calibration (10 x `mkdtemp`, 25 writes, `rm`) did not track the case: 12.6
+  calibrations quiet, 0.6 at 16 writers. So the fix is a budget, not a ratio.
+
+**Fix.** `A16_CASE_BUDGET_MS = 60_000` on the four A16 cases, with the table above in the
+docblock.
+
+| Plant | Conditions | Observed |
+|-------|------------|----------|
+| G4-P1 `A16_CASE_BUDGET_MS = 60_000` to `5_000` | spec alone, 64 disk writers | EXIT=1, `Tests 4 failed \| 27 passed`, each `Error: Test timed out in 5000ms.`, the cases 21.1 s to 29.9 s |
+| (control) budget in | spec alone, 64 disk writers, the next run | EXIT=0, 31/31, cases 18.6 s to 25.1 s, `real 94.07`, `user 1.99`, `sys 2.01` |
+
+60 s is twice the worst reading (29.9 s), and five times the worst lane reading (12.2 s).
+
+**Tie to the lanes (A16 as a file-creation gauge).** 22 full node lanes in the scratchpad since
+`7d9f36cc` were read:
+- 6 lanes had an A16 case at 5.7 s or more. 4 of them also had a red enrolment-cluster file (5
+  reds in all).
+- 16 lanes had every A16 case at 2.3 s or less. 2 of them had one (3 reds).
+
+The red lanes' own disk activity was not measured, so this is a correlation.
+
+## A13: mutation readings that were not isolated
+
+**47-01, `reach-fetch.node.test.ts`.** The plant diffs were not kept. Each plant was rebuilt from
+the effect 47-01 recorded, and re-taken alone.
+
+The abort case used to fail only as `Test timed out in 5000ms.`, which reads the same as a load
+red. It now checks that the port settles within one event-loop turn of the abort. The port
+rejects inside the abort listener, so a port that ignores the signal fails by name at once.
+
+| Plant | Observed (EXIT=1 each) |
+|-------|------------------------|
+| A13-L lookup widened (`if (!isTestName(hostname))` to `if (false)`) | `1 failed \| 6 passed`, only the outside-name case: `expected 'ERR_TLS_CERT_ALTNAME_INVALID' to be 'ENOTFOUND'` |
+| A13-R 3xx rejection off (`if (status >= 300 && status < 400)` to `if (false)`) | `1 failed \| 6 passed`, only the 302 case: `promise resolved "Response { status: 302, …" instead of rejecting` |
+| A13-A abort listener off (`addEventListener('abort', …)` to `void onAbort`) | `1 failed \| 6 passed`, only the abort case: `the port did not settle within one event-loop turn of the abort: expected false to be true` |
+
+The untrusted-CA and second R2 readings were already isolated in 47-01, and were not re-taken.
+
+**47-08 P2b, `app-endpoint-webrtc.e2e.test.ts`.** P2b was P2 plus a disabled assertion. The
+`isFabricRpc` assertion is now `expect.soft`, so P2 alone runs on to the exec.
+
+| Plant | Lane | Observed |
+|-------|------|----------|
+| A13-P2 `browser-node.ts` `return rpc` to `return this.rpc` | e2e | EXIT=1, `Tests 1 failed (1)`. One case, two texts: `expected true to be false` at `:287` (`expect.soft(opened.isFabricRpc)`), then `expected { kind: null, ok: false, …(1) } to deeply equal …` with `"reason": "not an exec reply"` at `:357` |
+
+Unplanted, the e2e file is green: `EXIT=0`, 1/1, `real 14.75`. 47-08's P4 is not in row A13 and
+was not re-taken. It stays a finding (EXIT=0), not a reading.
+
+## A14, `browser-lane-peers.ts`: the `ENOTEMPTY` teardown
+
+47-gaps-2 (`fd05a88c`) added the `rm` retry (`maxRetries: 5`) for an `ENOTEMPTY` on
+`<dir>/.datastore`. That was before `c92151e7`, which makes `FabricNode.stop()` close its own
+datastore.
+
+`blp-probe2.ts` drives `startLanePeer` and `stopLanePeers`. It records every datastore write after
+a node's `stop()` resolved, and how the write ended. Two peers per run, 3 runs per arm:
+
+| Arm | Conditions | Writes after `stop()` resolved, per run |
+|-----|------------|----------------------------------------|
+| tree, provider + enrolled | quiet | 2, both refused (closed) |
+| tree, two plain peers, one dialled | quiet, and 64 disk writers | 2, both refused, in every run |
+| A14B-P1q `this.#ownDatastore?.close()` removed | quiet, both shapes | 2, both `threw ENOENT`: the write went to the directory after `rm` finished |
+| A14B-P1io the same plant | 64 disk writers, plain | 2, both `threw ENOENT` |
+
+- The writer is the one `c92151e7` closed. With the close in, nothing reaches the directory.
+- The retry is removed, because it could only hide a regression of that close.
+- `datastore-persistence.node.test.ts`'s 47-GAPS A14 case is the one that goes red without the
+  close (3b, A14S-P1a and P1b).
+- An `ENOTEMPTY` itself was not reproduced. In these runs `rm` finished before the late write.
+- The first probe attempt under 64 writers used an enrolling pair. It failed at enrolment before
+  any teardown reading, and is not counted (see the enrolment cluster).
+
+Browser lane, `app-endpoint.browser.test.ts` (which loads this module): EXIT=0, 3 files (3
+engines), 12 tests, `real 13.61`.
+
+## A14, `speculation-agents`: a race in the fixture
+
+**Cause, read from two red lanes' printed lines** (`lane1.log`, and 3b `lane-final-1.log`):
+- `dispatches 23 against 22 shards`: one duplicate, on the tracked public shard (from the shard
+  list), `spent 1`.
+- `frozen-to-released` 415 ms and 527 ms.
+- The paired-owner shard settled at 420 ms and 460 ms, unduplicated.
+
+The fixture resumed all three frozen nodes when the **first** duplicate settled. Read from that,
+not observed directly: the paired owner's node was released before the scheduler judged its
+shard a straggler, so the node answered and the shard was never duplicated. When the paired
+shard was judged was not recorded.
+
+**Fix.** The thaw fires when both expected duplicates, the tracked public shard's and the paired
+shard's, have settled. A new assertion holds the order without load: the thaw is decided no
+earlier than both settled.
+
+| Plant | Conditions | Observed |
+|-------|------------|----------|
+| A14SP-P1r1 the thaw back to `if (duplicate) thaw()` | alone, quiet (load 9 to 13) | EXIT=1, `1 failed \| 5 passed`: `the thaw was decided at 4305, and the expected duplicates settled at 4592 and 4548` |
+| A14SP-P1r2 the same | the next run | EXIT=1, `1 failed \| 5 passed`: `the thaw was decided at 4313, and the expected duplicates settled at 4313 and 4542` |
+| (control) fix in | alone, quiet | EXIT=0, 6/6, `real 9.77`; `dispatches 33`, `spent 11` |
+| (control) fix in | alone, 128 CPU burners (load 40 to 84) | EXIT=0, 6/6, `real 38.83`; threshold 357 ms, frozen public shard 1571 ms |
+
+The spec's mutation-ledger entries (`X1`, `X2`) plant `bench.ts`, not the thaw, so their texts
+are not affected.
+
+## A14, the enrolment cluster: NOT closed
+
+The five sub-items are `enrollment-cost`, `owner-domain-agents`, `result-signature`,
+`quorum-agents` and `closed-fabric-agents`.
+
+**The texts, read in full and sorted** across the past lane logs:
+- `rpc to <provider> timed out after 30000ms` (most of them).
+- `rpc send to <provider> failed: The connect…`.
+- `… failed: [object Event]`. This is 47.1-GAPS G1's, not this row's.
+- `--peer-addr … could not be dialled: The operation was aborted due to timeout` (exit 2,
+  closed-fabric).
+- `result-signature`'s `expected false to be true` at `combineOn`.
+
+**Cause, measured: awaited datastore writes under disk-write contention.** `enrol-probe.ts` runs
+a provider and an enrolling `FabricNode` in one process. It times every `FsDatastore.put` and the
+authority's `enrol`, and samples the event-loop lag.
+
+| Conditions | provider start | enrolled start | puts during enrolment | summed put time | longest put | `enrol` entered | loop lag |
+|------------|---------------|----------------|----------------------|-----------------|-------------|-----------------|----------|
+| quiet | 67 to 184 ms | 122 to 172 ms | 35 | 16 to 17 ms | 1 ms | at 108 to 155 ms | 19 to 61 ms |
+| 64 disk writers, run 1 | 6771 ms | 43 996 ms, **failed** `timed out after 30000ms` | 37 | 25 387 ms | 1341 ms | **never** | 6714 ms |
+| 64 disk writers, run 2 | 2007 ms | 41 635 ms, **failed**, the same text | 31 | 20 183 ms | 1128 ms | **never** | 6992 ms |
+
+In a quiet run, 55 of 58 writes were `/peers/…` records, and every one carried new bytes. So
+skipping unchanged writes would remove nothing. That check keyed values by key across both
+nodes' stores, which share key names. It was not re-keyed per store.
+
+**What does not fix it, measured A/B.** No repo edit was kept. First, the same probe in one
+64-writer session:
+
+| `put` | enrolled start | `enrol` entered | loop lag |
+|-------|----------------|-----------------|----------|
+| the tree's (sync write + rename) | 18 913 ms, enrolled | at 16 637 ms | 5549 ms |
+| async write + rename (a probe-only subclass) | 10 018 ms, enrolled | at 8973 ms | 220 ms |
+| in memory | 647 ms, enrolled | at 136 ms | 149 ms |
+
+Then the five agent specs together. A preload in the agent children (`putspan2.mjs`) records
+put spans and loop lag, buffered.
+
+| Arm | Writers | EXIT | Files | put settle p50 / p99 / max | loop blocked by a put, max | loop lags over 200 ms |
+|-----|---------|------|-------|---------------------------|----------------------------|-----------------------|
+| tree | 0 | **0** | 5 passed, 16/16, `real 33.98` | 0.7 / 5.9 / 47.7 ms | 47.7 ms | 59, worst 904 ms |
+| tree | 32 | 1 | 5 failed, 6 tests failed, `real 273.78` | 278 / 796 / 1276 ms | 1276 ms | 878, worst 6920 ms |
+| async `put` (a candidate edit, reverted) | 32 | 1 | 5 failed, 4 tests failed, `real 219.00` | 375 / 2854 / 5753 ms | 1.2 ms | 48, worst 757 ms |
+| tree + `rpcTimeoutMs` 300 000 injected | 32 | 1 | 4 failed, 1 passed, `real 294.05` | 351 / 911 / 1690 ms | 1690 ms | 1050, worst 7399 ms |
+
+- An async `put` removes the loop blocking (1.2 ms), and the specs stay red with the same
+  `timed out after 30000ms`. So the cost is the latency of **awaited** writes, not a blocked
+  loop. The candidate was reversed by its inverse. `cmp` against the pre-edit copies printed
+  nothing, and `git diff --quiet` held for both files.
+- With a 300 s RPC budget the enrolments completed in 6.2 s to 22.7 s, and the files still went
+  red on **other** budgets:
+  - `did not announce in time` (60 s);
+  - `relay reservation refused: PERMISSION_DENIED`;
+  - `EncryptionFailedError: The operation was aborted due to timeout` (the Noise handshake);
+  - `enrollment … failed (refused …)`;
+  - an `ENOTEMPTY` in `closed-fabric-agents`' `afterAll` (row A22 below).
+
+  So no one budget is the fix.
+- An earlier lane was instrumented per put without buffering, so the instrument added writes;
+  it is not counted as a clean reading. It read 277 agent processes issuing 99 792 puts in one
+  node lane, p99 238 ms, max 5185 ms. The count does not depend on the instrument.
+
+**Why this stops at a checkpoint.** This is a correct node on a slow disk. Every arm with the
+writers removed is green, and nothing in the cluster's code is wrong in a way a case can force
+without load. Each remaining fix changes something this batch may not decide alone:
+1. **The store.** A write-behind or coalescing `FsDatastore` changes what a resolved `put`
+   means. That is an owner decision.
+2. **A lane.** Run the multi-process agent specs at `fileParallelism: false`, as `aot` does (the
+   2026-08-25 precedent), so their own disk writes stop contending with each other. It costs
+   lane time, and it is a `vitest.config.ts` change.
+3. **A budget lever.** `bin/agent.ts` has no `--rpc-timeout-ms`. Adding a flag to a production
+   binary is the owner's call, and the budget arm shows it is not enough alone.
+
+## A22 (new): agent-spec teardowns resolve before a SIGKILLed child has exited
+
+- `closed-fabric-agents`' `stopChild` sends SIGTERM. After 10 s it sends SIGKILL and **resolves
+  at once**, without waiting for `exit`. The `afterAll` then removes the work directory.
+- Seen once, in the 32-writer budget arm: `Error: ENOTEMPTY: directory not empty, rmdir
+  '…/member-at-seed/.datastore'`.
+- An agent outliving the SIGTERM there is consistent with the slow shutdown measured above. It
+  was not traced to this helper directly.
+- The same helper shape (`child.kill('SIGKILL')` and then `resolve()` in the timer) is in at
+  least 19 other `*.node.test.ts` files.
+- The fix: resolve only on `exit`, after the SIGKILL too. It is a new row, not done here,
+  because it spans those files.
+
+## Lanes
+
+Final node lane, after the last code commit (`d9aa74f1`), nothing staged, no plant live, no
+burners and no preload. Run twice, `EXIT=$?` read on the line after the command:
+
+| Run | EXIT | Files | Tests | real / user / sys | (user+sys)/real | load before, after |
+|-----|------|-------|-------|-------------------|-----------------|--------------------|
+| 1 | **0** | 275 passed, 5 skipped (280) | 4203 passed, 42 skipped | 133.49 / 1854.59 / 559.92 | 18.1 | 11.29, 60.27 |
+| 2 | **0** | 275 passed, 5 skipped (280) | 4202 passed, 43 skipped | 128.44 / 1856.66 / 543.71 | 18.7 | 51.61, 83.36 |
+
+No file was red, so no file was re-run alone.
+
+Earlier lanes in this batch, recorded and not counted as final:
+- `lane-measure-1` (before any change, with the G4 probe running beside it): EXIT=0, 275 passed.
+- `ps-lane0` (a put-timer preload in every agent child, unbuffered): EXIT=1, 8 files failed. The
+  instrument added a write per put, so this lane measured the instrument too.
+
+Other lanes, for the files this batch touched:
+- e2e, `app-endpoint-webrtc.e2e.test.ts`: EXIT=0, 1/1, `real 14.75`.
+- browser, `app-endpoint.browser.test.ts` (loads `browser-lane-peers.ts`): EXIT=0, 3 files, 12
+  tests, `real 13.61`.
+- node, `git-flow-rules` + `reach-fetch` together: EXIT=0, 38/38.
+- node, `speculation-agents` alone: EXIT=0, 6/6.
+
+## What is not met, and what this batch did not do
+
+- **A14 stays open** for `enrollment-cost`, `owner-domain-agents`, `result-signature`,
+  `quorum-agents` and `closed-fabric-agents`. The cause is measured, no fix is in, and the
+  batch ends at a checkpoint.
+- **A22 is new and open.**
+- **G4 is a budget, not a removal of the cost.** The file creation stays, because it is what the
+  case exercises. The budget's headroom at 64 writers is 60 / 29.9 = 2.0 times.
+- **The 64-writer contention is synthetic.** It reproduces the slowdown and the red. The red
+  lanes' own disk activity was not measured.
+- **`speculation-agents`' interleaving is read from printed lines**, not observed. The new
+  assertion holds the order the fix needs, on any host.
+- **`browser-lane-peers`: an `ENOTEMPTY` was not reproduced** in any arm. The evidence is that
+  every post-stop write is refused with the close in, and reaches the directory without it.
