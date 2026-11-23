@@ -1239,10 +1239,11 @@ const NODE_MEASUREMENT = {
    *
    * Two files: `packages/net/src/host-runtime-protocol.test.ts` (the host-runtime codec and the
    * host's stateful refusals, no node) and `packages/node/src/host-runtime.node.test.ts` (#61's
-   * criteria at real `FabricNode`s). Measured by collection: `npx vitest list --project node
-   * --filesOnly` read 252 at this plan's base (47-12's reading, the tree unchanged since in that
-   * respect) and **254** with both, and the two new paths are exactly these (the `agents`
-   * project's 31 are unchanged). `tests` stays at 4055 for the reason 47-01 gives above.
+   * criteria at real `FabricNode`s). Measured by collection with both files in the tree:
+   * `npx vitest list --project node --filesOnly` reads **254**, and both new paths are in it. The
+   * base figure is derived, not listed: 254 less these two is 252, which is 47-12's reading above
+   * (the `agents` project's 31 are unchanged). `tests` stays at 4055 for the reason 47-01 gives
+   * above.
    */
   files: 282,
   tests: 4055,
@@ -1821,7 +1822,9 @@ const NODE_MEASUREMENT = {
    * 926 ms, load/core about 0.57) and `host-runtime.node.test.ts` joins `MEASURED_NODE_SPANS`
    * above the cutoff, so `excludedInNode` moves by one and `unitFiles` by the other. Measured by
    * collection: `O2_UNIT_ONLY=1 npx vitest list --project node --filesOnly` read 199 with both
-   * files and before the row, and reads one fewer with the row in place.
+   * files and before the row, and reads one fewer with the row in place. Retaken after the
+   * plan's last cases landed (22 cases): 798, 783 and 781 ms by the same instrument, vitest
+   * `Duration` 964, 945 and 947 ms, still under the cut.
    */
   unitFiles: 196,
   unitTests: 3280,

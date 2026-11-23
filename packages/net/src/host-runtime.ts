@@ -86,6 +86,7 @@ export class HostRuntime {
   readonly #apps = new Map<string, RpcEndpoint>()
   readonly #incoming = new Map<number, Incoming>()
   readonly #listener: (event: MessageEvent) => void
+  readonly #onPortClosed: () => void
   #provider: HostRuntimeProvider | null = null
   #nextIncomingId = 1
   #closed = false
@@ -96,7 +97,13 @@ export class HostRuntime {
     this.#listener = (event) => {
       this.#receive(event.data)
     }
+    // The runtime closing its end is a close of this host: its requests are refused and the
+    // app requests waiting on it are answered at once, not left to time out.
+    this.#onPortClosed = () => {
+      this.close()
+    }
     port.addEventListener('message', this.#listener)
+    port.addEventListener('close', this.#onPortClosed)
     port.start()
   }
 
@@ -130,6 +137,7 @@ export class HostRuntime {
     this.#post({ v: HOST_RUNTIME_PROTOCOL_VERSION, event: 'stop' })
     this.#closed = true
     this.#port.removeEventListener('message', this.#listener)
+    this.#port.removeEventListener('close', this.#onPortClosed)
     this.#port.close()
   }
 
@@ -215,6 +223,11 @@ export class HostRuntime {
       case 'app.request': {
         const rpc = this.#apps.get(request.protocol)
         if (rpc === undefined) return { ok: false, refusal: 'app-not-open', detail: request.protocol }
+        // A body over the bound is refused here, by name, before anything is sent. A body AT the
+        // bound passes this check and its frame (the body plus the request envelope) is over the
+        // bound, so the receiving node's transport resets the stream before reading the body,
+        // and the runtime reads `op-failed` naming that reset: the same bound, applied to the
+        // frame (measured in `host-runtime.node.test.ts`).
         if (request.body.byteLength > node.maxMessageBytes) {
           return {
             ok: false,

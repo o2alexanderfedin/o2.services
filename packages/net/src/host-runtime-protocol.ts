@@ -112,12 +112,14 @@ export function describeHostRuntimeRefusal(refusal: HostRuntimeRefusal): string 
 
 /**
  * The port a host speaks on: the part of a `MessagePort` it uses. A browser `MessagePort` and
- * Node's global `MessageChannel` ports both satisfy it.
+ * Node's global `MessageChannel` ports both satisfy it. `close` is the event a port fires when
+ * its other end closes. Node fires it; Chromium, Firefox and WebKit in the browser lane did not
+ * (measured 2026-11-22, 47-14), so in a page, page code calls `HostRuntime.close()` itself.
  */
 export interface HostRuntimePort {
   postMessage(message: unknown, transfer: Transferable[]): void
-  addEventListener(type: 'message', listener: (event: MessageEvent) => void): void
-  removeEventListener(type: 'message', listener: (event: MessageEvent) => void): void
+  addEventListener(type: 'message' | 'close', listener: (event: MessageEvent) => void): void
+  removeEventListener(type: 'message' | 'close', listener: (event: MessageEvent) => void): void
   start(): void
   close(): void
 }

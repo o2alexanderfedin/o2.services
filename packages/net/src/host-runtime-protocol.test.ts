@@ -1,7 +1,8 @@
-import type { Blockstore, NodeRecords, PublicKeyHex, RecordIndex } from '@o2/core'
+import { MemoryNetwork } from '@o2/core'
+import type { Blockstore, CanonicalValue, NodeRecords, PublicKeyHex, RecordIndex } from '@o2/core'
 import { base58btc } from 'multiformats/bases/base58'
 import { CID } from 'multiformats/cid'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { blockCid } from './block.ts'
 import {
   HOST_RUNTIME_MAX_IN_FLIGHT,
@@ -13,7 +14,7 @@ import {
 import type { HostRuntimeRefusal } from './host-runtime-protocol.ts'
 import { HostRuntime } from './host-runtime.ts'
 import type { HostRuntimeNode } from './host-runtime.ts'
-import type { RpcEndpoint } from './rpc.ts'
+import { DEFAULT_RPC_TIMEOUT_MS, RpcEndpoint } from './rpc.ts'
 
 /**
  * APP-02 (o2 #61) - the host-runtime codec, and the host's stateful refusals, with no node.
@@ -223,8 +224,14 @@ function deferred<T>(): { readonly promise: Promise<T>; readonly resolve: (value
   return { promise, resolve }
 }
 
-/** A node whose `block.get` waits until the test releases that CID. */
-function fakeNode(): { readonly node: HostRuntimeNode; readonly release: (cid: string, bytes: Uint8Array<ArrayBuffer>) => void } {
+/**
+ * A node whose `block.get` waits until the test releases that CID. Given a network, its app
+ * endpoints are real `RpcEndpoint`s on it, as `host`; without one it opens none.
+ */
+function fakeNode(network?: MemoryNetwork): {
+  readonly node: HostRuntimeNode
+  readonly release: (cid: string, bytes: Uint8Array<ArrayBuffer>) => void
+} {
   const waits = new Map<string, ReturnType<typeof deferred<Uint8Array<ArrayBuffer> | undefined>>>()
   const waitFor = (cid: string): ReturnType<typeof deferred<Uint8Array<ArrayBuffer> | undefined>> => {
     const found = waits.get(cid) ?? deferred<Uint8Array<ArrayBuffer> | undefined>()
@@ -246,7 +253,10 @@ function fakeNode(): { readonly node: HostRuntimeNode; readonly release: (cid: s
     nodeKey: KEY,
     ownerKey: null,
     openAppEndpoint: async (): Promise<RpcEndpoint> => {
-      throw new Error('no app endpoints on the fake node')
+      if (network === undefined) throw new Error('no app endpoints on the fake node')
+      const rpc = new RpcEndpoint(network.connect('host'), { timeoutMs: 5_000 })
+      endpoints.push(rpc)
+      return rpc
     },
     maxMessageBytes: 1024,
     blockstore,
@@ -260,21 +270,25 @@ type Posted = { readonly [k: string]: unknown }
 
 const opened: MessagePort[] = []
 const hosts: HostRuntime[] = []
+const endpoints: RpcEndpoint[] = []
 
 afterEach(() => {
+  vi.useRealTimers()
   for (const host of hosts.splice(0)) host.close()
   for (const port of opened.splice(0)) port.close()
+  for (const rpc of endpoints.splice(0)) rpc.close()
 })
 
 /** A host over a fake node, and the runtime's end: send raw messages, read what came back. */
-function harness(): {
+function harness(network?: MemoryNetwork): {
   readonly host: HostRuntime
   readonly release: (cid: string, bytes: Uint8Array<ArrayBuffer>) => void
   readonly send: (message: unknown) => void
   readonly received: Posted[]
   readonly until: (count: number) => Promise<void>
+  readonly runtimePort: MessagePort
 } {
-  const { node, release } = fakeNode()
+  const { node, release } = fakeNode(network)
   const channel = new MessageChannel()
   opened.push(channel.port1, channel.port2)
   const host = new HostRuntime(node, channel.port1)
@@ -299,7 +313,7 @@ function harness(): {
       })
     }
   }
-  return { host, release, send: (message) => channel.port2.postMessage(message), received, until }
+  return { host, release, send: (message) => channel.port2.postMessage(message), received, until, runtimePort: channel.port2 }
 }
 
 async function cidOf(label: string): Promise<string> {
@@ -414,3 +428,127 @@ describe('APP-02 - the host refuses by state: hello, ids, in-flight bound, close
     expect(h.received[5]).toMatchObject({ id: 5, ok: true })
   })
 })
+
+/** A remote app endpoint on `network`, as `remote`, which the host's endpoint talks to. */
+function remoteOn(network: MemoryNetwork, timeoutMs = 5_000): RpcEndpoint {
+  const rpc = new RpcEndpoint(network.connect('remote'), { timeoutMs })
+  endpoints.push(rpc)
+  return rpc
+}
+
+/** Whether this engine fires `close` on a port when its other end closes. */
+async function closeEventFires(): Promise<boolean> {
+  const channel = new MessageChannel()
+  let fired = false
+  channel.port1.addEventListener('close', () => {
+    fired = true
+  })
+  channel.port1.start()
+  channel.port2.close()
+  await new Promise((resolve) => setTimeout(resolve, 100))
+  channel.port1.close()
+  return fired
+}
+
+describe('APP-02 - app requests through the host, over an in-process network (o2 #61)', () => {
+  it('names a remote app that replies with something other than bytes, and one that throws', async () => {
+    const network = new MemoryNetwork()
+    const remote = remoteOn(network)
+    const h = harness(network)
+    h.send({ v: 1, id: 0, op: 'hello', name: 'codec-lane', version: '1' })
+    h.send({ v: 1, id: 1, op: 'app.open', protocol: '/spic/rpc/1.0.0' })
+    await h.until(2)
+    expect(h.received[1]).toEqual({ v: 1, id: 1, ok: true })
+
+    remote.serve(async (): Promise<CanonicalValue> => ({ not: 'bytes' }))
+    h.send({ v: 1, id: 2, op: 'app.request', protocol: '/spic/rpc/1.0.0', to: 'remote', body: new Uint8Array([1]) })
+    await h.until(3)
+    expect(h.received[2]).toMatchObject({ id: 2, ok: false, refusal: 'op-failed' })
+    expect(String(h.received[2]?.['reason'])).toContain('replied with something other than bytes')
+
+    remote.serve(async (): Promise<CanonicalValue> => {
+      throw new Error('the photo would not decode')
+    })
+    h.send({ v: 1, id: 3, op: 'app.request', protocol: '/spic/rpc/1.0.0', to: 'remote', body: new Uint8Array([1]) })
+    await h.until(4)
+    expect(h.received[3]).toMatchObject({ id: 3, ok: false, refusal: 'op-failed' })
+    expect(String(h.received[3]?.['reason'])).toContain('the remote app failed: the photo would not decode')
+  })
+
+  it(`[probe APP-02/concurrency] holds ${HOST_RUNTIME_MAX_IN_FLIGHT} unanswered app requests and answers one more by name`, async () => {
+    const network = new MemoryNetwork()
+    const remote = remoteOn(network)
+    const h = harness(network)
+    h.send({ v: 1, id: 0, op: 'hello', name: 'codec-lane', version: '1' })
+    h.send({ v: 1, id: 1, op: 'app.open', protocol: '/spic/rpc/1.0.0' })
+    h.send({ v: 1, id: 2, op: 'app.serve', protocol: '/spic/rpc/1.0.0' })
+    await h.until(3)
+    const waiting = Array.from({ length: HOST_RUNTIME_MAX_IN_FLIGHT }, (_, i) =>
+      remote.request('host', new Uint8Array([i])).then(
+        () => 'answered',
+        () => 'failed',
+      ),
+    )
+    await h.until(3 + HOST_RUNTIME_MAX_IN_FLIGHT)
+    expect(h.received.slice(3).every((m) => m['event'] === 'app.incoming')).toBe(true)
+    // One more, while all of them wait on the runtime: answered at once, by name.
+    expect(await remote.request('host', new Uint8Array([0xff]))).toEqual({
+      error: `the runtime has ${HOST_RUNTIME_MAX_IN_FLIGHT} app requests unanswered`,
+    })
+    // Answering one frees its place.
+    const first = h.received[3]
+    h.send({ v: 1, id: 3, op: 'app.reply', incomingId: first?.['incomingId'], body: new Uint8Array([1]) })
+    expect(await waiting[0]).toBe('answered')
+    // Left unanswered; the endpoints close after the case, which rejects it.
+    void remote.request('host', new Uint8Array([0xfe])).catch(() => {})
+    await h.until(5 + HOST_RUNTIME_MAX_IN_FLIGHT)
+    expect(h.received.at(-1)).toMatchObject({ event: 'app.incoming' })
+  })
+
+  it('fails an app request the runtime does not answer in time, and its late reply finds nothing', async () => {
+    const network = new MemoryNetwork()
+    const remote = remoteOn(network, 10 * DEFAULT_RPC_TIMEOUT_MS)
+    const h = harness(network)
+    h.send({ v: 1, id: 0, op: 'hello', name: 'codec-lane', version: '1' })
+    h.send({ v: 1, id: 1, op: 'app.open', protocol: '/spic/rpc/1.0.0' })
+    h.send({ v: 1, id: 2, op: 'app.serve', protocol: '/spic/rpc/1.0.0' })
+    await h.until(3)
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const asked = remote.request('host', new Uint8Array([5]))
+    await h.until(4)
+    const incomingId = h.received[3]?.['incomingId']
+    vi.advanceTimersByTime(DEFAULT_RPC_TIMEOUT_MS - 1)
+    vi.advanceTimersByTime(1)
+    expect(await asked).toEqual({ error: 'the runtime did not answer in time' })
+    vi.useRealTimers()
+    h.send({ v: 1, id: 3, op: 'app.reply', incomingId, body: new Uint8Array([1]) })
+    await h.until(5)
+    expect(h.received[4]).toMatchObject({ id: 3, ok: false, refusal: 'op-failed' })
+    expect(String(h.received[4]?.['reason'])).toContain('no unanswered app request')
+  })
+
+  it('closes when the runtime closes its end, so a waiting app request is answered at once', async (ctx) => {
+    if (!(await closeEventFires())) {
+      // Measured 2026-11-22: none of the browser lane's three engines fires `close` on a port,
+      // so this case runs in the node lane only. Page code calls `close()` in a page.
+      ctx.skip()
+      return
+    }
+    const network = new MemoryNetwork()
+    const remote = remoteOn(network)
+    const h = harness(network)
+    h.send({ v: 1, id: 0, op: 'hello', name: 'codec-lane', version: '1' })
+    h.send({ v: 1, id: 1, op: 'app.open', protocol: '/spic/rpc/1.0.0' })
+    h.send({ v: 1, id: 2, op: 'app.serve', protocol: '/spic/rpc/1.0.0' })
+    await h.until(3)
+    const asked = remote.request('host', new Uint8Array([9]))
+    await h.until(4)
+    const startedAt = Date.now()
+    h.runtimePort.close()
+    expect(await asked).toEqual({ error: 'the host runtime closed' })
+    expect(Date.now() - startedAt).toBeLessThan(2_000)
+    // The endpoint stays, refusing by name (47-GAPS B10).
+    expect(await remote.request('host', new Uint8Array([10]))).toEqual({ error: 'the host runtime closed' })
+  })
+})
+

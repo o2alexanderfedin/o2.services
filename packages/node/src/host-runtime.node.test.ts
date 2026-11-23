@@ -221,6 +221,14 @@ describe('APP-02 - #61 acceptance criteria against a real FabricNode', () => {
     expect(over).toMatchObject({ ok: false, refusal: 'body-too-large' })
     expect(a.egress.manifest.entries.length).toBe(before)
     expect(servedAtB).toBe(0)
+    // A body AT the bound passes the host's check; its frame is over the bound, so B's
+    // transport resets the stream before reading the body, and the runtime reads that by name,
+    // not a timeout. Observed: `... send-failed: rpc send to <B> failed: <B> reset the stream
+    // carrying a 8388629-byte framed message before accepting it`.
+    const at = await runtime.ask({ op: 'app.request', protocol: APP, to: b.peerId, body: new Uint8Array(bound) })
+    expect(at).toMatchObject({ ok: false, refusal: 'op-failed' })
+    expect(String(at['reason'])).toContain('framed message before accepting it')
+    expect(servedAtB).toBe(0)
     // An app id the port never opened is refused by name, not timed out.
     const unopened = await runtime.ask({ op: 'app.request', protocol: '/other/1.0.0', to: b.peerId, body: new Uint8Array(1) })
     expect(unopened).toMatchObject({ ok: false, refusal: 'app-not-open' })
@@ -241,6 +249,12 @@ describe('APP-02 - #61 acceptance criteria against a real FabricNode', () => {
     expect(put).toEqual({ v: 1, id: 1, ok: true, cid: expected })
     const got = await atA.ask({ op: 'block.get', cid: expected })
     expect([...(got['bytes'] as Uint8Array)]).toEqual([...bytes])
+    // [probe APP-02/empty] zero bytes, into the node's real store, and back.
+    const emptyCid = (await blockCid(new Uint8Array(0))).toString()
+    expect(await atA.ask({ op: 'block.put', bytes: new Uint8Array(0) })).toMatchObject({ ok: true, cid: emptyCid })
+    expect(await a.store.has((await blockCid(new Uint8Array(0))))).toBe(true)
+    const emptyBack = await atA.ask({ op: 'block.get', cid: emptyCid })
+    expect((emptyBack['bytes'] as Uint8Array).byteLength).toBe(0)
 
     // Discovery is asked from B's port: a node's asking index excludes the node itself
     // (`DhtRecordIndexOptions.self`), so A's own runtime would never list A.
