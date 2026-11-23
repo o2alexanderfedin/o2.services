@@ -102,12 +102,25 @@
  * | Javy handler | 0.5679 / 0.9407 ms | 0.5241 / 0.8266 | 0.5978 / 0.9122 | 4.48 / 3.13 / 3.56 ms |
  * | Javy handler, called | 0.6213 / 1.1722 ms | 0.5836 / 1.0937 | 0.6544 / 1.0415 | 4.82 / 3.54 / 3.15 ms |
  *
- * So one Javy replay costs at least about **0.52 to 0.65 ms at the median and up to 1.17 ms
- * at p95**, about 6.5x the echo fixture in the same run. Beside it, the native k=2 minus k=1
- * reading of `guest-fetch.perf.test.ts`, re-run in the same session, was 0.1053 and
- * 0.0869 ms: a Javy replay floor is about 5x to 7.5x a native replay. Compile is cheap
- * (3 to 5 ms) because V8 compiles lazily; it is paid once per task, not per replay.
- * `/usr/bin/time -p` over the harness: real 0.52 / 0.46 / 0.50 s, user 0.71 / 0.65 / 0.69,
+ * Those are warm readings: 20 rounds were discarded first, and a task runs at most 17. So the
+ * same harness was also run **cold**, with no warm-up and 17 rounds, once per module in each
+ * of 5 fresh processes. Round 0 there is the task's first run and rounds 1 to 16 are its
+ * replays:
+ *
+ * | module | compile | round 0 (first run) | median of rounds 1 to 16 (replays) |
+ * |---|---|---|---|
+ * | `wasi-echo` | 1.05 to 1.17 ms | 0.60 to 0.72 ms | 0.056 to 0.092 ms |
+ * | Javy handler | 4.27 to 5.12 ms | 7.22 to 9.17 ms | 0.572 to 0.763 ms |
+ * | Javy handler, called | 4.80 to 5.19 ms | 8.97 to 11.61 ms | 0.706 to 0.875 ms |
+ *
+ * So the first run of a Javy task pays a one-off 7 to 12 ms on top of a 4 to 5 ms compile,
+ * and **each replay after it costs about 0.57 to 0.87 ms at the median** (warm: 0.52 to
+ * 0.65 ms, p95 up to 1.17 ms), about 6.5x to 7.3x the echo fixture in the same run. Why
+ * round 0 is slow was not isolated; deferred (lazy) compilation of the functions it first
+ * calls is the likely cause and is not measured. Beside it, the native k=2 minus k=1 reading
+ * of `guest-fetch.perf.test.ts`, re-run in the same session, was 0.1053 and 0.0869 ms: a
+ * Javy replay floor is about 5x to 10x a native replay. `/usr/bin/time -p` over the warm
+ * harness: real 0.52 / 0.46 / 0.50 s, user 0.71 / 0.65 / 0.69,
  * sys 0.23 / 0.19 / 0.22, so `(user+sys)/real` 1.81 / 1.83 / 1.82. `uptime` read machine
  * load averages 23.8 to 25.2 (32 cores); the perf spec's host-conditions reporter read
  * load/core 0.74 to 0.77 ("quiet").
