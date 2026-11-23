@@ -45,7 +45,7 @@ Task IDs are filled in by the planner. The rows below are the requirement-level 
 | Requirement | Secure behavior | Test type | Automated command | File exists | Status |
 |-------------|-----------------|-----------|-------------------|-------------|--------|
 | CAP-03 | Host list (incl. wildcard canonical form) inside the signature. Altering or stripping it gives `bad-signature`. The `707ec0e` literal stays green, plus a new HEAD-`120550c1` literal. Malformed refuses the whole record | unit | `npx vitest run --project node packages/core/src/naming.test.ts packages/net/src/protocol.test.ts` | ✅ extend | ✅ green 2026-11-23: `naming.test.ts`, `protocol.test.ts` (node lane EXIT=0 at e19e9f77) |
-| CAP-02 | Reach chain: valid; expired, wrong audience, missing ability and subject mismatch refused; an onward link cannot widen; a pre-change delegation literal still verifies; wire round trip re-verifies | unit | `npx vitest run --project node packages/core/src/capability.test.ts` plus the new grant spec | ✅ (created) | ✅ green 2026-11-23: `capability.test.ts`, `network-reach-guard.test.ts` (NR3-NR10 caught) |
+| CAP-02 | Reach chain: valid; expired, wrong audience, missing ability and subject mismatch refused; an onward link cannot widen; a pre-change delegation literal still verifies; wire round trip re-verifies | unit | `npx vitest run --project node packages/core/src/capability.test.ts` plus the new grant spec | ✅ (created) | ✅ green 2026-11-23: `capability.test.ts` (NR6, NR7, NR10 caught), `naming.test.ts` (NR4, NR5), `network-reach-guard.test.ts` (NR8), `protocol.test.ts` (NR3) |
 | CAP-02 | Both tiers: public + declared + granted runs (positive control). No delegation, expired, no label, sovereign, unsigned node and unenrolled node are each refused. The requestor's text lacks the policy, and the operator log has it | integration | `npx vitest run --project node packages/node/src/fabric-node.node.test.ts`; `npx vitest run --project browser <composition spec>` | ✅ extend | ✅ green 2026-11-23: `reach-fetch.node.test.ts` (SC2 matrix), `fabric-node.node.test.ts`, `network-reach-composition.browser.test.ts` (browser lane EXIT=0, three engines) |
 | CAP-04 | Fetch service: HTTPS only; a host outside the effective set refused; redirect refused; caps; egress entry recorded; sovereign bytes in the body refused; one service serves the guest import and the APP-02 message | unit + integration | `npx vitest run --project node <fetch-service spec> packages/core/src/executor/wasm.test.ts packages/core/src/executor/worker-executor.test.ts` | ✅ (created) | ✅ green 2026-11-23: `fetch-service.test.ts`, `reach-fetch.node.test.ts` ("one FetchService" case), `wasm.test.ts`, `worker-executor.test.ts` |
 | CAP-04 | Trap-and-replay: a run with a pending fetch is discarded even when the guest catches the sentinel; a divergent replay request is refused; native and WASI guests on one namespace; replay cost measured and recorded | unit | `npx vitest run --project node packages/core/src/executor/wasm.test.ts` plus the WASI executor spec | ✅ extend | ✅ green 2026-11-23: `wasm.test.ts`, `wasi-executor.test.ts`; replay cost in `guest-fetch.perf.test.ts` (47-10) |
@@ -78,11 +78,13 @@ All phase behaviors have automated verification.
 
 ## Validation Sign-Off
 
-- [x] All tasks have `<automated>` verify or Wave 0 dependencies
-- [x] Sampling continuity: no 3 consecutive tasks without automated verify
+- [ ] All tasks have `<automated>` verify or Wave 0 dependencies
+- [ ] Sampling continuity: no 3 consecutive tasks without automated verify
 - [x] Wave 0 covers all MISSING references
 - [x] No watch-mode flags
 - [x] Feedback latency < 180s
 - [x] `nyquist_compliant: true` set in frontmatter
+
+**Not audited (2026-11-23):** the first two boxes are statements about the 25 plans' task-level `<automated>` tags and their ordering. The closure pass did not grep the plans for them, so they stay unticked. `nyquist_compliant: true` rests on the requirement-level map above: each row has an automated spec, it is green, and its plants were caught.
 
 **Approval:** validated 2026-11-23 by the Phase 47 closure pass. The node, agents, browser and e2e lanes were each green at `e19e9f77`, and the 147 phase ledger ids were each caught. The feedback latency held for the node lane (68.55 s). The agents and e2e lanes are slower by design (501 s and 1521 s) and are not per-task feedback lanes. B2 and B23 are still open owner questions; neither is a validation row.

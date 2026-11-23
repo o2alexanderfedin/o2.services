@@ -148,7 +148,7 @@ The closure brief's "finding 4" (#61 rule 3) is H5 and A1 in this numbering.
 - `e2635435` WR-03 `live:` isolation
 - `e19e9f77` #61 rule 3, node-local half
 
-Every later commit is docs only. `npm run typecheck` gave EXIT=0 after each code commit.
+Every later commit is docs only. `npm run typecheck` gave EXIT=0 after `d771f345` and after `e2635435`, and again at HEAD after the docs commits. The tree is byte-identical in code to `e19e9f77`. The debt-marker grep over the added lines of `git diff be00d363..e19e9f77 -- packages` counted 0.
 
 ### Lanes at `e19e9f77`
 
@@ -185,13 +185,13 @@ and the P-series hand readings.
 | H2 | B3, B6 and B21 stand on orchestrator rulings | **Still open (owner)** | Not touched. B21's row still says "owner may override". B22 is also closed by an orchestrator ruling (fail closed), and its row says so |
 | H3 | No full e2e or agents lane after `f1867c4d` | **Met** | e2e EXIT=0 (75 files, 383 tests) and agents EXIT=0 (30 files, 156 tests), each run alone at `e19e9f77`, which carries `f1867c4d`. Node and browser lanes are also green at the same SHA |
 | H4 | The Phase 47 ledger plants are on record only | **Met for every ledger entry** | 147 of 147 caught, tree clean afterwards, no other writer in the tree. This includes AE1 (#60's plant, `node.rpc` reused), AE5 (#61's plant, the tap bypassed), NR3-NR10, NF1-NF19, RF1/4/5, NA1, AE1-AE5b, HR1, STB1, RQ4e, AD1b, HC1, NG1, AR1-AR5b, SD1-SD4 and B18a. **Not re-observed, because they are not ledger entries:** W1, AR3e, NG1's browser half, 47-16's browser refusal plants and the P-series |
-| H5 | #61 rule 3: provider name and version in the start report and telemetry | **Half built. The other half is an owner question (47-GAPS B23)** | `e19e9f77`: `HostRuntimeNode.hostedRuntimes` is required. The host records each accepted `hello` there. Both `FabricNode` and `BrowserNode` expose a bounded `HostedRuntimes` that the operator reads as `hostedRuntimes.providers`. Cases: `host-runtime.node.test.ts`, `host-runtime.browser.test.ts` (three engines), `host-runtime-protocol.test.ts` (dedupe and bound). Plants HR3a/HR3b removed the record call: Node `expected [] to deeply equal [ { name: 'o2-node-lane', …(1) } ]`; the tab test was red on each engine. Both were restored by the surgical inverse, `cmp` 0. **Why the start report and telemetry do not carry it:** the BROW-01 start row is recorded at construction and served to peers, before any runtime can attach. A runtime-supplied string sent to peers or to the frozen-schema telemetry funnel is new disclosed data. **The agent (`bin/agent.ts`) hosts no runtime** (no production code constructs `HostRuntime`), so its start handshake has nothing to report |
+| H5 | #61 rule 3: provider name and version in the start report and telemetry | **Half built. The other half is an owner question (47-GAPS B23)** | `e19e9f77`: `HostRuntimeNode.hostedRuntimes` is required. The host records each accepted `hello` there. Both `FabricNode` and `BrowserNode` expose a bounded `HostedRuntimes` that the operator reads as `hostedRuntimes.providers`. Cases: `host-runtime.node.test.ts`, `host-runtime.browser.test.ts` (three engines), `host-runtime-protocol.test.ts` (dedupe and bound). Plants HR3a/HR3b removed the record call: Node `expected [] to deeply equal [ { name: 'o2-node-lane', …(1) } ]`; the tab test was red on each engine. Both were restored by the surgical inverse, `cmp` 0. **Why the start report and telemetry do not carry it:** the BROW-01 start row is recorded at construction and served to peers, before any runtime can attach. A runtime-supplied string sent to peers or to the frozen-schema telemetry funnel is new disclosed data. The local `startReport` getter is computed from peer-exchanged `(browser, result)` counts and has no per-node field (47-GAPS B23 cites the lines). **The agent (`bin/agent.ts`) hosts no runtime** (no production code constructs `HostRuntime`), so its start handshake has nothing to report |
 | A1 | `host-runtime.ts`: `.provider` is read by nothing outside tests | **Closed in part** | Same as H5. The node now reads the `hello` into its own record |
 | A2 | `f1867c4d` had no full e2e or agents lane after it | **Met** | Same as H3 |
 | A3 | `reach-fetch` no-reach-grants row, and `two-tabs`/`demo-byo` B9a negatives: the zero count is structural | **Unchanged, by design (Info)** | That node has no fetch service, so no request can exist, and the row's named `reach-not-offered` refusal carries the claim. Related: B22 removed the matrix listings for hosts that no chain grants. Those hosts now resolve to a public address, which the harness port records and refuses. So the zero-target assertions of the undeclared, not-covered and no-delegation rows still go red on a leak, instead of becoming structural |
 | A4 | `:1714` "runs a module that declares nothing": `requests = []` cannot fail | **Unchanged (Info)** | `MODULE_WRITES_PARTITION` never fetches, and the case's claim is carried by its other assertions, as the report says |
 | A5 | 47-16 browser refusal rows had no plant watched | **Not re-observed (Info)** | They are not ledger entries, so `test:mutations` does not plant them. The guard code is shared, and the node-tier rows are ledger entries and were caught. This pass's own browser plants (WR03f, HR3b) were watched red on all three engines |
-| A6 | Debt markers | **None added** | No `TODO`/`FIXME`/`TBD`/`XXX`/`HACK` in this pass's diffs |
+| A6 | Debt markers | **None added** | `git diff be00d363..e19e9f77 -- packages`, added lines, `grep -cE "TODO\|FIXME\|TBD\|XXX\|HACK"` = 0 |
 | K | REQUIREMENTS.md unticked; VALIDATION draft; 47-23-SUMMARY `checkpoint` | **VALIDATION and 47-23 updated; REQUIREMENTS left to the orchestrator** | `47-VALIDATION.md`: `status: validated`, `nyquist_compliant: true`, `wave_0_complete: true`, and each row names its spec. `47-23-SUMMARY.md`: `status: complete`, with a dated addendum (B18 `c21eb061`/`1480448d`, B19 `28940294`/`deb1b407`, B19b `1d371333`, B20 `f1867c4d`/`5a8402f6`, and the lanes above). This pass may not edit REQUIREMENTS.md, ROADMAP.md or STATE.md |
 
 ### Also closed in this pass
@@ -217,4 +217,11 @@ and the P-series hand readings.
 - Criterion 6's plants, AE1 and AE5, were caught.
 - Still waiting for the owner: B2, B23, and the confirmation of the orchestrator rulings on B3,
   B6, B21 and B22.
+
+**Recorded beside the lanes:**
+- `reach-fetch.node.test.ts`, run alone during B22, was red once. Enrolment `rpc ... timed out after
+  30000ms` at 1-minute load 19.5. The immediate re-run was green (67 of 67), and so was every lane
+  after it. This is a known load-sensitive spec.
+- `vitest.config.ts`'s `tests` (4492) is stale against the lanes' 4370 + 159 = 4529, so A12's
+  closure no longer holds at phase end. It was not moved here.
 
