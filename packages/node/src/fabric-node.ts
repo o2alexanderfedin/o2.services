@@ -198,6 +198,8 @@ import {
   startCertificateRenewal,
   RELAY_MAX_RESERVATION_TTL_MS,
   PeerVerifier,
+  ADMITS_NO_PEER,
+  FabricDhtGate,
   admitsAnyPeer,
   audienceKeyOf,
   generateSeed,
@@ -1065,6 +1067,12 @@ export interface RelayAdmissionGateOptions {
   readonly retryGapMs?: number
   /** Observes every decision, admitted and refused alike. */
   readonly onDecision?: (decision: AdmissionDecision) => void
+}
+
+/** 47-GAPS B24 — whether the DHT's issuer set is exactly the verifier's, as sets. */
+function sameIssuers(a: ReadonlySet<PublicKeyHex>, b: readonly PublicKeyHex[]): boolean {
+  const other = new Set(b)
+  return a.size === other.size && [...a].every((issuer) => other.has(issuer))
 }
 
 /**
@@ -1936,6 +1944,8 @@ export class FabricNode {
    * verdict would be new public surface with no production caller.
    */
   readonly #verifier: PeerVerifier
+  /** 47-GAPS B24 — see `FabricDhtGate`. Stopped beside `#verifier`. */
+  readonly #dhtGate: { readonly gate: FabricDhtGate; readonly ownVerifier: PeerVerifier | null } | null
   /** See {@link registrationRefusal}. Mutable because it is written once, after start. */
   #registrationRefusal: string | undefined
   readonly #publisher: RecordPublisher | null
@@ -2032,6 +2042,8 @@ export class FabricNode {
     authority: EnrollmentAuthority | null
     certificates: CertificateHolder
     verifier: PeerVerifier
+    /** 47-GAPS B24. The DHT gate, and its own verifier when it is not `verifier`. */
+    dhtGate: { readonly gate: FabricDhtGate; readonly ownVerifier: PeerVerifier | null } | null
     relayFailures: readonly RelayDialFailure[]
     sovereignCids: SovereignCids | 'forgets-sovereignty-between-jobs'
     startLedger: StartOutcomeLedger
@@ -2065,6 +2077,7 @@ export class FabricNode {
     this.#authority = parts.authority
     this.#certificates = parts.certificates
     this.#verifier = parts.verifier
+    this.#dhtGate = parts.dhtGate
     this.#admissionLog = parts.admissionLog
     this.#fetchService = parts.fetchService
     this.#declinedReach = parts.declinedReach
@@ -2647,6 +2660,30 @@ export class FabricNode {
     // leaves one listening is a leak the caller has no handle to close.
     undo.push(() => libp2p.stop())
 
+    // 47-GAPS B24 — the fabric DHT holds and names certified peers only. Owner ruling
+    // 2026-11-23. Installed here, straight after `createLibp2p` and before any dial this
+    // factory makes, so the first routing-table add already goes through it; it is
+    // fail-closed until `bind` below hands it the predicate, which needs the rpc endpoint.
+    //
+    // **Which issuers.** A node that pins issuers in either place gates: `trustedIssuers`
+    // (whose certificates it believes) and a pinned `relayAdmission` (whose holders it lets
+    // in). The relay in B24 pinned only the second, and it was the relay's own DHT that named
+    // the peer it had refused. A node that pins neither gets no gate at all, so its DHT is the
+    // tree before this line, which is the `verifiedPeers` posture. An empty admission set
+    // admits nobody here too, as it does at the reservation gate.
+    const dhtIssuers: ReadonlySet<PublicKeyHex> | null = admitsAnyPeer(options.relayAdmission)
+      ? (options.trustedIssuers ?? []).length === 0
+        ? null
+        : new Set(options.trustedIssuers)
+      : new Set([...(options.relayAdmission as ReadonlySet<PublicKeyHex>), ...(options.trustedIssuers ?? [])])
+    const dhtGate =
+      dhtIssuers === null
+        ? null
+        : FabricDhtGate.install(libp2p.services.dht, {
+            self: libp2p.peerId.toString(),
+            connected: (peerId) => libp2p.getPeers().some((peer) => peer.toString() === peerId),
+          })
+
     // SCHED-06 — this node's own admission control, handed to `serveAgent` below.
     //
     // Constructed here, before the relay dials and before the transport, so a
@@ -3040,6 +3077,17 @@ export class FabricNode {
         ? {}
         : { certificates: new DatastoreCertificateCache(libp2pDatastore) }),
     })
+
+    // 47-GAPS B24 — the DHT gate's predicate is a `PeerVerifier`, never a second check. When
+    // the DHT's issuers are exactly the verifier's, it IS the verifier; when a pinned
+    // `relayAdmission` widens them, it is a second instance of the same class over the union.
+    const dhtMembership: PeerVerifier | null =
+      dhtIssuers === null || dhtIssuers.size === 0
+        ? null
+        : sameIssuers(dhtIssuers, options.trustedIssuers ?? [])
+          ? verifier
+          : PeerVerifier.start({ libp2p, rpc, peers: () => transport.peers, trustedIssuers: dhtIssuers })
+    dhtGate?.bind(dhtMembership ?? ADMITS_NO_PEER)
 
     // Blocks this node lacks are pulled from whichever peers are connected **and
     // verified**. AUTH-02, and 17-CONTEXT.md decision 8: this line is the whole of the
@@ -3465,6 +3513,10 @@ export class FabricNode {
       authority,
       certificates,
       verifier,
+      dhtGate:
+        dhtGate === null
+          ? null
+          : { gate: dhtGate, ownVerifier: dhtMembership !== null && dhtMembership !== verifier ? dhtMembership : null },
       relayFailures,
       sovereignCids,
       startLedger,
@@ -4245,6 +4297,9 @@ export class FabricNode {
     // a stopped node that kept them would react to a `peer:connect` by issuing a records
     // request through an endpoint it has already closed.
     this.#verifier.stop()
+    // 47-GAPS B24 — the DHT gate's verifier, when it is its own, holds the same two listeners.
+    this.#dhtGate?.gate.stop()
+    this.#dhtGate?.ownVerifier?.stop()
     await this.transport.stop()
     await this.libp2p.stop()
     // 47-GAPS A14: last, so nothing this node runs can still need it, and before `stop()`

@@ -92,6 +92,11 @@ export { DEFAULT_VERDICT_RETRY_FLOOR_MS, PeerVerifier } from './peer-verifier.ts
 export type { PeerFailure, PeerVerdict, CertificateCache,
   PeerVerifierOptions } from './peer-verifier.ts'
 
+// 47-GAPS B24 — the fabric DHT names and holds certified peers only, on both tiers, through
+// the node's own `PeerVerifier`. Here because both `@o2/node` and `@o2/browser` install it.
+export { ADMITS_NO_PEER, DHT_GATE_SWEEP_FLOOR_MS, DhtGateHookMissing, FabricDhtGate } from './fabric-dht-gate.ts'
+export type { DhtMembership, DhtStanding, FabricDhtGateOptions } from './fabric-dht-gate.ts'
+
 // AUTH-01 — one on-device seed, read in two namespaces.
 export {
   SEED_BYTES,

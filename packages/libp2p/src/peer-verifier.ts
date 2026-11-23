@@ -699,6 +699,52 @@ export class PeerVerifier {
   }
 
   /**
+   * 47-GAPS B24 — ask again now, even while an earlier ask is still in flight.
+   *
+   * Measured on the fabric DHT gate's first run: a node dials its relay before it serves
+   * `records`, so the relay's first ask is **destroyed** rather than answered and the memoised
+   * promise waits out the whole RPC budget (30 s) before a refusal lands that could be retried.
+   * {@link verify}'s memo keeps every caller on that one doomed ask. This drops the memo and
+   * asks again, which `#lastAsk`'s generation already makes safe: the older ask, landing
+   * second, writes nothing.
+   *
+   * Every bound {@link verifiedPeers} reads is kept: a node that pins nobody asks nobody, a
+   * settled verdict takes the same `#refresh` step (so a `FINAL` refusal is never re-asked and
+   * a lapsed acceptance is demoted), and nothing is asked inside the retry floor of the last
+   * ask, settled or not.
+   */
+  reask(peerId: string): void {
+    if (this.#stopped || this.#trustedIssuers.size === 0) return
+    if (this.#verdicts.has(peerId)) {
+      this.#refresh(peerId)
+      return
+    }
+    const last = this.#lastAsk.get(peerId)
+    if (last !== undefined && this.#now() - last.at < this.#retryFloorMs) return
+    this.#inFlight.delete(peerId)
+    void this.verify(peerId)
+  }
+
+  /**
+   * 47-GAPS B24 — where a peer stands right now, read with no side effect.
+   *
+   * The fabric DHT's gate (`fabric-dht-gate.ts`) reads this on every reply it builds, so it
+   * must neither issue a request nor write a verdict. It differs from {@link verdictFor} in one
+   * way only: it reads the clock, so an acceptance whose certificate has lapsed stands as
+   * `'refused'` here before anything has demoted it. Same clock, same `expiresAt` comparison
+   * as {@link PeerVerifier.#demoteIfExpired}'s guard. A node that pins nobody admits everybody,
+   * the {@link verifiedPeers} posture. `'unknown'` is a peer with no settled verdict: never
+   * asked, still pending, or dropped on disconnect.
+   */
+  standing(peerId: string): 'admitted' | 'refused' | 'unknown' {
+    if (this.#trustedIssuers.size === 0) return 'admitted'
+    const settled = this.#verdicts.get(peerId)
+    if (settled === undefined) return 'unknown'
+    if (!settled.ok) return 'refused'
+    return settled.certificate.expiresAt > this.#now() ? 'admitted' : 'refused'
+  }
+
+  /**
    * Verify one peer. Concurrent callers share one request; a settled answer is memoised.
    *
    * **This used to say "at most once per connection", and that was the defect** — see

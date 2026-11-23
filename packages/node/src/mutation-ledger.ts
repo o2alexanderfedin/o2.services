@@ -5839,6 +5839,125 @@ export const MUTATIONS: readonly Mutation[] = [
     signatureSource: 'test-title',
     project: 'browser',
   },
+  {
+    id: 'B24a',
+    why:
+      '47-GAPS B24, owner ruling 2026-11-23: the Node factory installs the fabric DHT certificate ' +
+      'gate. Without it every DHT responder, the gated relay too, names a peer the relay refused ' +
+      'with its direct address, and a third node dials it about 1 s after it starts.',
+    file: 'packages/node/src/fabric-node.ts',
+    find: '    const dhtGate =\n      dhtIssuers === null\n',
+    replace: '    const dhtGate =\n      (true as boolean)\n',
+    caughtBy: ['packages/node/src/admission-agents.node.test.ts'],
+    // Observed by hand 2026-11-23 (`-t "clause 3"`): EXIT=1, `DHT responders named the unadmitted
+    // arm in their replies (relay …, member …): expected [ …(5) ] to strictly equal []`, all
+    // five responders. Restored by the surgical inverse; `cmp` exit 0.
+    signature: 'clause 3 — a third node given only what the relay advertises derives no address for the unadmitted arm, and one for the enrolled arm',
+    signatureSource: 'test-title',
+    project: 'agents',
+  },
+  {
+    id: 'B24b',
+    why:
+      '47-GAPS B24: a node whose only pin is `relayAdmission` gates its DHT. B24 was that relay: ' +
+      'it pinned no `trustedIssuers`, so a gate keyed on the verifier alone left it open.',
+    file: 'packages/node/src/fabric-node.ts',
+    find: '      : new Set([...(options.relayAdmission as ReadonlySet<PublicKeyHex>), ...(options.trustedIssuers ?? [])])\n',
+    replace: '      : null\n',
+    caughtBy: ['packages/node/src/fabric-dht-gate.node.test.ts'],
+    // Observed by hand 2026-11-23: EXIT=1, `Tests  1 failed (1)`, `expected [ Array(1) ] to not
+    // include '12D3KooW…'` (the admitting node named the stranger). Restored; `cmp` exit 0.
+    signature: 'names an unverified peer from an open node, and from neither a trusting nor an admitting one',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
+  {
+    id: 'B24c',
+    why: "47-GAPS B24 on the tab tier: the tab factory installs the gate when the tab pins an issuer.",
+    file: 'packages/browser/src/browser-node.ts',
+    find: '      (options.trustedIssuers ?? []).length === 0\n        ? null\n        : FabricDhtGate.install(',
+    replace: '      (true as boolean)\n        ? null\n        : FabricDhtGate.install(',
+    caughtBy: ['packages/browser/src/fabric-dht-gate.browser.test.ts'],
+    // Observed by hand 2026-11-23: EXIT=1, three failed, one per engine, `expected [ Array(1) ] to
+    // not include '12D3KooW…'`. Restored by the surgical inverse; `cmp` exit 0.
+    signature: 'leaves a peer it has not verified out of a pinning tab’s DHT replies, and an open tab names it',
+    signatureSource: 'test-title',
+    project: 'browser',
+  },
+  {
+    id: 'B24d',
+    why:
+      '47-GAPS B24: what a DHT reply names. Without the filter a gated node names refused and ' +
+      'unverified peers in FIND_NODE, GET_VALUE and GET_PROVIDERS answers.',
+    file: 'packages/libp2p/src/fabric-dht-gate.ts',
+    find: "      return standing === 'admitted'\n",
+    replace: '      return true\n',
+    caughtBy: ['packages/libp2p/src/fabric-dht-gate.test.ts'],
+    // Observed by hand 2026-11-23: EXIT=1, three failed, `expected [ 'member', 'stranger', …(2) ]
+    // to strictly equal [ 'member', 'self-peer' ]`. Restored by the surgical inverse; `cmp` 0.
+    signature: 'names admitted peers and itself, and leaves out refused and unverified ones',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
+  {
+    id: 'B24e',
+    why:
+      '47-GAPS B24: routing-table admission. Without it every peer that connects or answers a ' +
+      'query enters the table, certified or not.',
+    file: 'packages/libp2p/src/fabric-dht-gate.ts',
+    find: "    if (membership.standing(id) === 'admitted') {\n      await this.#add(peerId, addOptions)",
+    replace: '    if (true as boolean) {\n      await this.#add(peerId, addOptions)',
+    caughtBy: ['packages/libp2p/src/fabric-dht-gate.test.ts'],
+    // Observed by hand 2026-11-23: EXIT=1, four failed, `expected [ 'member', 'stranger',
+    // 'unverified' ] to strictly equal [ 'member' ]`. Restored by the surgical inverse; `cmp` 0.
+    signature: 'adds an admitted peer, and never adds a refused or unverified one',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
+  {
+    id: 'B24f',
+    why:
+      '47-GAPS B24: a peer refused at connect time (it connects before it holds a certificate) ' +
+      'is asked again while connected. Without the re-ask it waits out a destroyed first ask, ' +
+      'measured at about 35 s before the gated relay named the enrolled member.',
+    file: 'packages/libp2p/src/fabric-dht-gate.ts',
+    find: '      membership.reask(id)\n',
+    replace: '',
+    caughtBy: ['packages/libp2p/src/fabric-dht-gate.test.ts'],
+    // Observed by hand 2026-11-23: EXIT=1, `Tests  1 failed | 8 passed (9)`, `timed out waiting
+    // for the late-certified peer to be added`. Restored by the surgical inverse; `cmp` 0.
+    signature: 'adds a peer whose certificate is learnt after it connects, once the acceptance lands',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
+  {
+    id: 'B24g',
+    why: "47-GAPS B24: `PeerVerifier.reask` does not wait for an ask already in flight.",
+    file: 'packages/libp2p/src/peer-verifier.ts',
+    find: '    if (last !== undefined && this.#now() - last.at < this.#retryFloorMs) return\n    this.#inFlight.delete(peerId)\n',
+    replace: '    if (last !== undefined && this.#now() - last.at < this.#retryFloorMs) return\n',
+    caughtBy: ['packages/node/src/peer-verifier.node.test.ts'],
+    // Observed by hand 2026-11-23: EXIT=1, `Tests  1 failed | 30 passed (31)`, `timed out waiting
+    // for the re-ask to admit`. Restored by the surgical inverse; `cmp` exit 0.
+    signature: 'asks again while the first ask is parked, and the parked answer landing second writes nothing',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
+  {
+    id: 'B24h',
+    why:
+      "47-GAPS B24: `PeerVerifier.standing` reads the clock, so a lapsed acceptance is out of " +
+      'every DHT reply before anything demotes it.',
+    file: 'packages/libp2p/src/peer-verifier.ts',
+    find: "    return settled.certificate.expiresAt > this.#now() ? 'admitted' : 'refused'\n",
+    replace: "    return 'admitted'\n",
+    caughtBy: ['packages/node/src/peer-verifier.node.test.ts'],
+    // Observed by hand 2026-11-23: EXIT=1, `Tests  1 failed | 30 passed (31)`, `expected 'admitted'
+    // to be 'refused'`. Restored by the surgical inverse; `cmp` exit 0.
+    signature: 'reads a lapsed acceptance as refused, and writes nothing while reading it',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
 ]
 
 /**

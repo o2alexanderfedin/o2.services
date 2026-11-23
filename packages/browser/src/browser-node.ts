@@ -108,6 +108,7 @@ import {
   O2_KAD_PROTOCOL,
   O2_RECORD_NAMESPACE,
   PeerVerifier,
+  FabricDhtGate,
   SEED_BYTES,
   SeedLengthError,
   assertUsablePassphrase,
@@ -1788,6 +1789,8 @@ export class BrowserNode {
     counter: CountingExecutor
     startLedger: StartOutcomeLedger
     verifier: PeerVerifier
+    /** 47-GAPS B24 — see `FabricDhtGate`. */
+    dhtGate: FabricDhtGate | null
     relayFailures: readonly RelayDialFailure[]
     fetchService: FetchService | null
     declinedReach: readonly string[]
@@ -1819,6 +1822,7 @@ export class BrowserNode {
     this.#counter = parts.counter
     this.#startLedger = parts.startLedger
     this.#verifier = parts.verifier
+    this.#dhtGate = parts.dhtGate
     this.#relayFailures = parts.relayFailures
     this.#fetchService = parts.fetchService
     this.#declinedReach = parts.declinedReach
@@ -1879,6 +1883,8 @@ export class BrowserNode {
 
   /** AUTH-02 — per-peer verdicts. See {@link BrowserNodeOptions.trustedIssuers}. */
   readonly #verifier: PeerVerifier
+  /** 47-GAPS B24 — stopped beside `#verifier`. */
+  readonly #dhtGate: FabricDhtGate | null
   /**
    * APP-01 - the app endpoints this tab has open, by protocol id.
    *
@@ -2331,6 +2337,20 @@ export class BrowserNode {
     })
     undo.push(() => libp2p.stop())
 
+    // 47-GAPS B24 — the fabric DHT holds and names certified peers only, on this tier as on
+    // `fabric-node.ts`'s (owner ruling 2026-11-23). Installed before this tab dials anything,
+    // fail-closed until `bind` below hands it the tab's own `PeerVerifier`. A tab that pins no
+    // issuer gets no gate, so its DHT is the tree before this line. A tab has no admission
+    // posture of its own (`BrowserNodeOptions` carries no `relayAdmission`), so its issuers are
+    // `trustedIssuers` alone, and the predicate IS the verifier below.
+    const dhtGate =
+      (options.trustedIssuers ?? []).length === 0
+        ? null
+        : FabricDhtGate.install(libp2p.services.dht, {
+            self: libp2p.peerId.toString(),
+            connected: (peerId) => libp2p.getPeers().some((peer) => peer.toString() === peerId),
+          })
+
     // Connecting to a relay is what triggers the reservation that makes this tab
     // addressable. Without at least one, nothing can ever reach it.
     //
@@ -2505,6 +2525,7 @@ export class BrowserNode {
       peers: () => transport.peers,
       trustedIssuers: new Set(options.trustedIssuers ?? []),
     })
+    dhtGate?.bind(verifier)
 
     // Blocks this tab lacks are pulled from whichever peers are connected **and verified**.
     // AUTH-02's browser leg, and the line this whole move existed for: the thunk read
@@ -3140,6 +3161,7 @@ export class BrowserNode {
       counter,
       startLedger,
       verifier,
+      dhtGate,
       relayFailures,
       fetchService,
       declinedReach,
@@ -3745,6 +3767,7 @@ export class BrowserNode {
     // `peer:connect` by issuing a records request through an endpoint it has already
     // closed. A no-op for a tab that pins nobody — it never subscribed.
     this.#verifier.stop()
+    this.#dhtGate?.stop()
     await this.transport.stop()
     await this.libp2p.stop()
     this.governor.stop()

@@ -1313,3 +1313,98 @@ describe('W4 — a cached certificate is a hint and can never widen what is acce
     }
   })
 })
+
+describe('47-GAPS B24 — the two reads the fabric DHT gate takes', () => {
+  /**
+   * `reask` exists because the gate's first measured run named nobody: a node dials its relay
+   * before it serves `records`, so the relay's first ask is destroyed and the memo keeps every
+   * caller on it for the whole RPC budget. Produced here with a first answer that is parked by
+   * hand, so "the first ask never answers in time" is chosen rather than raced.
+   *
+   * Reddened by making `reask` a no-op while an ask is in flight (the `#inFlight.delete` line):
+   * the second ask is never issued and the peer stands `unknown`.
+   */
+  it('asks again while the first ask is parked, and the parked answer landing second writes nothing', async () => {
+    const { certificate } = await certificateFor(FIXTURE_SEED, USER_SEED, Date.now())
+    let release = (): void => {}
+    const parked = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    let answers = 0
+    const served = await servedBy({
+      answer: async () => {
+        answers += 1
+        if (answers === 1) {
+          await parked
+          return null
+        }
+        return recordsOf(certificate, FIXTURE_SEED)
+      },
+      trustedIssuers: PINNED,
+      retryFloorMs: 0,
+    })
+    cleanups.push(() => {
+      release()
+      served.stop()
+    })
+
+    await until(() => served.requests() === 1, 5_000, 'the first ask to reach the peer')
+    expect(served.verifier.standing(served.peerId)).toBe('unknown')
+
+    served.verifier.reask(served.peerId)
+    await until(() => served.verifier.standing(served.peerId) === 'admitted', 2_000, 'the re-ask to admit')
+    expect(served.requests()).toBe(2)
+
+    release()
+    await new Promise((resolve) => setTimeout(resolve, 100))
+    expect(served.verifier.standing(served.peerId)).toBe('admitted')
+  })
+
+  it('asks nothing inside the floor, and nothing at all of a refusal that cannot change', async () => {
+    const { certificate } = await certificateFor(BORROWED_SEED, USER_SEED, Date.now())
+    const served = await servedBy({
+      answer: () => recordsOf(certificate, BORROWED_SEED),
+      trustedIssuers: PINNED,
+      retryFloorMs: 60_000,
+    })
+    cleanups.push(served.stop)
+    await until(() => served.verifier.verdictFor(served.peerId) !== undefined, 5_000, 'the verdict')
+    expect(served.verifier.standing(served.peerId)).toBe('refused')
+    for (let ask = 0; ask < 10; ask += 1) served.verifier.reask(served.peerId)
+    expect(served.requests()).toBe(1)
+  })
+
+  /**
+   * `standing` is read on every DHT reply, so it must not write. It reads the clock, so a
+   * lapsed acceptance stands `refused` before anything demotes it, and the settled verdict is
+   * left as it was. Reddened by dropping the `expiresAt > now` comparison from `standing`.
+   */
+  it('reads a lapsed acceptance as refused, and writes nothing while reading it', async () => {
+    const T0 = 1_800_000_000_000
+    const { certificate } = await certificateFor(FIXTURE_SEED, USER_SEED, T0, 60_000)
+    let now = T0
+    const served = await servedBy({
+      answer: () => recordsOf(certificate, FIXTURE_SEED),
+      trustedIssuers: PINNED,
+      now: () => now,
+    })
+    cleanups.push(served.stop)
+    await until(() => served.verifier.verdictFor(served.peerId) !== undefined, 5_000, 'the verdict')
+    expect(served.verifier.standing(served.peerId)).toBe('admitted')
+
+    now = certificate.expiresAt
+    expect(served.verifier.standing(served.peerId)).toBe('refused')
+    // Pure: the acceptance is still the settled verdict, and no request was issued.
+    expect(served.verifier.verdictFor(served.peerId)?.ok).toBe(true)
+    expect(served.requests()).toBe(1)
+  })
+
+  it('stands every peer admitted, and asks nobody, on a node that pins no issuer', async () => {
+    const served = await servedBy({ answer: () => null, trustedIssuers: new Set() })
+    cleanups.push(served.stop)
+    served.verifier.reask(served.peerId)
+    expect(served.verifier.standing(served.peerId)).toBe('admitted')
+    expect(served.verifier.standing('anybody')).toBe('admitted')
+    expect(served.requests()).toBe(0)
+  })
+})
