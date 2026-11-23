@@ -1238,6 +1238,12 @@ function parseDelegation(value: CanonicalValue): Delegation | null {
  * and an `exec` frame cannot disagree about what a reach link is. No link is verified here:
  * the grant decision verifies the chain per dispatch, against the clock then.
  *
+ * **Chain order decides (47-REVIEW IN-05).** A module's grant comes from the FIRST chain in
+ * `chains` that covers it, and that chain alone sets its hosts and expiry; chains are never
+ * combined. If chain 0 grants `{a}` and chain 1 grants `{b}`, a module that declares both gets
+ * `{a}` only, and swapping the two chains swaps the result. Each rule narrows; none widens. The
+ * reach log names the chain used (`grant=chain <n> ...`).
+ *
  * An unknown top-level field is refused rather than ignored, so a misspelt `addresses` is a
  * named start failure and not a silently empty listing. Only the shape of an address entry is
  * checked here (a string); whether it parses as an address or a CIDR range is the Node tier's

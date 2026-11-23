@@ -167,6 +167,16 @@ import type { WorkerFactory } from './worker-executor.ts'
 /**
  * CAP-04 - a tab's network-reach configuration. `operatorKey` and `chains` are held for 47-13's
  * grant adapter; `port` replaces `globalThis.fetch`, which only a test does.
+ *
+ * **Whose network a granted fetch is sent from (47-REVIEW IN-07).** This configuration is the
+ * page operator's, but the tab runs on the visitor's machine: a granted request leaves from the
+ * visitor's network, carries the visitor's IP address and the page's `Origin`, and the tab does
+ * not check resolved addresses (`pin: 'browser-resolves-names'`; only the Node tier pins). So a
+ * granted name re-pointed by its publisher's DNS reaches into the visitor's network. HTTPS only
+ * and the browser's certificate check on the name stop a request body from reaching a LAN
+ * service without a certificate for that name. A connect and TLS handshake on port 443 still
+ * happen, and the guest can see from `{error: 'network'}` and its timing whether they succeeded.
+ * Private Network Access, where the browser enforces it, is the only other control.
  */
 export interface BrowserReachGrantsOption {
   readonly operatorKey: PublicKeyHex
