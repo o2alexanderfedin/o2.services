@@ -19,7 +19,7 @@ provides:
   - "HostRuntimeNode.reach; the host-runtime fetch op served through it"
   - "HostRuntimeRefusal 'refused-by-node' replaces 'fetch-not-wired'"
   - "OPEN_FINDINGS core/reachSessionForRecord; UNREACHABLE_CEILING 125 -> 126"
-  - "ledger AS1-AS8 (node), AS5b, AS4b (browser)"
+  - "ledger AS1-AS8 (node), AS5b, AS4b, AS1b (browser)"
 affects:
   - "47-23 (gate: APP-02 fetch done; MEASURED_NODE_SPANS row for reach-fetch.node.test.ts, already stale per 47-16, is staler)"
   - "47-25 (barrel audit: list below)"
@@ -27,9 +27,9 @@ affects:
 actuals:
   size_chars_over_4: 21177  # measured: `git diff 1a72a88e..70aaf6ae | wc -c` = 84707; key renamed because the vocabulary guard refuses the template's word
   tasks: 3
-  commits: 5  # 3 task commits, 1 ledger commit, this SUMMARY
+  commits: 7  # 3 task commits, 1 ledger commit, 1 review-gap commit, 2 SUMMARY commits
 plan_head_before: 1a72a88e
-plan_head_after: 70aaf6ae
+plan_head_after: 7c8f410e
 key-files:
   created: []
   modified:
@@ -75,7 +75,7 @@ coverage:
         status: pass
     human_judgment: false
   - id: D3
-    description: "The reference Worker fetches through a real BrowserNode's session on chromium, firefox and webkit; refused without one; nothing after stop"
+    description: "The reference Worker fetches through a real BrowserNode's session on chromium, firefox and webkit; refused without one; nothing after stop; the tab refuses a record by name (provenance, no declared reach, no covering chain, expired)"
     requirement: APP-02
     verification:
       - kind: integration
@@ -130,7 +130,7 @@ Task 3 added no barrel line.
 
 ## Mutation readings
 
-Each plant was taken by hand first. Each was restored by the surgical inverse of its edit, and `cmp` against a snapshot taken just before the plant exited 0. Each was then run through the ledger script: `npm run test:mutations -- --only=AS1,...,AS8` reported all 8 caught, and `--only=AS5b,AS4b` reported both caught. The script's exit code was 1 only because of its own clean-tree check: the uncommitted ledger edit was the sole dirty file. The tree was clean after the ledger commit.
+Each plant was taken by hand first. Each was restored by the surgical inverse of its edit, and `cmp` against a snapshot taken just before the plant exited 0. All eleven were then run through the ledger script on a clean tree after `7c8f410e`: `npm run test:mutations -- --only=AS1,AS2,AS3,AS4,AS5,AS6,AS7,AS8,AS5b,AS4b,AS1b`, **EXIT=0** read directly, every entry `PASS caught` with its recorded signature, and `git status --porcelain is empty` afterwards. (An earlier run with the ledger edit still uncommitted tripped only the script's clean-tree check.)
 
 | Id | Plant | Reading |
 |----|-------|---------|
@@ -144,6 +144,7 @@ Each plant was taken by hand first. Each was restored by the surgical inverse of
 | AS8 | `'refused-by-node'` described with its own sentence | 3 failed, `expected 'the node refused this fetch: network ...' to be 'refused-by-node: network reach not gr...'` |
 | AS5b | tab's app offer dropped | browser 3 failed of 12, one per engine |
 | AS4b | tab ignores stop | browser 3 failed of 15, one per engine |
+| AS1b | tab's `accept` wiring always succeeds | browser 3 failed of 18, the tab refusal case on each engine, `expected { ok: true, session } to deeply equal { ok: false, ... }` |
 
 **Not isolated:**
 - AS1 reddens two cases, not one, because the rollback case also depends on acceptance.
@@ -157,11 +158,13 @@ Each plant was taken by hand first. Each was restored by the surgical inverse of
 | Task 1 verify (reach-fetch, mutation-guard, reachability-guard, host-runtime-protocol, host-runtime.node) | 0 | 5 files, 372 passed; the CAP-04 describe title printed |
 | Census set (trust-anchors, serve-agent-hooks, stored-value-guard, reachability, vocabulary, fabric-node.node) | 0 | 6 files, 153 passed |
 | Task 2 verify (reach-fetch, host-runtime-protocol, host-runtime.node, reachability-guard) | 0 | 4 files, 129 passed |
-| `--project browser host-runtime.browser.test.ts` | 0 | 15 passed: chromium, firefox and webkit, 5 each, both APP-02 describe titles |
+| `--project browser host-runtime.browser.test.ts`, final | 0 | 18 passed: chromium, firefox and webkit, 6 each, both APP-02 describe titles |
+| `--project browser network-reach-composition.browser.test.ts reach-advertisement.browser.test.ts` (the tab's task path through the changed ternary) | 0 | 6 files (2 specs x 3 engines), 72 passed |
 | `--project browser host-runtime-protocol.test.ts` | 0 | 69 passed, 3 skipped |
 | Task 3 node guards (mutation-guard, vocabulary, reachability-guard, trust-anchors, serve-agent-hooks, browser-node-contract, stored-value-guard, reachability) | 0 | 8 files, 427 passed |
 | `npm run typecheck` after every code commit | 0 | `tsc --noEmit` |
-| **Full node lane, final, after `70aaf6ae`** | **0** | 251 files passed, 4 skipped; 4275 tests passed, 38 skipped; real 71.12, user 700.22, sys 182.68; `(user+sys)/real` 12.4; load average 42 (1 min) at the end, which is other work on a 32-core host |
+| Full node lane after `70aaf6ae` | 0 | 251 files passed, 4 skipped; 4275 passed, 38 skipped; real 71.12 |
+| **Full node lane, final, after `7c8f410e`** | **0** | 251 files passed, 4 skipped; 4276 tests passed, 38 skipped; real 71.68, user 700.79, sys 170.19; `(user+sys)/real` 12.1; load average 35 (1 min) at the end, which is other work on a 32-core host |
 
 Every commit went through `.githooks/pre-commit` (`cheap guards passed`) with explicit paths, and `git show --stat` listed only the intended files.
 
@@ -171,14 +174,14 @@ Every commit went through `.githooks/pre-commit` (`cheap guards passed`) with ex
 - **`packages/node/src/mutation-ledger.ts`:** AS1-AS8, AS5b and AS4b, so the hand plants stay durable. 47-22 does not cover them.
 - **Task 2's protocol change landed in Task 1's commit**, because the runtime fetch in Task 1 cannot work while the codec refuses `fetch`.
 - **Two added scope items:** record expiry and stop are re-checked per request. Review raised both as gaps; each has a case and a plant on both tiers (stop) or the node tier (expiry).
+- **Review-gap commit `7c8f410e`:** the tab refusal case and AS1b; the `@o2/core` barrel note and the `reach-grant.ts` header now name the second grant path (`reachSessionForRecord`).
 
 ## Not met, not isolated, and stated
 
 - **The browser tier proves the policy path only.** It uses an injected port, so it proves neither a TLS handshake nor CORS. The node tier proves the path over a real TLS socket to the hermetic server.
-- **Record expiry mid-session has no browser case.** The check lives in `@o2/core` and is shared, and AS3 is a node-lane reading.
-- **No browser case for openReachSession refusals** (provenance, declares-no-reach, not-granted). The tab's method calls the same core function with the tab's own resolver and offer, which AS5b reads. On the tab, only the success, no-session and stop paths are behavioural.
+- **Record expiry *mid-session* has no browser case.** The tab refuses an already-expired record at open (case and AS1b). The per-request re-check is one line of `@o2/core`, shared by both tiers; the tab adds no wiring to it beyond `now: () => Date.now()`. AS3 reads it in the node lane. This is a statement, not a 47-GAPS row: nothing tab-specific is untested.
 - **`MEASURED_NODE_SPANS` row for `reach-fetch.node.test.ts`** (`vitest.config.ts`) was already stale per 47-16. This plan adds 11 cases, including one that waits about 1.5 s for a record to expire. The slow-specs guard passed. Re-measuring the row is 47-23's.
-- **No e2e run.** `host-runtime.e2e.test.ts` was not changed. `HostRuntimeNode.reach` is optional, and the e2e spec does not use `fetch`.
+- **No e2e run.** This plan changed no e2e spec. But `browser-node.ts`'s provenance ternary changed (the resolver and the offer were hoisted), and the e2e reach cases (`two-tabs.e2e`, `demo-byo.e2e` B9a, `host-runtime.e2e` B13) run that ternary in a bundled tab; they were **not re-run** after the change. The same ternary was read in the browser lane by `network-reach-composition` and `reach-advertisement` (72 passed).
 - **APP-02:** the fetch capability now works through CAP-04's one service with the owner's session rules. This was the last piece 47-14 and 47-24 named as missing. REQUIREMENTS.md was not edited (it is not in files_modified).
 
 ## Commits
@@ -189,3 +192,5 @@ Every commit went through `.githooks/pre-commit` (`cheap guards passed`) with ex
 | `417a3d40` | Task 2: the refusal, label, rollback, expiry, stop and not-offered cases |
 | `d47f2d42` | Task 3: `BrowserNode.openReachSession`; the browser APP-02 fetch describe (three cases per engine) |
 | `70aaf6ae` | Ledger AS1-AS8, AS5b, AS4b |
+| `e2051b83` | first SUMMARY |
+| `7c8f410e` | review gaps: the tab refusal case, ledger AS1b, two docblocks |
