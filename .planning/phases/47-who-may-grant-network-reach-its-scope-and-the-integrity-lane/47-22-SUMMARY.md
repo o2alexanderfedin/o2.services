@@ -56,8 +56,8 @@ coverage:
         status: pass
     human_judgment: false
   - id: D3
-    description: "R1 caught on every run, quiet and loaded"
-    requirement: APP-01
+    description: "R1 caught on every run, quiet and loaded (MR-04/MR-07, 47-GAPS B9(b))"
+    requirement: MR-04
     verification:
       - kind: automated
         ref: "npm run test:mutations -- --only=R1 (x5 at load ~20, x2 at load 26-41)"
@@ -65,7 +65,7 @@ coverage:
     human_judgment: false
   - id: D4
     description: "B14: a declaring record drops a tab without network-reach from the demo's discovered pool"
-    requirement: APP-01
+    requirement: CAP-04
     verification:
       - kind: e2e
         ref: "packages/node/src/demo-byo.e2e.test.ts ([47-GAPS B14]); npm run test:mutations -- --only=RQ4e"
@@ -154,9 +154,10 @@ other 21 cases are unchanged and stayed green.
 - `npm run typecheck`: EXIT=0 before each of the three code commits.
 - Pre-commit hook: cheap guards passed on all four commits (526, 526, 527, and the GAPS commit).
 - `npm run test:mutations -- --only=AE1,AE2,AE3,AE4,AE5,AE3b,AE4b,AE5b,HR1,STB1` at `be82f9c8`:
-  all ten `PASS caught ... with the recorded signature`, no survivor lines, tree clean after.
-  (The EXIT of that run was not read on its own line: it ran in the background chained after
-  other commands; the table and the absent "not caught" block are the reading.)
+  **EXIT=0** (echoed on the line after the script, read from the background task's output),
+  all ten `PASS caught ... with the recorded signature`, tree clean after.
+- `npm run test:mutations -- --only=AE5b` three more times at `4e78e15b`: EXIT=0 each, caught with
+  `expected 7 to be greater than 7` each (6.6-6.9 s). So the count held on five readings.
 - `npm run test:mutations -- --only=RQ4e,RQ4,R1` at `d83c7dc9`: **EXIT=0**, all three caught
   (R1 20.1 s, RQ4 1.2 s, RQ4e 43.4 s), tree clean after.
 - `demo-byo.e2e.test.ts` whole file before the commit: EXIT=0, 22 passed, real 58.37 s.
@@ -166,7 +167,7 @@ other 21 cases are unchanged and stayed green.
 - **e2e** (`demo-byo` + `app-endpoint-webrtc`) at `d3acd735`: EXIT=0, 23 passed, real 60.13 s.
 - **browser** (`rpc.test.ts` + `app-endpoint.browser.test.ts`) at `d3acd735`: EXIT=0, 57 passed
   (3 engines), real 26.32 s.
-- **agents**: late-combine unplanted, EXIT=0 twice (load ~20 and ~41), both runs `2 skipped`.
+- **agents**: late-combine unplanted, EXIT=0 twice (load ~20 and ~41), each `Tests  2 skipped (2)`.
 
 ## Barrel exports
 
@@ -184,8 +185,17 @@ None. No production module changed.
 ## Not met
 
 - **AE5b's signature is a count** (`expected 7 to be greater than 7`): 7 is the number of frames
-  tab A sent before the app exchange. It held on two runs (hand, script); a change in what A sends
-  first will move it and the entry will read `wrong-signature`, not survive.
+  tab A sent before the app exchange. It held on five runs (hand, then four through the script); a
+  change in what A sends first will move it and the entry will read `wrong-signature`, not survive.
+- **AE2 does not read the exec half on the Node tier.** Its red is the case's hard identity
+  assertion (`expected RpcEndpoint{} not to be RpcEndpoint{}`), so the fabric-exec assertion after
+  it is never reached under the plant. The exec half of #60's plant is read only in e2e (AE1, whose
+  identity check is soft).
+- **late-combine has not been seen passing since the MR-04 edit.** Both unplanted runs read
+  `Tests  2 skipped (2)` (load ~20: MR-04 `no baseline`, MR-07 contaminated control; load ~41:
+  MR-04 `starved host` after its late reply, so the moved assertion ran and held, then MR-07
+  contaminated control). The moved assertion is read green once, in that loaded run; neither
+  case has run to its end unplanted on this host since the edit.
 - **AE1, AE5b and RQ4e are read on chromium only** (the e2e rig launches chromium).
 - **B14 is held through the BYO surface only.** `runPi`, primes and colouring reach the same
   `discoveredPool` call, which RQ4/RQ4e plant, but no e2e case dispatches a declaring record
