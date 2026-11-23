@@ -839,6 +839,20 @@ describe('CAP-02 - verifyReachGrant decides a grant from the operator chain and 
     expect(verdict.scope.isDeclared('b.example.com')).toBe(true)
   })
 
+  // 47-GAPS B17 (2026-11-22, 47-21): the narrowing direction. Without this case a fold that
+  // keeps link 0's hosts and ignores every onward link survived every behaviour spec.
+  it('[47-GAPS B17] an onward link narrows: operator -> fleet grants a and b, fleet -> node lists a, and b is refused', () => {
+    const first = link(operator, fleet.pub, { abilities: ['reach', 'delegate'], hosts: ['a.example.com', 'b.example.com'] })
+    const second = link(fleet, node.pub, { hosts: ['a.example.com'] })
+    const verdict = decide([[first, second]])
+    expect(verdict.ok).toBe(true)
+    if (!verdict.ok) return
+    expect(verdict.effective).toEqual(['a.example.com'])
+    expect(verdict.scope.isGranted('a.example.com')).toBe(true)
+    expect(verdict.scope.isGranted('b.example.com')).toBe(false)
+    expect(verdict.scope.isDeclared('b.example.com')).toBe(true)
+  })
+
   it('an onward link may narrow by subject, and one naming another module refuses', () => {
     const first = link(operator, fleet.pub, { abilities: ['reach', 'delegate'], subject: { publisher: publisher.pub } })
     expect(decide([[first, link(fleet, node.pub, { subject: { moduleCid: CID_TEXT } })]]).ok).toBe(true)

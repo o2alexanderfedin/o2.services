@@ -647,6 +647,12 @@ describe('the signature check applies to most of the ledger, not to a corner of 
       // reach-not-offered (${row.why})`). The rendered title names the one row that moved,
       // and no source file holds it. The literal tail of the template would match every row
       // of the table, which is the weaker key. The other five of that group key on titles.
+      //
+      // ── One arrived 2026-11-22 with 47-21's RF1 ─────────────────────────────────────
+      //
+      // `RF1` is the same case: it reddens the http and ftp rows of `fetch-service.test.ts`'s
+      // refusal-arm table, whose title is `refuses ${arm.name}: the port is never called ...`.
+      // The signature is the http row's rendered text. RF4, RF5, NA1 and NR10 key on titles.
       [
         'E1', 'E2',
         'K7',
@@ -654,7 +660,7 @@ describe('the signature check applies to most of the ledger, not to a corner of 
         'M1', 'M11', 'M12', 'M2a', 'M20', 'M22', 'M27', 'M3a', 'M30', 'M32', 'M37',
         'M4', 'M40', 'M42', 'M43', 'M44', 'M5', 'M51', 'M7', 'M9',
         'NR8', 'NR9',
-        'R1',
+        'R1', 'RF1',
         'XW2',
       ].sort(),
     )

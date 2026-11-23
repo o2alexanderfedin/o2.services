@@ -3150,8 +3150,11 @@ export const MUTATIONS: readonly Mutation[] = [
       'independent guard against this collapse.',
     file: 'packages/core/src/job/submit.ts',
     // `find` updated by 47-04 (2026-11-20) to the edited expression, which now also counts a
-    // network-attested shard (CAP-05); `replace` and `signature` unchanged. The signature has
-    // NOT been re-observed against this `find`: re-observation is scheduled in 47-21.
+    // network-attested shard (CAP-05); `replace` and `signature` unchanged. Re-observed
+    // 2026-11-22 (47-21) on this `find`: EXIT=1, `Tests  10 failed | 114 passed (124)`; this
+    // case among them, `expected true to be false`, so the signature holds. The tenth is
+    // CAP-05's `ends insufficient with every attempt counted when every executor fails, and the
+    // job is not complete`. Restored by the surgical inverse; `cmp` exit 0; re-run 124 passed.
     find:
       '      complete: shards.every(\n' +
       '        (s) =>\n' +
@@ -4319,7 +4322,8 @@ export const MUTATIONS: readonly Mutation[] = [
     // `expected [ 'a.example.com', 'b.example.com' ] to deeply equal [ 'a.example.com' ]`.
     // Restored by the surgical inverse; `cmp` exit 0; re-run 54 passed. The plan's first form
     // (keep link 0's hosts, ignore onward links) SURVIVED both files, 54 passed: no case has an
-    // onward link narrow the hosts. Not entered; 47-GAPS row B17.
+    // onward link narrow the hosts. Not entered; 47-GAPS row B17. (2026-11-22, 47-21: B17 closed;
+    // the narrowing case is in capability.test.ts and the link-0 plant is NR10.)
     signature: 'an onward link cannot widen: operator -> fleet grants a, fleet -> node lists a and b, and only a is granted',
     signatureSource: 'test-title',
     project: 'node',
@@ -4359,6 +4363,109 @@ export const MUTATIONS: readonly Mutation[] = [
     // text. Restored by the surgical inverse; `cmp` exit 0; re-run 63 passed.
     signature: 'refuses a node that runs unsigned artifacts as reach-not-offered (unsigned-artifacts), by name',
     signatureSource: 'rendered-at-runtime',
+    project: 'node',
+  },
+  {
+    id: 'NR10',
+    why:
+      'CAP-02 (47-13), 47-GAPS B17. The other direction of NR7. Keeping link 0\'s hosts and ' +
+      'ignoring every onward link lets a node reach a host its fleet chose not to pass on: the ' +
+      'operator grants the fleet `a` and `b`, the fleet grants the node `a`, and the node gets `b` too.',
+    file: 'packages/core/src/executor/reach-grant.ts',
+    // Same `find` as NR7, a different defect (M43/M44 precedent for two entries on one line).
+    find: '    granted = granted === null ? link.hosts : intersectHostPatterns(granted, link.hosts)',
+    replace: '    granted = granted === null ? link.hosts : granted',
+    caughtBy: ['packages/core/src/capability.test.ts'],
+    // Observed 2026-11-22 (47-21): EXIT=1, `Tests  1 failed | 54 passed (55)` over
+    // capability.test.ts and network-reach-guard.test.ts; only the B17 case went red,
+    // `expected [ 'a.example.com', 'b.example.com' ] to deeply equal [ 'a.example.com' ]`.
+    // Restored by the surgical inverse; `cmp` exit 0; re-run 55 passed. Before the B17 case
+    // existed this plant survived both files, 54 passed (47-20).
+    signature: 'an onward link narrows: operator -> fleet grants a and b, fleet -> node lists a, and b is refused',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
+  // RF1, RF4, RF5 and NA1 (47-21): the CAP-04 and CAP-05 guards. The plan named them NF1-NF5
+  // and NA1, but `NF1`-`NF19` already name Phase 47.1's framing entries, so the fetch entries
+  // are `RF<n>` with the plan's number kept. The plan's NF2 (the `isGranted` refusal) is FS2
+  // and its NF3 (the `admitOutbound` call) is FS3: same lines, already planted, no duplicate.
+  {
+    id: 'RF1',
+    why:
+      'CAP-04 (47-12). The fetch service fetches over HTTPS only. Without the scheme check a ' +
+      'plain-HTTP request leaves the node in the clear, and a granted host can be reached over a ' +
+      'downgraded scheme that anyone on the path can read and rewrite.',
+    file: 'packages/net/src/fetch-service.ts',
+    find: "    if (url.protocol !== 'https:') return",
+    replace: "    if (false as boolean && url.protocol !== 'https:') return",
+    caughtBy: ['packages/net/src/fetch-service.test.ts'],
+    // Observed 2026-11-22: EXIT=1, `Tests  2 failed | 30 passed (32)`. The http and the ftp
+    // rows of the refusal-arm table went red, `Error: expected a refusal, got
+    // {"kind":"response","response":{"status":200,...}}` (the recording port answered; it is
+    // a stub, nothing left the host). The title is a template, so the signature is the http
+    // row's rendered text. Restored by the surgical inverse; `cmp` exit 0; re-run 32 passed.
+    signature: 'refuses an http URL: the port is never called and the manifest gains nothing',
+    signatureSource: 'rendered-at-runtime',
+    project: 'node',
+  },
+  {
+    id: 'RF4',
+    why:
+      'CAP-04 (47-09), Pitfall 6a. Whether a run is complete is decided from the host\'s fetch ' +
+      'state, never from whether the sentinel escaped. A guest that catches the sentinel returns ' +
+      'normally with a fetch still pending, and deciding from how it ended reports its catch value ' +
+      'as the answer.',
+    file: 'packages/core/src/executor/wasm.ts',
+    find: '    if (fetching !== undefined) {',
+    replace: '    if (fetching !== undefined && failed !== null) {',
+    caughtBy: ['packages/core/src/executor/wasm.test.ts'],
+    // Observed 2026-11-22: EXIT=1, `Tests  2 failed | 62 passed (64)`. This case read
+    // `expected 7 not to be 7`; `ends the task on a session refusal with its reason, and never
+    // runs the guest again` read `expected true to be false`. Restored by the surgical inverse;
+    // `cmp` exit 0; re-run 64 passed.
+    signature: 'returns the logged response to a guest that swallows the sentinel, never its catch value',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
+  {
+    id: 'RF5',
+    why:
+      'CAP-04 (47-10), Pitfall 7. The deadline is armed once per task. Re-arming it on every ' +
+      'replay post lets a guest that fetches again and again outlive its bound, one fetch that ' +
+      'fits at a time. (M12, on the `setTimeout` in `execute`, makes the deadline inert; ' +
+      'this one adds a second arming in `#fetchFor`.)',
+    file: 'packages/core/src/executor/worker-executor.ts',
+    find: '        thread.post({ ...replaying.request, moduleBytes: NO_MODULE_BYTES, reuseModule: true, fetchLog: [...replaying.log] })',
+    replace:
+      '        clearTimeout(waiting.timer), ((waiting as { timer: unknown }).timer = setTimeout(() => this.#expire(id), this.#deadlineMs)), ' +
+      'thread.post({ ...replaying.request, moduleBytes: NO_MODULE_BYTES, reuseModule: true, fetchLog: [...replaying.log] })',
+    caughtBy: ['packages/core/src/executor/worker-executor.test.ts'],
+    // Observed 2026-11-22: EXIT=1, `Tests  1 failed | 23 passed (24)`, `expected { ok: true,
+    // output: { …(3) }, …(5) } to strictly equal { ok: false, …(1) }`. The plan named the
+    // slow-session case (`bounds the whole task by one deadline, armed once, ...`); it stayed
+    // green, because the re-arm happens after the one slow await. Restored by the surgical
+    // inverse; `cmp` exit 0; re-run 24 passed.
+    signature: 'keeps the one deadline across re-posts, so two fetches that each fit cannot outlive it together',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
+  {
+    id: 'NA1',
+    why:
+      'CAP-05 (47-04). A network-attested answer ends its shard. Falling through to the agreed ' +
+      'check re-places the shard, so a module that reaches the network runs again on another ' +
+      'executor: a second fetch, and an answer that can never agree because it is never compared.',
+    file: 'packages/core/src/job/submit.ts',
+    find: "          if (verification.status === 'network-attested') {",
+    replace: "          if (false as boolean && verification.status === 'network-attested') {",
+    caughtBy: ['packages/core/src/job/submit.test.ts'],
+    // Observed 2026-11-22: EXIT=1, `Tests  6 failed | 118 passed (124)`, real 3.86 s. This
+    // case read `expected 6 to be 2`; five more CAP-05 cases went red (re-placement,
+    // late answer, speculation, commit-reveal, checkpoint). Restored by the surgical inverse;
+    // `cmp` exit 0; re-run 124 passed.
+    signature:
+      'runs a declaring module on one executor per shard and returns network-attested, complete, beside a control that agrees at 3',
+    signatureSource: 'test-title',
     project: 'node',
   },
   {
