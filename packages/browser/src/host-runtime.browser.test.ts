@@ -1,4 +1,5 @@
-import { verifyChain } from '@o2/core'
+import { ed25519 } from '@noble/curves/ed25519.js'
+import { toHex, verifyChain } from '@o2/core'
 import { nodeKeyForPeerId } from '@o2/libp2p'
 import { HostRuntime } from '@o2/net'
 import type { HostRuntimeNode } from '@o2/net'
@@ -43,12 +44,18 @@ afterEach(async () => {
 
 let seq = 0
 
+/**
+ * A publisher key the tab pins. The tab runs no artifact here; a pinned key keeps it out of
+ * `trust-anchors.node.test.ts`'s count of specs that opt out of provenance.
+ */
+const PUBLISHER_PUB = toHex(ed25519.getPublicKey(new Uint8Array(32).fill(0x61)))
+
 async function startTab(label: string): Promise<BrowserNode> {
   const node = await BrowserNode.start({
     relayAddrs: [],
     createWorker: (): Worker => new TaskExecutorWorker(),
     blockstoreName: `o2-app02-${label}-${seq++}`,
-    trustAnchors: 'runs-unsigned-artifacts',
+    trustAnchors: [PUBLISHER_PUB],
     whenSeedIsGone: 'mints-a-new-identity',
     identityProtection: { kind: 'writes-no-new-secret' },
     startReporting: 'reports-its-own-start',

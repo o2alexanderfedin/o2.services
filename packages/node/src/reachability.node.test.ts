@@ -782,6 +782,13 @@ describe('each edge class is load-bearing — one ablation per class', () => {
     // through the `worker-executor.ts#WorkerExecutor` class node, which `FabricNode` names and
     // to which the walk attributes the bodies of its `#private` methods, and
     // `encodeGuestFetchResponse` through `answerFetch` on that path.
+    //
+    // **`libp2p/AppProtocolRefusedError` joined on 2026-11-22 (47-24, 47-GAPS B11).** Both
+    // factories' `stop()` now call `this.releaseAppEndpoint(...)`, which constructs the class
+    // for an id still opening. That call is a member expression on `this`, so the ablation
+    // loses it. The full node lane named it, verbatim: `expected [ 'core/buildFetchImports',
+    // …(13) ] to strictly equal [ 'core/buildFetchImports', …(12) ]`, the one added row
+    // `"libp2p/AppProtocolRefusedError"`.
     expect(lost.toSorted()).toStrictEqual([
       'core/buildFetchImports',
       'core/checkMemoryCap',
@@ -790,6 +797,7 @@ describe('each edge class is load-bearing — one ablation per class', () => {
       'core/fetchRunVerdict',
       'core/memoryPages',
       'core/readDeclaredMemories',
+      'libp2p/AppProtocolRefusedError',
       'libp2p/holdsReservations',
       'libp2p/publishRecords',
       'libp2p/reservedPeerIds',

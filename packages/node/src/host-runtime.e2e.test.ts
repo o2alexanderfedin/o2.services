@@ -55,7 +55,11 @@ const TAB_BUDGET_MS = 180_000
 /** A body byte B's app handler never answers, so a request can be held in flight. */
 const NEVER_ANSWERED = 0xff
 
-/** A publisher key the B13 tabs pin, so they verify artifacts and may build a fetch service. */
+/**
+ * A publisher key every node here pins. The B13 tabs need one to build a fetch service; the
+ * others execute nothing, and pinning a key keeps this file out of
+ * `trust-anchors.node.test.ts`'s count of specs that opt out of provenance.
+ */
 const PUBLISHER_PUB = toHex(ed25519.getPublicKey(new Uint8Array(32).fill(0x24)))
 
 interface Tab {
@@ -112,7 +116,7 @@ async function openTab(name: string, extra: string = '{}'): Promise<Tab> {
     const node = await browserNode.BrowserNode.start({
       relayAddrs: [${JSON.stringify(relayAddr)}],
       blockstoreName: ${JSON.stringify(`o2-app02-${name}`)},
-      trustAnchors: 'runs-unsigned-artifacts',
+      trustAnchors: [${JSON.stringify(PUBLISHER_PUB)}],
       whenSeedIsGone: 'mints-a-new-identity',
       identityProtection: { kind: 'writes-no-new-secret' },
       startReporting: 'reports-its-own-start',
@@ -238,8 +242,8 @@ beforeAll(async () => {
     blockstoreDir: join(workdir, 'relay'),
     // B13's tabs enrol with the relay, so their records carry a certificate a peer verifies.
     issuesCertificates: 'issues-without-an-aggregate-budget',
-    // DET-03: relays and issues, executes nothing.
-    trustAnchors: 'runs-unsigned-artifacts',
+    // Relays and issues, executes nothing.
+    trustAnchors: [PUBLISHER_PUB],
   })
   const address = relay.browserDialableAddrs[0]
   if (address === undefined) throw new Error('relay produced no browser-dialable address')
@@ -449,7 +453,6 @@ describe('47-GAPS B13 - a peer reads a tab\'s serving index over RPC', () => {
   it('[47-GAPS B13] a tab that offers reach answers records with network-reach, and one that does not answers none', async () => {
     const enrol = (label: string, grants: boolean): string =>
       JSON.stringify({
-        trustAnchors: [PUBLISHER_PUB],
         enrollment: { userPrivateKey: [...new Uint8Array(32).fill(label === 'granting' ? 0xc1 : 0xc2)], providerAddr: relayAddr },
         ...(grants ? { reachGrants: { operatorKey: 'ab'.repeat(32), chains: [] } } : {}),
       })
