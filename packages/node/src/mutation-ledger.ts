@@ -4433,9 +4433,13 @@ export const MUTATIONS: readonly Mutation[] = [
   // Each was planted and watched red at real nodes, restored by the surgical inverse and
   // checked with `cmp`. The same plants on `browser-node.ts` and on `host-runtime.ts` were
   // read in the browser lane too: AR1 9 of 21 red, AR2 3 of 21, AR3 3 of 21, AR4 3 of 21, AR5
-  // not run there, each count summed over chromium, firefox and webkit. That lane is not a
-  // `MutationLane`, so those readings are recorded in 47-GAPS.md, row B10. AR4 and AR5 split
+  // not run there, each count summed over chromium, firefox and webkit. That lane was not a
+  // `MutationLane` then, so those readings are recorded in 47-GAPS.md, row B10. AR4 and AR5 split
   // AR1's two lines, because `Libp2pTransport.stop()` also unhandles the id.
+  //
+  // 2026-11-22 (47-24, 47-GAPS B11(f)): the browser lane is a `MutationLane` now, and AR1b,
+  // AR3b, AR4b and AR5b below plant the same lines on `browser-node.ts` through the script. AR5b
+  // is the browser reading B10 never took.
   {
     id: 'AR1',
     why:
@@ -4614,6 +4618,79 @@ export const MUTATIONS: readonly Mutation[] = [
     signatureSource: 'test-title',
     project: 'browser',
   },
+  {
+    id: 'SD4',
+    why:
+      'B11(c), the fabric keeps answering while the app drain holds the stop. Closing the fabric ' +
+      'endpoint first, as stop did before the drain existed, drops every fabric request that ' +
+      'arrives during the drain, so a peer asking for records or an exec waits out its own 30 s ' +
+      'timeout for a node that is still up.',
+    file: 'packages/node/src/fabric-node.ts',
+    find: '  async stop(): Promise<void> {\n    // APP-01:',
+    replace: '  async stop(): Promise<void> {\n    this.rpc.close()\n    // APP-01:',
+    caughtBy: ['packages/node/src/app-endpoint.node.test.ts'],
+    // Observed (the tree before the fix was this plant): EXIT=1, `Tests  1 failed | 3 passed |
+    // 11 skipped (15)`, `47-GAPS B11 fabric request during the app drain: RpcFailure: rpc to
+    // 12D3KooW... timed out after 30000ms in 30001 ms`. After the fix: answered in 11 ms.
+    signature: '[B11c] the fabric keeps answering while stop drains an app endpoint',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
+  {
+    id: 'AR1b',
+    why: 'AR1 on the tab tier: `browser-node.ts` carries the same release body.',
+    file: 'packages/browser/src/browser-node.ts',
+    find:
+      '        await this.libp2p.unhandle(protocol).catch(() => {})\n' +
+      '        await draining\n' +
+      '        rpc.close()\n' +
+      '        await entry.transport?.stop().catch(() => {})\n',
+    replace: '        await draining\n        rpc.close()\n',
+    caughtBy: ['packages/browser/src/app-endpoint.browser.test.ts'],
+    // B10 read 9 of 21 by hand; this entry is the script's reading.
+    signature: '[B10] after a release a peer request fails send-failed, and the same id reopens and serves',
+    signatureSource: 'test-title',
+    project: 'browser',
+  },
+  {
+    id: 'AR3b',
+    why: 'AR3 on the tab tier: `browser-node.ts` carries the same release body.',
+    file: 'packages/browser/src/browser-node.ts',
+    find: '        await draining\n        rpc.close()\n        await entry.transport',
+    replace: '        rpc.close()\n        await draining\n        await entry.transport',
+    caughtBy: ['packages/browser/src/app-endpoint.browser.test.ts'],
+    // B10 read 3 of 21 by hand, `kind: 'timeout'` at 15 s.
+    signature: '[B10] a release sends the reply to a request in flight, and answers one past its bound by name',
+    signatureSource: 'test-title',
+    project: 'browser',
+  },
+  {
+    id: 'AR4b',
+    why: 'AR4 on the tab tier: `browser-node.ts` carries the same release body.',
+    file: 'packages/browser/src/browser-node.ts',
+    find: '        rpc.close()\n        await entry.transport?.stop().catch(() => {})\n',
+    replace: '        rpc.close()\n',
+    caughtBy: ['packages/browser/src/app-endpoint.browser.test.ts'],
+    // B10 read 3 of 21 by hand, `expected 2 to be 1`.
+    signature: '[B10] after a release a peer request fails send-failed, and the same id reopens and serves',
+    signatureSource: 'test-title',
+    project: 'browser',
+  },
+  {
+    id: 'AR5b',
+    why: 'AR5 on the tab tier, the reading B10 did not take: `browser-node.ts` carries the same release body.',
+    file: 'packages/browser/src/browser-node.ts',
+    find: '        await this.libp2p.unhandle(protocol).catch(() => {})\n',
+    replace: '',
+    caughtBy: ['packages/browser/src/app-endpoint.browser.test.ts'],
+    // Observed by hand (47-24): EXIT=1, `Tests  6 failed | 21 passed (27)`, the B10 drain case
+    // and the B11c stop case on chromium, firefox and webkit, `expected { answered: true, …(1) }
+    // to deeply equal { answered: true, reply: { bytes: 1 } }`: the in-flight reply became the
+    // refusal.
+    signature: '[B10] a release sends the reply to a request in flight, and answers one past its bound by name',
+    signatureSource: 'test-title',
+    project: 'browser',
+  },
   // ── HC1 and AD1b (2026-11-22, 47-24): read over real tabs, in the e2e lane ──
   {
     id: 'HC1',
@@ -4668,7 +4745,8 @@ export const MUTATIONS: readonly Mutation[] = [
     // delegation, expired, grants cover nothing) went red on their pins. Browser lane, by hand
     // (no browser `MutationLane`, 47-GAPS B11(f)): `Tests  12 failed | 48 passed (60)`, the B12
     // case and the same three rows on chromium, firefox and webkit. Restored by the surgical
-    // inverse; `cmp` exit 0 after each.
+    // inverse; `cmp` exit 0 after each. (2026-11-22, 47-24: a `browser` lane exists now; NG1's
+    // browser reading above was taken before it and stays a hand reading.)
     signature:
       '[47-GAPS B12] gives the requestor one text for a decision-level and a fetch-level not-granted on the same node; the log tells them apart',
     signatureSource: 'test-title',

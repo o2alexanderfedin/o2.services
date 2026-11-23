@@ -11,7 +11,7 @@ import {
   SEED_BYTES,
 } from '@o2/libp2p'
 import type { PeerVerdict } from '@o2/libp2p'
-import { RpcFailure, encodeRequest, parseResponse } from '@o2/net'
+import { RpcFailure, blockCid, encodeRequest, parseResponse } from '@o2/net'
 import { peerIdFromString } from '@libp2p/peer-id'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 // Test-only relative import, the same one `execution-deadline.node.test.ts` takes.
@@ -584,6 +584,69 @@ describe('47-GAPS B11 - FabricNode.stop drains its app endpoints', () => {
     const stoppedMs = Date.now() - stoppedAt
     expect(stoppedMs).toBeLessThan(10_000)
     console.info(`47-GAPS B11 stop with a request past the stop drain bound: ${stoppedMs} ms`)
+  }, 60_000)
+
+  it('[B11c] the fabric keeps answering while stop drains an app endpoint', async () => {
+    const [a, b] = await Promise.all([startNode('a'), startNode('b')])
+    await b.dial(a.multiaddrs[0]!)
+    const served = await a.openAppEndpoint(APP)
+    let reached = 0
+    served.serve(() => {
+      reached += 1
+      return new Promise<CanonicalValue>(() => {})
+    })
+    const asking = await b.openAppEndpoint(APP)
+    const stuck = asking.request(a.peerId, 'stuck')
+    await until(() => reached === 1, 10_000, 'the request to reach the handler')
+
+    const stopping = a.stop()
+    await until(() => !a.libp2p.getProtocols().includes(APP), 10_000, 'the id to be unhandled')
+    // The app drain holds the stop for its bound. A fabric request sent inside it must be
+    // answered, not dropped by a fabric endpoint the stop already closed.
+    const askedAt = Date.now()
+    const fabric = await failureOf(
+      b.rpc.request(a.peerId, encodeRequest({ kind: 'providers', cid: await blockCid(new Uint8Array([0x47])) })),
+    )
+    const fabricMs = Date.now() - askedAt
+    console.info(`47-GAPS B11 fabric request during the app drain: ${fabric === null ? 'answered' : String(fabric)} in ${fabricMs} ms`)
+    expect(fabric).toBeNull()
+    expect(await stuck).toEqual({ error: `the app endpoint on ${APP} was released` })
+    await stopping
+  }, 60_000)
+
+  it('[B11b] a frame on a stream negotiated before a release, read after the release ended, is dropped unanswered', async () => {
+    const [a, b] = await Promise.all([startNode('a'), startNode('b')])
+    await b.dial(a.multiaddrs[0]!)
+    const served = await a.openAppEndpoint(APP)
+    served.serve(async (_from, body) => ({ answered: body }))
+    const raw = await b.libp2p.dialProtocol(peerIdFromString(a.peerId), APP)
+    await a.releaseAppEndpoint(APP)
+
+    const frame = encodeCanonical({ k: 'req', id: 2_000_002, body: 'late' })
+    if (!frame.ok) throw new Error('request frame does not encode')
+    const prefix = varintPrefix(frame.bytes.byteLength)
+    const bytes = new Uint8Array(prefix.byteLength + frame.bytes.byteLength)
+    bytes.set(prefix, 0)
+    bytes.set(frame.bytes, prefix.byteLength)
+    const sendThrew = await failureOf(
+      (async () => {
+        raw.send(bytes)
+        await raw.close()
+      })(),
+    )
+    await new Promise((resolve) => setTimeout(resolve, 1_500))
+    const replied = a.egress.manifest.entries.some(
+      (entry) => entry.to === b.peerId && entry.bytes === replyFrameBytes(2_000_002, { answered: 'late' }),
+    )
+    const refused = a.egress.manifest.entries.some(
+      (entry) => entry.to === b.peerId && entry.bytes === replyFrameBytes(2_000_002, { error: `the app endpoint on ${APP} was released` }),
+    )
+    const observed = { sendThrew: sendThrew === null ? null : String(sendThrew), status: raw.status, replied, refused }
+    console.info(`47-GAPS B11b a late frame after the release: ${JSON.stringify(observed)}`)
+    // A stated limit, pinned: the sender's write and close succeed and the stream reads
+    // `closed`, not reset, and no frame of any kind goes back, so the sender learns only by its
+    // own request timeout. A change that answers it, or resets it, turns this red on purpose.
+    expect(observed).toEqual({ sendThrew: null, status: 'closed', replied: false, refused: false })
   }, 60_000)
 
   it('[B11d] stop joins a release already running and resolves after it; an open during stop is refused, and a release after stop is a no-op', async () => {

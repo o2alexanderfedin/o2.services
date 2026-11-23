@@ -4070,7 +4070,6 @@ export class FabricNode {
   }
 
   async stop(): Promise<void> {
-    this.rpc.close()
     // APP-01: app endpoints close with the fabric's, and their transports stop before the
     // fabric transport below, so the last transport to leave the shared limits is the fabric's.
     //
@@ -4079,7 +4078,8 @@ export class FabricNode {
     // running past APP_STOP_DRAIN_WITHIN_MS is answered by name. Closing at once dropped those
     // replies. A release already running is joined, with the bound its caller gave it, so
     // `stop` resolves only after it has. An id still opening has no endpoint to drain; its open
-    // sees `#stopping`, stops its own transport and is refused.
+    // sees `#stopping`, stops its own transport and is refused. The fabric endpoint stays open
+    // and answering for the length of the drain.
     this.#stopping = true
     await Promise.all(
       [...this.#apps].map(async ([protocol, app]) => {
@@ -4087,6 +4087,10 @@ export class FabricNode {
         await this.releaseAppEndpoint(protocol, { drainWithinMs: APP_STOP_DRAIN_WITHIN_MS }).catch(() => {})
       }),
     )
+    // The fabric endpoint closes after the app drain, not before it: closed first, it dropped
+    // every fabric request that arrived during the drain, and the sender waited out its 30 s
+    // timeout (measured, 47-GAPS B11).
+    this.rpc.close()
     // Before the transport, and not optional: a task in flight holds a live thread,
     // and a thread nobody killed keeps the process alive after everything else has
     // been shut down. `terminate()` is idempotent, and it resolves anything pending

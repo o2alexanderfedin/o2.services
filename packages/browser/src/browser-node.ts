@@ -3627,7 +3627,6 @@ export class BrowserNode {
    */
   async stop(): Promise<void> {
     this.worker.terminate()
-    this.rpc.close()
     // APP-01: app endpoints close with the fabric's, and their transports stop before the
     // fabric transport below, so the last transport to leave the shared limits is the fabric's.
     //
@@ -3636,7 +3635,8 @@ export class BrowserNode {
     // running past APP_STOP_DRAIN_WITHIN_MS is answered by name. Closing at once dropped those
     // replies. A release already running is joined, with the bound its caller gave it, so
     // `stop` resolves only after it has. An id still opening has no endpoint to drain; its open
-    // sees `#stopping`, stops its own transport and is refused.
+    // sees `#stopping`, stops its own transport and is refused. The fabric endpoint stays open
+    // and answering for the length of the drain.
     this.#stopping = true
     await Promise.all(
       [...this.#apps].map(async ([protocol, app]) => {
@@ -3644,6 +3644,10 @@ export class BrowserNode {
         await this.releaseAppEndpoint(protocol, { drainWithinMs: APP_STOP_DRAIN_WITHIN_MS }).catch(() => {})
       }),
     )
+    // The fabric endpoint closes after the app drain, not before it: closed first, it dropped
+    // every fabric request that arrived during the drain, and the sender waited out its 30 s
+    // timeout (measured, 47-GAPS B11).
+    this.rpc.close()
     // AUTH-02, and before the transport for `fabric-node.ts`'s stated reason: the verifier
     // holds two listeners on `libp2p`, and a stopped tab that kept them would react to a
     // `peer:connect` by issuing a records request through an endpoint it has already
