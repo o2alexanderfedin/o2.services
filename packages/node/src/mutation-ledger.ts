@@ -4614,6 +4614,42 @@ export const MUTATIONS: readonly Mutation[] = [
     signatureSource: 'test-title',
     project: 'browser',
   },
+  // ── HC1 and AD1b (2026-11-22, 47-24): read over real tabs, in the e2e lane ──
+  {
+    id: 'HC1',
+    why:
+      'B11(e), a host that closes answers the app requests its runtime still owes at once. ' +
+      'Without that, the release drains them only at its bound: the remote peer reads the ' +
+      'release refusal after 5 s instead of the host close at once, and a peer with a shorter ' +
+      'timeout than the bound reads its own timeout.',
+    file: 'packages/net/src/host-runtime.ts',
+    find: "      waiting.reject(new Error('the host runtime closed'))\n",
+    replace: '',
+    caughtBy: ['packages/node/src/host-runtime.e2e.test.ts'],
+    // Observed by hand: EXIT=1, `Tests  1 failed | 2 passed (3)`, `expected { Object (reply) }
+    // to deeply equal { Object (reply) }`: tab B read `{ error: 'the app endpoint on
+    // /spic/rpc/1.0.0 was released' }` 5014 ms after the close began, the release 5010 ms.
+    signature: '[47-GAPS B11e] a host closed with requests in flight answers both by name in a real tab',
+    signatureSource: 'test-title',
+    project: 'e2e',
+  },
+  {
+    id: 'AD1b',
+    why:
+      '47-GAPS B13, closed by 47-24: AD1 on the tab tier. The serving index must publish ' +
+      '`network-reach` exactly when the tab built a fetch service; `false` there makes a tab that ' +
+      'offers reach answer a peer\'s records request with no feature, while the copy its publisher ' +
+      'put into the keyspace still carries it, so only a peer asking over RPC can see the defect.',
+    file: 'packages/browser/src/browser-node.ts',
+    find: '      withholdingFrom(egressDisposition),\n      fetchService !== null,',
+    replace: '      withholdingFrom(egressDisposition),\n      false && fetchService !== null,',
+    caughtBy: ['packages/node/src/host-runtime.e2e.test.ts'],
+    // Observed by hand: EXIT=1, `Tests  1 failed | 2 passed (3)`, the B13 case `expected { …(2) }
+    // to deeply equal { …(2) }`: the granting tab answered `features: []`.
+    signature: '[47-GAPS B13] a tab that offers reach answers records with network-reach',
+    signatureSource: 'test-title',
+    project: 'e2e',
+  },
   {
     id: 'NG1',
     why:
