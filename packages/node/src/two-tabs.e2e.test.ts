@@ -14,7 +14,7 @@ import type { Delegation, NameRecord } from '@o2/core'
 import type { TabNameRecord } from '@o2/browser'
 import { KERNEL_RECORD, kernelBytes } from '@o2/demo'
 // Test-only relative import — see the note in packages/net/src/distributed.test.ts.
-import { MODULE_WRITES_PARTITION } from '../../core/src/executor/fixtures.ts'
+import { MODULE_FETCHES_ONCE, MODULE_WRITES_PARTITION } from '../../core/src/executor/fixtures.ts'
 import { fixtureViteCacheDir, launchFixtureBrowser } from './e2e-browser-launch.ts'
 import { signInHarnessTab } from './e2e-signin.ts'
 import { FabricNode } from './fabric-node.ts'
@@ -74,6 +74,8 @@ const unpinned = keypair(52)
 
 /** The fixture module's published name. Arbitrary, and shared by both records below. */
 const FIXTURE_NAME = 'o2-two-tabs-partition-fixture'
+/** The host `MODULE_FETCHES_ONCE` fetches, which the B9(a) cases declare. */
+const FETCHED_HOST = 'reach.o2.test'
 
 /**
  * A `NameRecord` in the shape that survives `page.evaluate`.
@@ -235,7 +237,9 @@ async function openGrantingTab(options: {
     (url) => url.protocol === 'https:',
     async (route) => {
       hits.push(route.request().url())
-      await route.fulfill({ status: 200, contentType: 'text/plain', body: 'reached' })
+      // The page is on http://localhost and the target is another origin, so without this a
+      // granted fetch would end as a CORS failure after the route had already counted it.
+      await route.fulfill({ status: 200, contentType: 'text/plain', headers: { 'access-control-allow-origin': '*' }, body: 'reached' })
     },
   )
   const page = await context.newPage()
@@ -626,10 +630,17 @@ describe('NET-02 — two tabs on one machine', () => {
    * given `reachGrants` (the demo's `TabApi.start` has no such field), so each refuses every
    * shard as `reach-not-offered` with the reason `no-reach-grants`, read by the requestor as a
    * capability mismatch. Phase 47 rules that refusal correct. The routes on both contexts count
-   * https requests. Neither module in this file calls `fetch`, so that count is 0 in the
-   * positive case too and this line cannot fail; the named refusal is what carries this case.
+   * https requests.
+   *
+   * **Amended 2026-11-22 (plan 47-16, 47-GAPS B9(a)).** This case sent `MODULE_WRITES_PARTITION`,
+   * which never calls `fetch`, so its zero request count could not fail. It now sends
+   * `MODULE_FETCHES_ONCE`, which fetches `https://reach.o2.test/one`, and the case after it sends
+   * the same module to a granting tab and reads that request at the route. On A and B, which have
+   * no fetch service, the zero is still structural rather than a refusal that stopped a request:
+   * the named refusal carries this case, and the paired positive is what shows the module
+   * fetches and the route counts.
    */
-  it('refuses the same declaring module on tabs that hold no reach grants, by name, and fetches nothing', async () => {
+  it('refuses a declaring module that fetches on tabs that hold no reach grants, by name, and fetches nothing', async () => {
     const [a, b] = tabs as [Tab, Tab]
     const hits: string[] = []
     for (const tab of [a, b]) {
@@ -637,13 +648,13 @@ describe('NET-02 — two tabs on one machine', () => {
         (url) => url.protocol === 'https:',
         async (route) => {
           hits.push(route.request().url())
-          await route.fulfill({ status: 200, contentType: 'text/plain', body: 'reached' })
+          await route.fulfill({ status: 200, contentType: 'text/plain', headers: { 'access-control-allow-origin': '*' }, body: 'reached' })
         },
       )
     }
     const moduleCid = await a.page.evaluate(
       async (bytes) => window.o2.putModule(bytes),
-      [...MODULE_WRITES_PARTITION],
+      [...MODULE_FETCHES_ONCE],
     )
     const declaring = asTabRecord(
       signName(harness.priv, {
@@ -652,7 +663,7 @@ describe('NET-02 — two tabs on one machine', () => {
         version: 1,
         expiresAt: Date.now() + 300_000,
         wantsNetworkReach: true,
-        wantedHosts: ['api.example.org'],
+        wantedHosts: [FETCHED_HOST],
       }),
     )
     const report = await a.page.evaluate(
@@ -681,6 +692,61 @@ describe('NET-02 — two tabs on one machine', () => {
     }
     expect(new Set(report.failures.map((f) => f.nodeId))).toEqual(new Set([a.peerId, b.peerId]))
     expect(hits).toEqual([])
+  }, 240_000)
+
+  /**
+   * 47-GAPS B9(a), the paired positive: the same fetching module, sent from tab A to a granting
+   * tab, reaches the route. This is what makes the negative's zero a reading of this harness
+   * rather than of a module that never fetches: here the count is one or more.
+   */
+  it('runs the same fetching module on a granting tab, and the route counts its request', async () => {
+    const [a] = tabs as [Tab]
+    const moduleCid = await a.page.evaluate(
+      async (bytes) => window.o2.putModule(bytes),
+      [...MODULE_FETCHES_ONCE],
+    )
+    const f = await openGrantingTab({
+      name: 'f',
+      relayAddr,
+      anchor: harness.pub,
+      moduleCid,
+      hosts: [FETCHED_HOST],
+      grant: true,
+    })
+    grantingTabs.push(f)
+    const aAddrs = await a.page.evaluate(async () => window.o2.waitForWebrtcAddr(60_000))
+    expect(await f.page.evaluate(async (address) => window.o2capability.dial(address), aAddrs[0] as string)).toBe(a.peerId)
+    const declaring = asTabRecord(
+      signName(harness.priv, {
+        name: FIXTURE_NAME,
+        cid: CID.parse(moduleCid),
+        version: 1,
+        expiresAt: Date.now() + 300_000,
+        wantsNetworkReach: true,
+        wantedHosts: [FETCHED_HOST],
+      }),
+    )
+    const report = await a.page.evaluate(
+      async ([cid, peer, signed]) =>
+        window.o2.runJob({
+          moduleCid: cid as string,
+          moduleRecord: signed as TabNameRecord,
+          peerIds: [peer as string],
+          shards: 1,
+          redundancy: 1,
+          includeSelf: false,
+        }),
+      [moduleCid, f.peerId, declaring] as const,
+    )
+    const fLog = await f.page.evaluate(() => window.o2capability.reachLog())
+    process.stderr.write(
+      `[B9a+] complete=${String(report.complete)} statuses=${report.statuses.join(',')} hits=${f.hits.join(',')}\n` +
+        `[B9a+] reach log ${fLog.join(' | ')}\n`,
+    )
+    expect(f.hits.length, fLog.join(' | ')).toBeGreaterThan(0)
+    expect(f.hits).toContain(`https://${FETCHED_HOST}/one`)
+    expect(fLog.some((line) => line.startsWith(`reach granted module=${moduleCid}`))).toBe(true)
+    expect(report.statuses).toEqual(['network-attested'])
   }, 240_000)
 
   /**
