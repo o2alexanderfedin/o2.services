@@ -295,3 +295,75 @@ describe('RpcEndpoint — a reply that will not encode comes back named, not as 
     }
   })
 })
+
+/**
+ * 47-GAPS B9(b): a reply that arrives after its request timed out is dropped in silence.
+ *
+ * `#receive` is subscribed as `void this.#receive(...)`, so anything it throws on a late frame
+ * has no caller left and becomes an unhandled rejection (`rpc.ts`, the `late or duplicate
+ * reply` line). `late-combine.node.test.ts` reads that with real paused processes, and every
+ * one of its readings can be skipped on a loaded host. This case reads the same line with no
+ * process and no clock race: the request times out first, and only then is its reply delivered.
+ *
+ * The listener is the runtime's own: `process` in Node, the global `unhandledrejection` event in
+ * a browser engine. Each rejection's reason is recorded as `String(reason)`, the form
+ * `late-combine` asserts, so ledger R1 renders the same text in both files.
+ */
+function watchUnhandled(): { readonly seen: readonly string[]; stop: () => void } {
+  const seen: string[] = []
+  const host = globalThis as unknown as {
+    process?: { on(event: string, f: (reason: unknown) => void): void; off(event: string, f: (reason: unknown) => void): void }
+    addEventListener?: (event: string, f: (event: { reason: unknown; preventDefault(): void }) => void) => void
+    removeEventListener?: (event: string, f: (event: { reason: unknown; preventDefault(): void }) => void) => void
+  }
+  const onNode = (reason: unknown): void => {
+    seen.push(String(reason))
+  }
+  const onBrowser = (event: { reason: unknown; preventDefault(): void }): void => {
+    seen.push(String(event.reason))
+    event.preventDefault()
+  }
+  if (typeof host.process?.on === 'function') host.process.on('unhandledRejection', onNode)
+  else host.addEventListener?.('unhandledrejection', onBrowser)
+  return {
+    seen,
+    stop: () => {
+      if (typeof host.process?.off === 'function') host.process.off('unhandledRejection', onNode)
+      else host.removeEventListener?.('unhandledrejection', onBrowser)
+    },
+  }
+}
+
+describe('RpcEndpoint — a reply after its timeout (47-GAPS B9(b))', () => {
+  it('drops a reply that arrives after its request timed out, and raises nothing', async () => {
+    const transport = scriptedTransport()
+    const rpc = new RpcEndpoint(transport, { timeoutMs: 25 })
+    const unhandled = watchUnhandled()
+    try {
+      const pending = rpc.request('B', { ask: 'sum' })
+      const id = idOfLastRequest(transport)
+      const failure = await pending.then(
+        () => null,
+        (cause: unknown) => cause,
+      )
+      // The precondition: the request gave up before its reply existed.
+      expect((failure as RpcFailure).detail.kind).toBe('timeout')
+
+      // The genuine destination, the genuine id, after the entry was deleted: a late reply.
+      transport.deliver('B', { k: 'res', id, body: 'LATE' })
+      // An unhandled rejection is reported after the microtask queue drains; two macrotask
+      // turns cover Node's process tick and a browser's rejection-tracking checkpoint.
+      await new Promise((resolve) => setTimeout(resolve, 0))
+      await new Promise((resolve) => setTimeout(resolve, 0))
+      expect(unhandled.seen).toEqual([])
+
+      // Alive afterwards: the endpoint still correlates the next request.
+      const next = rpc.request('B', { ask: 'again' })
+      transport.deliver('B', { k: 'res', id: idOfLastRequest(transport), body: 'ON-TIME' })
+      expect(await next).toBe('ON-TIME')
+    } finally {
+      unhandled.stop()
+      rpc.close()
+    }
+  })
+})

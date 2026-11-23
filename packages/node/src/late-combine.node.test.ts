@@ -1354,6 +1354,18 @@ describe('MR-04 — a paused process answers after the request that asked for it
     expect(afterProduct).not.toBeNull()
     expect(afterProduct?.cid.toString()).toBe(healthyProduct?.cid.toString())
 
+    // ── NO UNHANDLED REJECTION, read before any timing precondition can skip ──────
+    // **MOVED HERE 2026-11-22 (47-GAPS B9(b)).** This pair was the last two lines of the case,
+    // after the starved-host and map-budget skips below. Those skips fire after the late reply
+    // has arrived, so on a loaded host the reading was never taken: ledger R1 (the `rpc.ts`
+    // drop turned into a `throw`) was carried by MR-07 alone, and survived once when MR-07's
+    // control was contaminated too (logs: `2 skipped`, `late replies 1` printed before the
+    // skip). The late reply was read at (iii) and the peer answered again at (iv), so every
+    // frame this case provokes has been received by now. Nothing about the assertion changed;
+    // it now runs on every run that reaches the pause, and no longer only on quiet ones.
+    rejections.stop()
+    expect(rejections.seen.map((reason) => String(reason))).toEqual([])
+
     // The budgets, in the order the mechanism requires. Ratios, not milliseconds.
     //
     // `healthyCombineMs` is the **floor** of the six cold samples, not the first of them.
@@ -1474,9 +1486,6 @@ describe('MR-04 — a paused process answers after the request that asked for it
     // out of trouble: past `DEFAULT_SEND_TIMEOUT_MS / tree.depth` there is no late reply
     // to observe at all, only silence.
     expect(sendWindowMs).toBeLessThan(DEFAULT_SEND_TIMEOUT_MS / SEND_BUDGET_MARGIN)
-
-    rejections.stop()
-    expect(rejections.seen.map((reason) => String(reason))).toEqual([])
   }, PROCESS_TEST_TIMEOUT)
 })
 

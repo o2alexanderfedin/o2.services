@@ -2926,15 +2926,24 @@ export const MUTATIONS: readonly Mutation[] = [
     file: 'packages/net/src/rpc.ts',
     find: '      if (entry === undefined) return // late or duplicate reply',
     replace: "      if (entry === undefined) throw new Error('late reply')",
-    caughtBy: ['packages/node/src/late-combine.node.test.ts'],
+    caughtBy: ['packages/node/src/late-combine.node.test.ts', 'packages/net/src/rpc.test.ts'],
     // RE-READ 2026-11-22 (47-GAPS B8), the first run in the `agents` lane since 47.1 moved
     // `late-combine.node.test.ts` there. The same case goes red on the same assertion, and
     // the rendered array holds one late reply per late duplicate: two readings gave
     // `[ 'Error: late reply', …(1) ]` and `[ 'Error: late reply', …(2) ]`. So the signature
     // is the prefix every count renders, not the one-reply form.
+    //
+    // WIDENED 2026-11-22 (47-22, 47-GAPS B9(b)). R1 survived once at load ~23: both
+    // late-combine cases skipped on their host-starvation preconditions (`2 skipped`, exit 0).
+    // MR-04 skipped AFTER its late reply arrived, because its rejection reading was the last
+    // line of the case; that reading now runs before the timing skips. And `rpc.test.ts`
+    // gained a case with no process and no clock race (the request times out, then its reply
+    // is delivered), which renders `expected [ 'Error: late reply' ] to deeply equal []` on
+    // every run, observed by hand in the node lane and on all three browser engines. The
+    // browser lane is not in `project`: the reading taken through the script is node + agents.
     signature: "expected [ 'Error: late reply'",
     signatureSource: 'rendered-at-runtime',
-    project: 'agents',
+    project: ['node', 'agents'],
   },
   {
     id: 'D1',
