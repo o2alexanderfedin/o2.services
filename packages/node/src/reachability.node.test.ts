@@ -616,7 +616,18 @@ describe('the call graph: a path through functions, not through modules', () => 
     // the declaration from the call-graph scan, which this case's history refuses three times.
     // The third collision 47-03 first introduced (21) was removed by removing
     // `PeerLimits.peakStreamsTo` (`e6772dfb`), not by raising the bound.
-    expect(built.collisions.length).toBeLessThanOrEqual(20)
+    // **20 -> 21 on 2026-11-22 (Phase 47, plan 47-13), the `turn-credential.ts#mint` shape.**
+    // `packages/core/src/executor/reach-grant.ts#execute`: the file holds TWO `Executor`
+    // adapters, `grantNetworkReach` (the signed branch) and `refuseDeclaredReach` (the unsigned
+    // branch), and each returns an object literal whose method is `execute`. Measured, not
+    // predicted: the full node lane read `expected 21 to be less than or equal to 20`, the
+    // collision list was printed, and this is the only new entry. The name is the `Executor`
+    // port's, so it is not ours to choose, and the two adapters belong in one file because the
+    // unsigned one exists only to say that no grant is reachable there. Writing either method as
+    // an arrow-valued property would only hide the declaration from this scan, which this case's
+    // history refuses.
+    expect(built.collisions.length).toBeLessThanOrEqual(21)
+    expect(built.collisions).toContain('packages/core/src/executor/reach-grant.ts#execute')
     expect(built.collisions).toContain('packages/net/src/egress.ts#localId')
     expect(built.collisions).toContain('packages/net/src/egress.ts#peers')
     expect(built.collisions).toContain('packages/cloudflare/src/turn-credential.ts#mint')

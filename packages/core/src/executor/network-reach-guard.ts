@@ -72,7 +72,7 @@ import type { ExecutionOutcome, Executor, Task } from '../ports.ts'
  * it runs unsigned artifacts (so there is no verified record to grant from), or it holds no
  * certificate and so signs nothing a requestor could name it by. A capability mismatch, named.
  */
-export type ReachNotOfferedWhy = 'no-reach-grants' | 'unsigned-artifacts' | 'signs-nothing'
+export type ReachNotOfferedWhy = 'no-reach-grants' | 'unsigned-artifacts' | 'holds-no-certificate'
 
 /** Why a task was refused for the module's declared reach. */
 export type NetworkReachRefusal =
@@ -104,7 +104,7 @@ export function printableAscii(text: string): string {
 const NOT_OFFERED: Readonly<Record<ReachNotOfferedWhy, string>> = {
   'no-reach-grants': 'it was configured with no reach grants',
   'unsigned-artifacts': 'it runs unsigned artifacts, so it has no verified record to grant from',
-  'signs-nothing': 'it holds no certificate, so it signs nothing',
+  'holds-no-certificate': 'it holds no certificate, so a requestor could not name what it fetched',
 }
 
 /**

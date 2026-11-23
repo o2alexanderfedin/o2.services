@@ -3019,7 +3019,7 @@ export class FabricNode {
               grantNetworkReach(inner, {
                 offer:
                   fetchService === null || reach === undefined
-                    ? { offered: false, why: reach === undefined ? 'no-reach-grants' : 'signs-nothing' }
+                    ? { offered: false, why: reach === undefined ? 'no-reach-grants' : 'holds-no-certificate' }
                     : {
                         offered: true,
                         operatorKey: reach.operatorKey,

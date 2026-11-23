@@ -390,7 +390,7 @@ describe('CAP-02 - the grant adapter', () => {
       { kind: 'not-public', moduleCid: cid, label: 'sovereign' },
       { kind: 'reach-not-offered', moduleCid: cid, why: 'no-reach-grants' },
       { kind: 'reach-not-offered', moduleCid: cid, why: 'unsigned-artifacts' },
-      { kind: 'reach-not-offered', moduleCid: cid, why: 'signs-nothing' },
+      { kind: 'reach-not-offered', moduleCid: cid, why: 'holds-no-certificate' },
       { kind: 'not-granted', moduleCid: cid, nodeId: 'w0', reasons: ['chain 0: grants [secret.example.com] and — more'] },
     ]
     for (const refusal of refusals) {
