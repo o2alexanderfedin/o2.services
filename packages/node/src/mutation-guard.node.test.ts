@@ -639,12 +639,21 @@ describe('the signature check applies to most of the ledger, not to a corner of 
       // recorded. The retirement is written in place in `mutation-ledger.ts`, where the entry
       // was, rather than dropped: a ledger entry that vanishes on a refactor is what the drift
       // check exists to make impossible, and the same holds for its name here.
+      //
+      // ── Two arrived 2026-11-22 with 47-20's NR3-NR9 ──────────────────────────────
+      //
+      // `NR8` and `NR9` are the `M51` case: each reddens one row of a table whose `it` title
+      // is a template literal (`labelled ${label ?? 'nothing'}`, `refuses ${row.title} as
+      // reach-not-offered (${row.why})`). The rendered title names the one row that moved,
+      // and no source file holds it. The literal tail of the template would match every row
+      // of the table, which is the weaker key. The other five of that group key on titles.
       [
         'E1', 'E2',
         'K7',
         'L1', 'L2', 'L3', 'L4', 'L5',
         'M1', 'M11', 'M12', 'M2a', 'M20', 'M22', 'M27', 'M3a', 'M30', 'M32', 'M37',
         'M4', 'M40', 'M42', 'M43', 'M44', 'M5', 'M51', 'M7', 'M9',
+        'NR8', 'NR9',
         'R1',
         'XW2',
       ].sort(),

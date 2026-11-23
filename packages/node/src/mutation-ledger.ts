@@ -4228,6 +4228,139 @@ export const MUTATIONS: readonly Mutation[] = [
     signature: 'refuses a sovereign task whose module declares network reach, before inner.execute runs',
     signatureSource: 'test-title',
   },
+  // NR3-NR9 (47-20): the CAP-03 and CAP-02 guards. Before adding them, the ledger was searched
+  // for each site's text (`wantedHosts`, `delegation.hosts`, `intersectHostPatterns`,
+  // `label !== 'public'`, `refuseDeclaredReach`): no earlier entry planted any of these lines.
+  {
+    id: 'NR3',
+    why:
+      'CAP-03 (47-02). The wire codec must carry `wantedHosts`. A frame that drops it arrives as a ' +
+      'record that declares no host, so every request a granted module makes is refused as ' +
+      'undeclared; and a later, more relaxed parser would read the record as unscoped.',
+    file: 'packages/net/src/protocol.ts',
+    find: '    ...(record.wantedHosts === undefined ? {} : { wantedHosts: [...record.wantedHosts] }),',
+    replace: '    ...(record.wantedHosts === undefined || true ? {} : { wantedHosts: [...record.wantedHosts] }),',
+    caughtBy: ['packages/net/src/protocol.test.ts'],
+    // Observed 2026-11-22: EXIT=1, `Tests  2 failed | 39 passed (41)`. This case read
+    // `expected undefined to deeply equal [ 'api.example.com' ]`, and the malformed-list case
+    // (`refuses the WHOLE frame for a malformed host list ...`) read the same shape. Restored by
+    // the surgical inverse; `cmp` exit 0; re-run 41 passed.
+    signature: 'carries a DECLARED HOST LIST across the wire so it still verifies, and a swapped host is a forgery',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
+  {
+    id: 'NR4',
+    why:
+      'CAP-03 (47-02). The JSON line `encodeNameRecord` writes must carry `wantedHosts`. A file ' +
+      'that drops it decodes to a record whose payload no longer matches its signature, or, read ' +
+      'by a lenient reader, to a module that declares no host.',
+    file: 'packages/core/src/naming.ts',
+    find: '      ...(record.wantedHosts === undefined ? {} : { wantedHosts: [...record.wantedHosts] }),',
+    replace: '      ...(record.wantedHosts === undefined || true ? {} : { wantedHosts: [...record.wantedHosts] }),',
+    caughtBy: ['packages/core/src/naming.test.ts'],
+    // Observed 2026-11-22: EXIT=1, `Tests  1 failed | 47 passed (48)`,
+    // `expected undefined to deeply equal [ '*.cdn.example.com', …(1) ]`. Restored by the
+    // surgical inverse; `cmp` exit 0; re-run 48 passed.
+    signature: 'round-trips the list through the JSON line so it still verifies, and refuses every non-canonical rewrite whole',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
+  {
+    id: 'NR5',
+    why:
+      'CAP-03 (47-02). The declared hosts must be inside the signed payload. Leaving them out ' +
+      'means anyone holding a signed record can add, alter or strip a host and the record still ' +
+      'verifies, so the host list stops being the publisher\'s statement.',
+    file: 'packages/core/src/naming.ts',
+    find: '    ...(record.wantedHosts === undefined ? {} : { wantedHosts: [...new Set(record.wantedHosts)].sort() }),',
+    replace:
+      '    ...(record.wantedHosts === undefined || true ? {} : { wantedHosts: [...new Set(record.wantedHosts)].sort() }),',
+    caughtBy: ['packages/core/src/naming.test.ts'],
+    // Observed 2026-11-22: EXIT=1, `Tests  2 failed | 46 passed (48)`. This case read
+    // `expected true to be false`; `[47-GAPS A3] refuses, by name and without throwing, ...`
+    // read `expected 'bad-signature' to be 'ok'`. Restored by the surgical inverse; `cmp`
+    // exit 0; re-run 48 passed.
+    signature:
+      'refuses the signed set reordered as not canonical, and a host altered, added or stripped after signing as bad-signature',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
+  {
+    id: 'NR6',
+    why:
+      'CAP-02 (47-07). A reach link\'s `hosts` must be inside the signed payload. Leaving them out ' +
+      'lets any holder of a link widen the hosts it grants without breaking the signature, which ' +
+      'is the grant itself rewritten by its recipient.',
+    file: 'packages/core/src/capability.ts',
+    find: '    ...(delegation.hosts === undefined ? {} : { hosts: [...new Set(delegation.hosts)].sort() }),',
+    replace: '    ...(delegation.hosts === undefined || true ? {} : { hosts: [...new Set(delegation.hosts)].sort() }),',
+    caughtBy: ['packages/core/src/capability.test.ts'],
+    // Observed 2026-11-22: EXIT=1, `Tests  2 failed | 36 passed (38)`. This case read
+    // `expected 'host altered: ok' to be 'host altered: bad-signature'`; `[47-GAPS A9] refuses
+    // a malformed hosts, ...` read `expected 'bad-signature' to be 'ok'`. Restored by the
+    // surgical inverse; `cmp` exit 0; re-run 38 passed.
+    signature: 'refuses a link whose hosts or subject were altered, added or stripped after signing, as bad-signature',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
+  {
+    id: 'NR7',
+    why:
+      'CAP-02 (47-13), Pitfall 2. The granted set is the intersection of every link\'s hosts. ' +
+      'Taking the last link\'s hosts alone lets an onward link widen what the operator granted: ' +
+      'a fleet given `a` grants its node `a` and `b`.',
+    file: 'packages/core/src/executor/reach-grant.ts',
+    find: '    granted = granted === null ? link.hosts : intersectHostPatterns(granted, link.hosts)',
+    replace: '    granted = link.hosts',
+    caughtBy: ['packages/core/src/capability.test.ts'],
+    // Observed 2026-11-22: EXIT=1, `Tests  1 failed | 53 passed (54)` over capability.test.ts and
+    // network-reach-guard.test.ts; only capability.test.ts went red,
+    // `expected [ 'a.example.com', 'b.example.com' ] to deeply equal [ 'a.example.com' ]`.
+    // Restored by the surgical inverse; `cmp` exit 0; re-run 54 passed. The plan's first form
+    // (keep link 0's hosts, ignore onward links) SURVIVED both files, 54 passed: no case has an
+    // onward link narrow the hosts. Not entered; 47-GAPS row B17.
+    signature: 'an onward link cannot widen: operator -> fleet grants a, fleet -> node lists a and b, and only a is granted',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
+  {
+    id: 'NR8',
+    why:
+      'CAP-02 (47-13), Pitfall 5. A grant applies only to a task labelled public. Testing for ' +
+      'not-sovereign instead grants reach to a task with no label at all, and an absent label is ' +
+      'never public.',
+    file: 'packages/core/src/executor/reach-grant.ts',
+    find: "      if (task.label !== 'public') {",
+    replace: "      if (task.label === 'sovereign') {",
+    caughtBy: ['packages/core/src/executor/network-reach-guard.test.ts'],
+    // Observed 2026-11-22: EXIT=1, `Tests  1 failed | 15 passed (16)`. Only the unlabelled row
+    // of the not-public table went red, `expected 1 to be +0` (inner ran once); the sovereign
+    // row stayed green, as expected. The title is a template, so the signature is its rendered
+    // text. Restored by the surgical inverse; `cmp` exit 0; re-run 16 passed.
+    signature: 'refuses a declaring task labelled nothing as not-public, and inner never runs',
+    signatureSource: 'rendered-at-runtime',
+    project: 'node',
+  },
+  {
+    id: 'NR9',
+    why:
+      'CAP-02 (47-16). A node that runs unsigned artifacts has no verified record to decide a ' +
+      'grant from, so it refuses every declaring task by name. Passing `inner` straight through ' +
+      'on that branch leaves the guest to fail at instantiation with no reason the requestor or ' +
+      'the reach log can read.',
+    file: 'packages/node/src/fabric-node.ts',
+    find: 'refuseDeclaredReach(inner, {',
+    replace: '((i: Executor, _o: unknown): Executor => i)(inner, {',
+    caughtBy: ['packages/node/src/reach-fetch.node.test.ts'],
+    // Observed 2026-11-22: EXIT=1, `Tests  1 failed | 62 passed (63)`, real 27.08 s,
+    // `expected 'instantiation failed: WebAssembly.ins…' to be 'network reach refused on
+    // 12D3KooWNMUu…'`. The title is built from a row table, so the signature is its rendered
+    // text. Restored by the surgical inverse; `cmp` exit 0; re-run 63 passed.
+    signature: 'refuses a node that runs unsigned artifacts as reach-not-offered (unsigned-artifacts), by name',
+    signatureSource: 'rendered-at-runtime',
+    project: 'node',
+  },
   {
     id: 'KDF1',
     why:
