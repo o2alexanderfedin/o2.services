@@ -37,6 +37,7 @@ findings:
   info: 7
   total: 13
 status: issues_found
+fix_pass: 2026-11-23 (all findings dispositioned; see Outcomes)
 ---
 
 # Phase 47: Code Review Report
@@ -336,6 +337,38 @@ publisher's host. This is a design limitation, not a code defect. The docblock n
 the only control but does not say whose network is exposed.
 **Fix:** State in `BrowserReachGrantsOption`'s docblock that the exposure falls on the
 visitor. Consider `referrerPolicy: 'no-referrer'` in the fetch `init`.
+
+## Outcomes (fix pass, 2026-11-23)
+
+Each finding was checked against the code before any change. Every fix has a case that was
+watched red first, then a plant watched red and restored by the surgical inverse with `cmp`
+exit 0. Each plant also has a ledger entry. After the last code commit,
+`npm run test:mutations -- --only=<the 18 ids below>` reported every one `caught` with its
+recorded signature, and the tree was left clean.
+
+| Finding | Outcome | Commit | Proof (ledger id: observed reading) |
+|---|---|---|---|
+| CR-01 | **fixed** (confirmed: `block.get` had no check) | `1ec07d49` | `HostRuntimeNode.sovereignCids` is required and typed as the node's own set, so every adapter passes it through in one line. `block.get` checks it **before** the store, which is a `FetchingBlockstore`. A node that forgets sovereignty between jobs refuses every `block.get`. The text is the peer branch's `egress refused: <cid> on <node>`, with nothing added. CR01a (sovereign arm) and CR01b (forgets arm): `host-runtime.node.test.ts`, `expected {...} to match object { ok: false, ... }` at :317 and :333. `host-runtime.e2e.test.ts` alone EXIT=0 |
+| WR-01 | **fixed** (confirmed: the relabel check is skipped at `agent.ts:1474`) | `b41b0e0c` | The fetch service is built only when `sovereignCids !== 'forgets-sovereignty-between-jobs'`. A fourth `ReachNotOfferedWhy` was added, `forgets-sovereignty`, with its own text. The advertisement and the refusal both read `fetchService`. WR01a: `reach-fetch.node.test.ts`, `expected true to be false` on `offersNetworkReach`. FR1's `find` was re-cut and re-observed. **Browser tier: not applicable.** A tab always opens `IdbSovereignCids` (`browser-node.ts`), and its type has no forgets arm |
+| WR-02 | **fixed** | `4ca200f3` | `foldListedHost` (`protocol.ts`) is one rule, used by the file decoder and by `createAddressPinner`, so a programmatic listing is covered too. It lower-cases the key and drops one trailing dot. The result must be a canonical name that is not a wildcard. A wildcard, IP literal, U-label or bad label is refused as `bad-address-host`. Two keys that fold to one host are refused as `duplicate-address-host` and are never merged. The agent exits 2 naming `addresses["*.example.com"]` (`agent-handshake.node.test.ts`, agents lane, alone: EXIT=0, 7 passed; with the decoder plant: `expected 'started' to match /exited early with 2/`). WR02a (decoder) and WR02b (pinner). **Not done: the review's second half**, refusing a key that no configured chain matches. A dead key neither widens nor narrows any host, chains are re-read per dispatch, and a pattern match against keys is a separate rule. Accepted as stated |
+| WR-03 | **fixed, both tiers** (confirmed: an exec during the drain ran and answered `ok: true`) | `b119bcd2` | Each factory now holds one lifecycle cell, which `stop()` sets. The exec refusal, the task fetch sessions and the app sessions all read it. `refusesWhileStopping` sits directly inside the signing layer, so an `exec` or `commit` during the drain is answered at once with `stopping: <node> is stopping and takes no new work`, and its reply leaves before the close. **The review's `rpc.drain` fix was not taken.** It would refuse every fabric kind, and `[B11c] the fabric keeps answering while stop drains an app endpoint` requires `providers` to be answered. `GrantNetworkReachOptions.live` is required, and a task session's fetch is refused with the one B12 text `network reach not granted on <node>` once the node is stopping. WR03a (helper), WR03b (session), WR03c and WR03d (Node and tab wiring). M51, SD3 and AS4b were re-cut and re-observed. A `combine` runs no executor and is not gated |
+| WR-04 | **fixed** | `1480448d` | New `SubmitError` `reach-against-sovereign {partitionIndex, moduleCid}`, returned before any executor is called (call counter 0). A mixed public and sovereign job is refused whole, by the rule every other `SubmitError` arm follows. WR04a. **Consistent with CAP-01 and CAP-05.** CAP-01 requires the pair to be refused whole and by name. The executor refusal is unchanged, and the requestor now refuses the same pair earlier, which is stricter and is never a partial run. CAP-05's "a job whose shards are all answered is complete" is untouched, because no such shard is ever placed. This adds option (a) of 47-GAPS B18 beside its option (b) and does not replace it. B18's `complete` clause stays as defence in depth in the exported `jobCompleteOver`, and B18's case now reads that predicate over a real `network-attested` result, so B18a is still caught. O3 and B18a were re-cut and re-observed |
+| WR-05 | **fixed** | `7e2801c2` | `reader.read()` is raced against the same signal. The cancel is fire-and-forget, because a port that ignores the signal may not settle a cancel either. WR05a: `Error: Test timed out in 2000ms.` |
+| IN-01 | **accepted** | — | Padding both refusals to a fixed floor delays every refused fetch. The text is still byte-identical (B12), and no requestor-visible text was changed. The oracle is the time between "host not granted" and "address refused". It tells a requestor that a grant covers the host, not which address was refused |
+| IN-02 | **accepted** | — | A fallback across checked addresses changes the `AddressPin` contract to many targets, which reaches into both ports. That is not small. The failure is closed (`{error: 'network'}`), and an operator can pin a reachable family with `addresses` |
+| IN-03 | **accepted** | — | It fails closed, which is correct for security. Decoding embedded IPv4 is a new classification rule that needs its own cases |
+| IN-04 | **fixed** | `4ca200f3` | `3fff::/20` was added as `documentation`, and the edge `3fff:1000::1` reads public. IN04a: `expected null to be 'documentation 3fff::/20'` |
+| IN-05 | **fixed (documented)** | `24a76efd` | `ReachGrantsFile`'s docblock states the first-chain rule, with the swap example, and notes that the reach log names the chain used |
+| IN-06 | **accepted** | — | Passing an abort into the session from the executor, and tracking endpoints that are still opening in `stop()`, are two changes in the executor and lifecycle code with no failing case today. WR-03's `live` check stops a stopping node's sessions from sending anything new. A fetch already in flight still finishes, and it is recorded |
+| IN-07 | **fixed (documented); `referrerPolicy` accepted** | `24a76efd` | `BrowserReachGrantsOption` now says that the exposure falls on the visitor's network, IP address and `Origin`. `referrerPolicy: 'no-referrer'` was not added. The default policy already sends only the origin cross-origin, and `Origin` goes anyway, so it buys little and is a behaviour change with no case |
+
+**Lanes after the last code commit (`24a76efd`).** Node: EXIT=0, 251 files passed, 4 skipped;
+4320 tests passed, 38 skipped; `real` 68.33 s, `(user+sys)/real` 12.84. Browser: EXIT=0, 459
+files passed; 8181 tests passed, 12 skipped; `real` 75.04 s, `(user+sys)/real` 9.39. The e2e and
+agents lanes were not run in full; that is the next agent's job. Specs run alone instead:
+`host-runtime.e2e.test.ts` EXIT=0 (at `1ec07d49`) and `agent-handshake.node.test.ts` (agents)
+EXIT=0. After `1ec07d49`, the tab-tier app-endpoint and stop paths changed (`b119bcd2`). No e2e
+spec was re-run for them alone, so the full e2e lane covers them.
 
 ---
 
