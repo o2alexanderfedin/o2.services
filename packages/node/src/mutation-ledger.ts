@@ -3164,10 +3164,14 @@ export const MUTATIONS: readonly Mutation[] = [
     // case among them, `expected true to be false`, so the signature holds. The tenth is
     // CAP-05's `ends insufficient with every attempt counted when every executor fails, and the
     // job is not complete`. Restored by the surgical inverse; `cmp` exit 0; re-run 124 passed.
+    // `find` updated again 2026-11-23 (47-GAPS B18) to the expression that no longer admits a
+    // sovereign network-attested shard; `replace` and `signature` unchanged. See B18a.
     find:
       '      complete: shards.every(\n' +
       '        (s) =>\n' +
-      "          (s.verification.status === 'agreed' || s.verification.status === 'network-attested') &&\n" +
+      "          (s.verification.status === 'agreed' ||\n" +
+      "            (s.verification.status === 'network-attested' &&\n" +
+      "              (spec.shards[s.partitionIndex] as ShardSpec).label !== 'sovereign')) &&\n" +
       '          !s.degraded &&\n' +
       '          !s.disagreed,\n' +
       '      ),',
@@ -5481,6 +5485,24 @@ export const MUTATIONS: readonly Mutation[] = [
     signature: '[47-GAPS B14] drops a tab that does not advertise network reach from the discovered pool, and keeps a granting one',
     signatureSource: 'test-title',
     project: 'e2e',
+  },
+  {
+    id: 'B18a',
+    why:
+      '47-GAPS B18: a sovereign shard answered `network-attested` (by a node that does not run ' +
+      "CAP-01's whole-task refusal) is not landed for its owner under O5, so `complete` must not " +
+      'admit it either. Without the clause the job reads `complete: true` beside an owner ' +
+      "`missing`, which breaks `JobResult.coverage`'s promise that a complete job is fully covered.",
+    file: 'packages/core/src/job/submit.ts',
+    find: "              (spec.shards[s.partitionIndex] as ShardSpec).label !== 'sovereign')) &&",
+    replace: '              true)) &&',
+    caughtBy: ['packages/core/src/job/submit.test.ts'],
+    // Observed by hand 2026-11-23: EXIT=1, `Tests  1 failed | 124 passed (125)`,
+    // `expected true to be false // Object.is equality` on `reaching.complete`. Restored by
+    // the surgical inverse; `cmp` exit 0.
+    signature:
+      'never reports a job complete while a sovereign owner reads missing, when a node without CAP-01 answers a declaring sovereign shard (47-GAPS B18)',
+    signatureSource: 'test-title',
   },
 ]
 

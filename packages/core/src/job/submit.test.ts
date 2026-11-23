@@ -5957,4 +5957,50 @@ describe('CAP-05 - a network-reaching result is network-attested, never agreed',
     expect(reaching.attestation).toStrictEqual(shard.attestation)
     expect(reaching.complete).toBe(true)
   })
+
+  it('never reports a job complete while a sovereign owner reads missing, when a node without CAP-01 answers a declaring sovereign shard (47-GAPS B18)', async () => {
+    // A node of this repository refuses this task whole (CAP-01, `guardNetworkReach`); the
+    // executor here composes no such guard, which is exactly the path B18 names. The
+    // requestor cannot tell a guarded node from an unguarded one, so its own two answers
+    // must not contradict each other: `JobResult.coverage`'s docblock promises that a
+    // `complete` job is always fully covered.
+    const nodes: readonly NodeDescriptor[] = [
+      { nodeId: 'alice-1', ownerId: 'alice', canExecuteSovereign: true, load: 0, certificate: 'carries-no-certificate' },
+    ]
+    const run = async (record: typeof REACHING) => {
+      const r = await submitJob(
+        {
+          moduleCid: MODULE_CID,
+          moduleRecord: record,
+          shards: [{ value: { n: 1 }, label: 'sovereign', ownerId: 'alice' }],
+          executors: [honest('alice-1')],
+          nodes,
+          redundancy: 1,
+          onQuorumShortfall: 'runs-at-available-redundancy',
+        },
+        new MemoryBlockstore(),
+        { checkpoints: 'checkpoints-nothing' },
+      )
+      if (!r.ok) throw new Error(`fixture submission failed: ${JSON.stringify(r.error)}`)
+      return r.job
+    }
+
+    // The control: the same sovereign job without the declaration agrees, is complete, and
+    // reads alice as covered.
+    const plain = await run(PLAIN)
+    expect((plain.shards[0] as ShardResult).verification.status).toBe('agreed')
+    expect(plain.complete).toBe(true)
+    expect(plain.coverage).not.toBe('defines-no-owners')
+    if (plain.coverage === 'defines-no-owners') return
+    expect(plain.coverage.missing).toStrictEqual([])
+
+    // The declaring job: the unguarded node answered, so the shard is network-attested and
+    // alice's contribution did not land for her (ledger O5). The job must say incomplete.
+    const reaching = await run(REACHING)
+    expect((reaching.shards[0] as ShardResult).verification.status).toBe('network-attested')
+    expect(reaching.coverage).not.toBe('defines-no-owners')
+    if (reaching.coverage === 'defines-no-owners') return
+    expect(reaching.coverage.missing).toStrictEqual(['alice'])
+    expect(reaching.complete).toBe(false)
+  })
 })

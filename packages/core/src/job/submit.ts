@@ -1001,7 +1001,10 @@ export interface JobResult {
    * copy of it disagreeing — or, for a module that declared network reach, came back
    * `network-attested` (CAP-05, owner decision 2026-11-20). Such a shard answered and was
    * never compared; its class is named on the shard, so `complete` is not a claim that it
-   * agreed.
+   * agreed. **A sovereign shard never completes this way** (47-GAPS B18): CAP-01 refuses a
+   * declaring module against sovereign data, so such an answer came from a node that did
+   * not run that check, its owner reads `missing` in {@link JobResult.coverage}, and the
+   * job is not complete.
    *
    * The last clause arrived with speculation. **A disagreement is a failed run, not a run
    * with a footnote** — the same rule `executeVerified` and `executeReduce` already
@@ -3737,9 +3740,15 @@ export async function submitJob(
       // here beside the verification status rather than left for a caller to remember.
       // CAP-05: a network-attested shard answered, and a job whose shards all answered is
       // complete — with the class named on each shard, so nobody reads it as agreed.
+      // Except on a SOVEREIGN shard (47-GAPS B18): CAP-01 refuses a declaring module against
+      // sovereign data whole, so a network-attested answer there came from a node that
+      // skipped that check, and `landedForItsOwner` (O5) does not count it. Admitting it here
+      // would report `complete` beside an owner `missing`, breaking the `coverage` docblock.
       complete: shards.every(
         (s) =>
-          (s.verification.status === 'agreed' || s.verification.status === 'network-attested') &&
+          (s.verification.status === 'agreed' ||
+            (s.verification.status === 'network-attested' &&
+              (spec.shards[s.partitionIndex] as ShardSpec).label !== 'sovereign')) &&
           !s.degraded &&
           !s.disagreed,
       ),
