@@ -60,6 +60,7 @@ function capabilitiesOf(node: FabricNode): HostRuntimeNode {
     nodeKey: node.nodeKey,
     ownerKey: node.certificate?.userKey ?? null,
     openAppEndpoint: (protocol) => node.openAppEndpoint(protocol),
+    releaseAppEndpoint: (protocol) => node.releaseAppEndpoint(protocol),
     maxMessageBytes: node.transport.maxMessageBytes,
     blockstore: node.blockstore,
     recordIndex: node.recordIndex,
@@ -308,12 +309,42 @@ describe('APP-02 - #61 acceptance criteria against a real FabricNode', () => {
     await runtime.nextEvent('app.incoming')
 
     const closedAt = Date.now()
-    host.close()
+    const released = host.close()
     expect(await outstanding).toMatchObject({ ok: false, refusal: 'closed' })
     await runtime.nextEvent('stop')
     // B is answered by name at once, not after its 30 s timeout.
     expect(await unanswered).toEqual({ error: 'the host runtime closed' })
     expect(Date.now() - closedAt).toBeLessThan(10_000)
+    // 47-GAPS B10: and then the id is given back, after that reply went out.
+    expect(host.close()).toBe(released)
+    await released
+    const releasedMs = Date.now() - closedAt
+    expect(a.libp2p.getProtocols()).not.toContain(APP)
+    expect(releasedMs).toBeLessThan(10_000)
+    console.info(`47-GAPS B10 host close to released: ${releasedMs} ms`)
+  }, 90_000)
+
+  it('[B10] a second host on the same node opens the same app id after the first closes, and serves on it', async () => {
+    const { a, b } = await enrolledPair()
+    const atB = await b.openAppEndpoint(APP)
+    const first = open(a)
+    await hello(first.runtime)
+    expect(await first.runtime.ask({ op: 'app.open', protocol: APP })).toMatchObject({ ok: true })
+    // While the first host holds the id, a second is refused by name.
+    const second = open(a)
+    await hello(second.runtime)
+    const held = await second.runtime.ask({ op: 'app.open', protocol: APP })
+    expect(held).toMatchObject({ ok: false, refusal: 'op-failed' })
+    expect(String(held['reason'])).toContain('already has an app endpoint')
+
+    await first.host.close()
+    expect(await second.runtime.ask({ op: 'app.open', protocol: APP })).toMatchObject({ ok: true })
+    expect(await second.runtime.ask({ op: 'app.serve', protocol: APP })).toMatchObject({ ok: true })
+    const answer = atB.request(a.peerId, new Uint8Array([9]))
+    const incoming = await second.runtime.nextEvent('app.incoming')
+    expect(incoming).toMatchObject({ protocol: APP, from: b.peerId })
+    await second.runtime.ask({ op: 'app.reply', incomingId: incoming['incomingId'], body: new Uint8Array([10]) })
+    expect([...((await answer) as Uint8Array)]).toEqual([10])
   }, 90_000)
 })
 

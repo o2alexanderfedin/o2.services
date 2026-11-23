@@ -39,6 +39,11 @@ export interface HostRuntimeNode {
   readonly ownerKey: PublicKeyHex | null
   /** APP-01: the node's app endpoint on `protocol`, with its admission, bound and egress tap. */
   openAppEndpoint(protocol: string): Promise<RpcEndpoint>
+  /**
+   * 47-GAPS B10: the node's `releaseAppEndpoint`. It sends the replies already in flight on
+   * `protocol`, then closes the endpoint and gives the id back.
+   */
+  releaseAppEndpoint(protocol: string): Promise<void>
   /** The node's message bound; an app body or a block larger than this is refused up front. */
   readonly maxMessageBytes: number
   readonly blockstore: Blockstore
@@ -68,11 +73,6 @@ function failed(detail: string): Outcome {
   return { ok: false, refusal: 'op-failed', detail }
 }
 
-/** The handler an app endpoint keeps after its host closed: every peer is refused by name. */
-async function refuseAfterClose(): Promise<never> {
-  throw new Error('the host runtime closed')
-}
-
 function messageOf(cause: unknown): string {
   if (cause instanceof RpcFailure) return `${cause.detail.kind}: ${cause.message}`
   return cause instanceof Error ? cause.message : String(cause)
@@ -90,6 +90,7 @@ export class HostRuntime {
   #provider: HostRuntimeProvider | null = null
   #nextIncomingId = 1
   #closed = false
+  #released: Promise<void> | null = null
 
   constructor(node: HostRuntimeNode, port: HostRuntimePort) {
     this.#node = node
@@ -100,7 +101,7 @@ export class HostRuntime {
     // The runtime closing its end is a close of this host: its requests are refused and the
     // app requests waiting on it are answered at once, not left to time out.
     this.#onPortClosed = () => {
-      this.close()
+      void this.close()
     }
     port.addEventListener('message', this.#listener)
     port.addEventListener('close', this.#onPortClosed)
@@ -114,17 +115,19 @@ export class HostRuntime {
 
   /**
    * Refuse every outstanding request `closed`, fail every app request the runtime has not
-   * answered, post a `stop` event and close the port. Idempotent.
+   * answered, post a `stop` event and close the port, all at once. Then release every app id
+   * this port opened (47-GAPS B10), and resolve when they are released. Idempotent: a second
+   * call returns the same promise.
    *
-   * **The app endpoints this port opened are not closed, and cannot be.** A node holds an app id
-   * until it stops (`openAppEndpoint` refuses a second open `already-open`, and no node method
-   * releases one), and closing the endpoint here would also drop the replies to the requests
-   * failed just above, so a remote peer would wait out its timeout. So each endpoint's handler is
-   * replaced by one that refuses at once, by name, and the node closes the endpoint when it
-   * stops. Releasing the id is 47-GAPS B10.
+   * The release comes after the failures, and it drains: the node sends the reply to each app
+   * request failed above (`{ error: 'the host runtime closed' }`) before it closes the endpoint.
+   * Closing the endpoint at once dropped those replies, and 47-14 measured the remote peer
+   * waiting out its 30 s timeout. Once released, the id can be opened again on this node, by a
+   * second host or by this runtime reconnecting. A release that fails is not thrown: the
+   * runtime is gone, and the node keeps the id until it stops.
    */
-  close(): void {
-    if (this.#closed) return
+  close(): Promise<void> {
+    if (this.#released !== null) return this.#released
     for (const id of this.#inFlight) this.#post(this.#refusal(id, 'closed', 'the port is closing'))
     this.#inFlight.clear()
     for (const [, waiting] of this.#incoming) {
@@ -132,13 +135,17 @@ export class HostRuntime {
       waiting.reject(new Error('the host runtime closed'))
     }
     this.#incoming.clear()
-    for (const [, rpc] of this.#apps) rpc.serve(refuseAfterClose)
+    const opened = [...this.#apps.keys()]
     this.#apps.clear()
     this.#post({ v: HOST_RUNTIME_PROTOCOL_VERSION, event: 'stop' })
     this.#closed = true
     this.#port.removeEventListener('message', this.#listener)
     this.#port.removeEventListener('close', this.#onPortClosed)
     this.#port.close()
+    this.#released = Promise.all(
+      opened.map((protocol) => this.#node.releaseAppEndpoint(protocol).catch(() => {})),
+    ).then(() => {})
+    return this.#released
   }
 
   #refusal(id: number | null, refusal: HostRuntimeRefusal, detail: string): HostRuntimeOutbound {
@@ -207,7 +214,9 @@ export class HostRuntime {
       case 'app.open': {
         const rpc = await node.openAppEndpoint(request.protocol)
         if (this.#closed) {
-          rpc.close()
+          // Released, not only closed: `close` ran before this id was in `#apps`, so nothing
+          // else gives it back (47-GAPS B10).
+          await node.releaseAppEndpoint(request.protocol).catch(() => {})
           return failed('the port closed while the endpoint opened')
         }
         this.#apps.set(request.protocol, rpc)

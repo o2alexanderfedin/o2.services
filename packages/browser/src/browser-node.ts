@@ -1803,11 +1803,18 @@ export class BrowserNode {
    * APP-01 - the app endpoints this tab has open, by protocol id.
    *
    * A protocol id is entered here before its transport starts, so a second call for the same
-   * id is refused even while the first is still registering. {@link stop} closes every one.
+   * id is refused even while the first is still registering. {@link stop} closes every one, and
+   * {@link releaseAppEndpoint} removes one only after its transport has stopped (47-GAPS B10), so
+   * a reopen never registers the id while the old registration is still there.
    */
   readonly #apps = new Map<
     string,
-    { rpc: RpcEndpoint | null; transport: Libp2pTransport | null; refusedAwaitingVerdict: number }
+    {
+      rpc: RpcEndpoint | null
+      transport: Libp2pTransport | null
+      refusedAwaitingVerdict: number
+      released: Promise<void> | null
+    }
   >()
 
   readonly #relayFailures: readonly RelayDialFailure[]
@@ -3478,16 +3485,23 @@ export class BrowserNode {
    *
    * Any id starting with `/o2/` is refused with {@link AppProtocolRefusedError} before anything
    * is registered, and so is a second endpoint on an id this node already holds. The returned
-   * endpoint is never `this.rpc`. {@link stop} closes it. `fabric-node.ts` carries the same
+   * endpoint is never `this.rpc`. {@link releaseAppEndpoint} gives the id back, and {@link stop}
+   * closes it. `fabric-node.ts` carries the same
    * method with the same body, so the two tiers do not diverge.
    */
   async openAppEndpoint(protocol: string, options: { readonly timeoutMs?: number } = {}): Promise<RpcEndpoint> {
     if (protocol.startsWith('/o2/')) throw new AppProtocolRefusedError(protocol, 'reserved-for-the-fabric')
     if (this.#apps.has(protocol)) throw new AppProtocolRefusedError(protocol, 'already-open')
-    const entry: { rpc: RpcEndpoint | null; transport: Libp2pTransport | null; refusedAwaitingVerdict: number } = {
+    const entry: {
+      rpc: RpcEndpoint | null
+      transport: Libp2pTransport | null
+      refusedAwaitingVerdict: number
+      released: Promise<void> | null
+    } = {
       rpc: null,
       transport: null,
       refusedAwaitingVerdict: 0,
+      released: null,
     }
     this.#apps.set(protocol, entry)
     try {
@@ -3513,6 +3527,50 @@ export class BrowserNode {
       await entry.transport?.stop().catch(() => {})
       throw cause
     }
+  }
+
+  /**
+   * 47-GAPS B10 - close the app endpoint on `protocol` and give its id back, so a later
+   * {@link openAppEndpoint} on the same id succeeds. A no-op for an id this node does not hold.
+   *
+   * The order is what keeps replies that are in flight, which closing at once dropped (47-14
+   * measured a remote peer waiting out its 30 s timeout):
+   *
+   * 1. the endpoint starts draining (`RpcEndpoint.drain`): from here a new request is answered
+   *    at once with `{ error: 'the app endpoint on <id> was released' }`;
+   * 2. libp2p stops handling the id, so a peer that dials it from now on is refused at
+   *    protocol negotiation and its request fails `send-failed` at once;
+   * 3. the drain resolves once every request already taken has had its reply sent, or, past
+   *    `drainWithinMs` (default 5000 ms), has been answered with that same refusal;
+   * 4. the endpoint closes (its own outstanding requests reject `closed`) and its transport
+   *    stops;
+   * 5. only then is the id removed, so a reopen meanwhile is refused `already-open`.
+   *
+   * An id whose open has not finished is refused `still-opening`. Two calls share one release.
+   * Not answered: a message `admittedOnly` still holds for a verdict, which never reached the
+   * endpoint; its sender learns by its own timeout, as a refused sender does.
+   * ``fabric-node.ts`` carries the same method with the same body.
+   */
+  async releaseAppEndpoint(protocol: string, options: { readonly drainWithinMs?: number } = {}): Promise<void> {
+    const entry = this.#apps.get(protocol)
+    if (entry === undefined) return
+    const rpc = entry.rpc
+    if (rpc === null) throw new AppProtocolRefusedError(protocol, 'still-opening')
+    entry.released ??= (async () => {
+      try {
+        const draining = rpc.drain({
+          refusal: `the app endpoint on ${protocol} was released`,
+          withinMs: options.drainWithinMs,
+        })
+        await this.libp2p.unhandle(protocol).catch(() => {})
+        await draining
+        rpc.close()
+        await entry.transport?.stop().catch(() => {})
+      } finally {
+        if (this.#apps.get(protocol) === entry) this.#apps.delete(protocol)
+      }
+    })()
+    return entry.released
   }
 
   /**

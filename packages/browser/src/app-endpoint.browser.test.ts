@@ -1,4 +1,8 @@
+import { verifyChain } from '@o2/core'
+import type { CanonicalValue, PublicKeyHex } from '@o2/core'
 import { AppProtocolRefusedError } from '@o2/libp2p'
+import { HostRuntime } from '@o2/net'
+import type { HostRuntimeNode } from '@o2/net'
 import { afterEach, describe, expect, it } from 'vitest'
 import { commands } from 'vitest/browser'
 // Types only: the module runs in the Vitest process, behind `vitest.config.ts`'s commands.
@@ -181,3 +185,120 @@ describe('APP-01 - BrowserNode.openAppEndpoint (o2 #60)', () => {
     console.info(`47-GAPS A4 over-bound app request settled as: ${JSON.stringify(over)}`)
   }, 90_000)
 })
+
+/**
+ * 47-GAPS B10 on the tab tier: `BrowserNode.releaseAppEndpoint` carries `fabric-node.ts`'s body,
+ * and these cases read it in a tab, against a real `FabricNode` peer from `browser-lane-peers.ts`.
+ */
+describe('47-GAPS B10 - BrowserNode.releaseAppEndpoint', () => {
+  it('[B10] after a release a peer request fails send-failed, and the same id reopens and serves', async () => {
+    const sender = await startPeer({ role: 'plain' })
+    const tab = await startTab('release', { allowPrivateAddrs: true })
+    const first = await serveSizes(tab)
+    await tab.dial(sender.addr)
+    const ask = (bytes: number): Promise<LaneRequestOutcome> =>
+      lane.laneAppRequest({ id: sender.id, to: tab.peerId, protocol: APP, bytes, timeoutMs: 15_000 })
+    expect(await ask(8)).toEqual({ answered: true, reply: { bytes: 8 } })
+
+    await tab.releaseAppEndpoint(APP)
+    expect(tab.libp2p.getProtocols()).not.toContain(APP)
+    const startedAt = Date.now()
+    // A protocol-not-supported answer: the tab no longer offers the id at negotiation.
+    expect(await ask(9)).toEqual({ answered: false, kind: 'send-failed' })
+    expect(Date.now() - startedAt).toBeLessThan(10_000)
+
+    const again = await serveSizes(tab)
+    expect(await ask(10)).toEqual({ answered: true, reply: { bytes: 10 } })
+    expect(first).toEqual([sender.peerId])
+    expect(again).toEqual([sender.peerId])
+  }, 90_000)
+
+  it('[B10] a release sends the reply to a request in flight, and answers one past its bound by name', async () => {
+    const sender = await startPeer({ role: 'plain' })
+    const tab = await startTab('drain', { allowPrivateAddrs: true })
+    const endpoint = await tab.openAppEndpoint(APP)
+    let open = (): void => {}
+    const gate = new Promise<void>((resolve) => {
+      open = resolve
+    })
+    const seen: number[] = []
+    endpoint.serve(async (_from, body) => {
+      const size = (body as { readonly blob: Uint8Array }).blob.byteLength
+      seen.push(size)
+      if (size === 2) return new Promise<CanonicalValue>(() => {})
+      await gate
+      return { bytes: size }
+    })
+    await tab.dial(sender.addr)
+    const ask = (bytes: number): Promise<LaneRequestOutcome> =>
+      lane.laneAppRequest({ id: sender.id, to: tab.peerId, protocol: APP, bytes, timeoutMs: 15_000 })
+    const slow = ask(1)
+    const stuck = ask(2)
+    await until(() => seen.length === 2, 10_000, 'both requests to reach the handler')
+
+    const releasedAt = Date.now()
+    const release = tab.releaseAppEndpoint(APP, { drainWithinMs: 2_000 })
+    await until(() => !tab.libp2p.getProtocols().includes(APP), 10_000, 'the id to be unhandled')
+    open()
+    expect(await slow).toEqual({ answered: true, reply: { bytes: 1 } })
+    expect(await stuck).toEqual({ answered: true, reply: { error: `the app endpoint on ${APP} was released` } })
+    await release
+    expect(Date.now() - releasedAt).toBeLessThan(10_000)
+  }, 90_000)
+
+  it('[B10] a second HostRuntime in the tab opens the same app id after the first closes', async () => {
+    const tab = await startTab('hosts')
+    const capabilities: HostRuntimeNode = {
+      peerId: tab.peerId,
+      // Not read here: these cases send only hello and app.open.
+      nodeKey: '00'.repeat(32) as PublicKeyHex,
+      ownerKey: null,
+      openAppEndpoint: (protocol) => tab.openAppEndpoint(protocol),
+      releaseAppEndpoint: (protocol) => tab.releaseAppEndpoint(protocol),
+      maxMessageBytes: tab.transport.maxMessageBytes,
+      blockstore: tab.blockstore,
+      recordIndex: tab.recordIndex,
+      verifyChain: (chain, options) => verifyChain(chain, { ...options, now: Date.now() }),
+    }
+    const openHost = (): { readonly host: HostRuntime; readonly ask: (fields: object) => Promise<Record<string, unknown>> } => {
+      const channel = new MessageChannel()
+      const host = new HostRuntime(capabilities, channel.port1)
+      let next = 0
+      const waiting = new Map<number, (reply: Record<string, unknown>) => void>()
+      channel.port2.addEventListener('message', (event: MessageEvent) => {
+        const reply = event.data as Record<string, unknown>
+        if (typeof reply['id'] === 'number') waiting.get(reply['id'])?.(reply)
+      })
+      channel.port2.start()
+      const ask = (fields: object): Promise<Record<string, unknown>> => {
+        const id = next++
+        const reply = new Promise<Record<string, unknown>>((resolve) => waiting.set(id, resolve))
+        channel.port2.postMessage({ v: 1, id, ...fields })
+        return reply
+      }
+      return { host, ask }
+    }
+
+    const first = openHost()
+    expect(await first.ask({ op: 'hello', name: 'b10', version: '1' })).toMatchObject({ ok: true })
+    expect(await first.ask({ op: 'app.open', protocol: APP })).toMatchObject({ ok: true })
+    const second = openHost()
+    expect(await second.ask({ op: 'hello', name: 'b10', version: '1' })).toMatchObject({ ok: true })
+    expect(await second.ask({ op: 'app.open', protocol: APP })).toMatchObject({ ok: false, refusal: 'op-failed' })
+
+    await first.host.close()
+    expect(tab.libp2p.getProtocols()).not.toContain(APP)
+    expect(await second.ask({ op: 'app.open', protocol: APP })).toMatchObject({ ok: true })
+    await second.host.close()
+  }, 60_000)
+})
+
+/** Wait until `predicate` holds, or fail after `timeoutMs`. */
+async function until(predicate: () => boolean, timeoutMs: number, what: string): Promise<void> {
+  const deadline = Date.now() + timeoutMs
+  while (Date.now() < deadline) {
+    if (predicate()) return
+    await new Promise((resolve) => setTimeout(resolve, 20))
+  }
+  throw new Error(`timed out waiting for ${what}`)
+}

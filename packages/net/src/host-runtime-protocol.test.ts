@@ -258,6 +258,8 @@ function fakeNode(network?: MemoryNetwork): {
       endpoints.push(rpc)
       return rpc
     },
+    // 47-GAPS B10: the real release is held at real nodes in `host-runtime.node.test.ts`.
+    releaseAppEndpoint: async (): Promise<void> => {},
     maxMessageBytes: 1024,
     blockstore,
     recordIndex,

@@ -448,3 +448,95 @@ describe('APP-01 - an app endpoint beside the fabric (o2 #60)', () => {
     expect(a.transport.peers).toContain(c.peerId)
   }, 60_000)
 })
+
+/**
+ * 47-GAPS B10: a node gives an app id back. Before this, `openAppEndpoint` held the id until
+ * `stop()`, so a `HostRuntime` that closed could not hand it to a second one. The release
+ * drains first (`RpcEndpoint.drain`), because 47-14 measured what closing at once costs: the
+ * remote waited out its whole 30 s timeout for a reply that was dropped.
+ */
+describe('47-GAPS B10 - FabricNode.releaseAppEndpoint', () => {
+  it('[B10] after a release a peer dialing the id fails send-failed at once, and the same id reopens and serves', async () => {
+    const [a, b] = await Promise.all([startNode('a'), startNode('b')])
+    await b.dial(a.multiaddrs[0]!)
+    const first = await a.openAppEndpoint(APP)
+    first.serve(async (_from, body) => ({ first: body }))
+    const asking = await b.openAppEndpoint(APP)
+    expect(await asking.request(a.peerId, 1)).toEqual({ first: 1 })
+
+    // An id the node does not hold is a no-op, and one still opening is refused by name.
+    await a.releaseAppEndpoint('/not/held/1.0.0')
+    const opening = a.openAppEndpoint('/still/opening/1.0.0')
+    const early = await failureOf(a.releaseAppEndpoint('/still/opening/1.0.0'))
+    expect((early as AppProtocolRefusedError).reason).toBe('still-opening')
+    await opening
+
+    await a.releaseAppEndpoint(APP)
+    expect(a.libp2p.getProtocols()).not.toContain(APP)
+    const startedAt = Date.now()
+    const refused = await failureOf(asking.request(a.peerId, 2))
+    const refusedMs = Date.now() - startedAt
+    expect(refused).toBeInstanceOf(RpcFailure)
+    // A protocol-not-supported answer: A no longer offers the id at negotiation.
+    expect((refused as RpcFailure).detail.kind).toBe('send-failed')
+    expect((refused as Error).message).toContain(`could not negotiate ${APP}`)
+    expect(refusedMs).toBeLessThan(10_000)
+    console.info(`47-GAPS B10 request after release: ${refusedMs} ms, ${(refused as Error).message}`)
+
+    const again = await a.openAppEndpoint(APP)
+    expect(again).not.toBe(first)
+    again.serve(async (_from, body) => ({ again: body }))
+    expect(await asking.request(a.peerId, 3)).toEqual({ again: 3 })
+  }, 60_000)
+
+  it('[B10] a release sends the reply to a request in flight, and answers one past its bound and one that arrives meanwhile by name', async () => {
+    const [a, b] = await Promise.all([startNode('a'), startNode('b')])
+    await b.dial(a.multiaddrs[0]!)
+    const served = await a.openAppEndpoint(APP)
+    let open = (): void => {}
+    const gate = new Promise<void>((resolve) => {
+      open = resolve
+    })
+    const seen: CanonicalValue[] = []
+    served.serve(async (_from, body) => {
+      seen.push(body)
+      if (body === 'stuck') return new Promise<CanonicalValue>(() => {})
+      await gate
+      return { answered: body }
+    })
+    const asking = await b.openAppEndpoint(APP)
+    const slow = asking.request(a.peerId, 'slow')
+    const stuck = asking.request(a.peerId, 'stuck')
+    await until(() => seen.length === 2, 10_000, 'both requests to reach the handler')
+    // A stream negotiated before the release, written after the id is unhandled: its request
+    // reaches a draining endpoint, which must answer it, not drop it.
+    const raw = await b.libp2p.dialProtocol(peerIdFromString(a.peerId), APP)
+
+    const releasedAt = Date.now()
+    const release = a.releaseAppEndpoint(APP, { drainWithinMs: 2_000 })
+    await until(() => !a.libp2p.getProtocols().includes(APP), 10_000, 'the id to be unhandled')
+    const frame = encodeCanonical({ k: 'req', id: 2_000_001, body: 'meanwhile' })
+    if (!frame.ok) throw new Error('request frame does not encode')
+    const prefix = varintPrefix(frame.bytes.byteLength)
+    const bytes = new Uint8Array(prefix.byteLength + frame.bytes.byteLength)
+    bytes.set(prefix, 0)
+    bytes.set(frame.bytes, prefix.byteLength)
+    raw.send(bytes)
+    await raw.close()
+    open()
+
+    expect(await slow).toEqual({ answered: 'slow' })
+    const refusal = { error: `the app endpoint on ${APP} was released` }
+    expect(await stuck).toEqual(refusal)
+    await release
+    const releasedMs = Date.now() - releasedAt
+    // The refusal frame went out through A's tap, so it was sent and not dropped.
+    expect(a.egress.manifest.entries).toContainEqual({
+      to: b.peerId,
+      bytes: replyFrameBytes(2_000_001, refusal),
+    })
+    expect(seen).toEqual(['slow', 'stuck'])
+    expect(releasedMs).toBeLessThan(10_000)
+    console.info(`47-GAPS B10 release with a request past its 2000 ms bound: ${releasedMs} ms`)
+  }, 60_000)
+})

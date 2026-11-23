@@ -24,6 +24,13 @@ import type { CanonicalValue, SendRefusalReason, Transport } from '@o2/core'
 /** Default time a request waits before giving up. */
 export const DEFAULT_RPC_TIMEOUT_MS = 30_000
 
+/**
+ * 47-GAPS B10 - how long {@link RpcEndpoint.drain} waits for handlers still running before it
+ * answers each of them with its refusal instead. Well under {@link DEFAULT_RPC_TIMEOUT_MS}, so a
+ * peer whose request was in flight at a release learns by name rather than by its own timeout.
+ */
+const DEFAULT_DRAIN_WITHIN_MS = 5_000
+
 export type RpcError =
   | { readonly kind: 'timeout'; readonly to: string; readonly afterMs: number }
   | { readonly kind: 'send-failed'; readonly to: string; readonly detail: string }
@@ -133,6 +140,28 @@ function unwrapReply(value: CanonicalValue | RpcReply): {
   return { body: (value as RpcReply).body, afterSent: (value as RpcReply).afterSent }
 }
 
+/**
+ * 47-GAPS B10 - one inbound request this endpoint took and has not answered yet: from the
+ * handler call until its reply frame settles. {@link RpcEndpoint.drain} waits on these.
+ */
+interface Answering {
+  readonly from: string
+  readonly id: number
+  /** The reply frame is being encoded or sent, so the drain must wait and not answer it. */
+  sending: boolean
+  /** The drain answered it by name at its bound, so the handler's late result is not sent. */
+  preempted: boolean
+  readonly done: Promise<void>
+  readonly finish: () => void
+}
+
+/** The handler a draining endpoint answers new requests with: a refusal, by name. */
+function refuseWith(refusal: string): RpcHandler {
+  return async () => {
+    throw new Error(refusal)
+  }
+}
+
 interface Pending {
   readonly resolve: (body: CanonicalValue) => void
   readonly reject: (error: Error) => void
@@ -152,7 +181,10 @@ export class RpcEndpoint {
   readonly #pending = new Map<string, Pending>()
   readonly #timeoutMs: number
   readonly #unsubscribe: () => void
+  readonly #answering = new Set<Answering>()
   #handler: RpcHandler | null = null
+  /** The refusal new requests get once {@link drain} began; `null` before. */
+  #draining: string | null = null
   #nextId = 1
   #closed = false
 
@@ -226,6 +258,57 @@ export class RpcEndpoint {
     })
   }
 
+  /**
+   * 47-GAPS B10 - answer every inbound request this endpoint has taken, then resolve.
+   *
+   * From this call on, a new inbound request is answered at once with `{ error: refusal }`
+   * instead of reaching the handler. A request whose handler is still running gets the
+   * handler's reply. One still running after `withinMs` (default 5000 ms) is answered with
+   * `{ error: refusal }` in its place, and its late result is not sent. A reply already being
+   * sent at the bound is waited for; the transport's own send timeout bounds it.
+   *
+   * Resolves with the number of requests the bound answered. It does not close the endpoint:
+   * the caller closes it after this resolves, because {@link close} drops a reply that has
+   * not left yet, and 47-14 measured what that costs a remote peer (its whole 30 s timeout).
+   */
+  async drain(options: { readonly refusal: string; readonly withinMs?: number | undefined }): Promise<number> {
+    if (this.#closed) return 0
+    this.#draining = options.refusal
+    const deadline = Date.now() + (options.withinMs ?? DEFAULT_DRAIN_WITHIN_MS)
+    // A loop, not one wait: a request that arrives during the wait is answered too.
+    while (this.#answering.size > 0) {
+      const left = deadline - Date.now()
+      if (left <= 0) break
+      let timer: ReturnType<typeof setTimeout> | undefined
+      const atBound = new Promise<void>((resolve) => {
+        timer = setTimeout(resolve, left)
+      })
+      await Promise.race([Promise.all([...this.#answering].map((answering) => answering.done)), atBound])
+      clearTimeout(timer)
+    }
+    const late = [...this.#answering].filter((answering) => !answering.sending)
+    for (const answering of late) {
+      answering.preempted = true
+      this.#answering.delete(answering)
+      answering.finish()
+    }
+    await Promise.all([
+      ...late.map((answering) => this.#sendQuietly(answering.from, this.#encodeReply(answering.id, { error: options.refusal }))),
+      ...[...this.#answering].map((answering) => answering.done),
+    ])
+    return late.length
+  }
+
+  /** Send one reply frame; a failure is the requester's timeout, and nothing here can help. */
+  async #sendQuietly(to: string, frame: Uint8Array<ArrayBuffer>): Promise<void> {
+    if (this.#closed) return
+    try {
+      await this.#transport.send(to, frame)
+    } catch {
+      // As in `#receive`: throwing here would surface in the transport's delivery path.
+    }
+  }
+
   /** Reject every in-flight request and stop listening. */
   close(): void {
     if (this.#closed) return
@@ -294,9 +377,16 @@ export class RpcEndpoint {
     }
 
     if (kind !== 'req') return
-    const handler = this.#handler
+    // 47-GAPS B10: once a drain began, a new request is refused by name, never dropped.
+    const handler = this.#draining === null ? this.#handler : refuseWith(this.#draining)
     if (handler === null) return
 
+    let finish = (): void => {}
+    const done = new Promise<void>((resolve) => {
+      finish = resolve
+    })
+    const answering: Answering = { from, id, sending: false, preempted: false, done, finish }
+    this.#answering.add(answering)
     let result: CanonicalValue | RpcReply
     try {
       result = await handler(from, body)
@@ -327,6 +417,9 @@ export class RpcEndpoint {
     // recorded it. The `catch` now sees `transport.send` and nothing else.
     try {
       if (this.#closed) return
+      // B10: the drain already answered this request by name at its bound.
+      if (answering.preempted) return
+      answering.sending = true
       const frame = this.#encodeReply(id, reply)
       try {
         await this.#transport.send(from, frame)
@@ -338,6 +431,8 @@ export class RpcEndpoint {
         // than a `.catch()`, which would see only the rejection.
       }
     } finally {
+      this.#answering.delete(answering)
+      answering.finish()
       afterSent?.()
     }
   }

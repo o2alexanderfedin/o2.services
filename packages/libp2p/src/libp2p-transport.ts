@@ -138,8 +138,10 @@ export const O2_RPC_PROTOCOL_V1 = '/o2/rpc/1.0.0'
  * block fetch and enrolment on, which is the defect #60 reports. `'already-open'`: this node
  * already holds an app endpoint on that id. Two endpoints over one protocol would each see the
  * other's frames and collide on request ids, so the second is refused rather than shared.
+ * `'still-opening'` (47-GAPS B10): `releaseAppEndpoint` was called on an id whose open has not
+ * finished, so there is no endpoint to drain yet.
  */
-export type AppProtocolRefusal = 'reserved-for-the-fabric' | 'already-open'
+export type AppProtocolRefusal = 'reserved-for-the-fabric' | 'already-open' | 'still-opening'
 
 /**
  * APP-01 - the refusal `openAppEndpoint` raises, carrying the id it refused.
@@ -156,7 +158,9 @@ export class AppProtocolRefusedError extends Error {
     super(
       reason === 'reserved-for-the-fabric'
         ? `app protocol ${protocol} refused: ids starting with /o2/ belong to the fabric`
-        : `app protocol ${protocol} refused: this node already has an app endpoint on it`,
+        : reason === 'already-open'
+          ? `app protocol ${protocol} refused: this node already has an app endpoint on it`
+          : `app protocol ${protocol} refused: its endpoint is still opening, so it cannot be released yet`,
     )
     this.name = 'AppProtocolRefusedError'
     this.protocol = protocol
