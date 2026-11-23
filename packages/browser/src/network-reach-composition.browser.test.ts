@@ -1,13 +1,13 @@
 import { ed25519 } from '@noble/curves/ed25519.js'
 import { delegate, signName, toHex } from '@o2/core'
-import type { Delegation, NameRecord, NodeCertificate, Task } from '@o2/core'
+import type { Delegation, ExecutionOutcome, NameRecord, NodeCertificate, Task } from '@o2/core'
 import { blockCid } from '@o2/net'
 import { generateSeed, identityFromSeed } from '@o2/libp2p'
 import { openDB } from 'idb'
 import { afterEach, describe, expect, it } from 'vitest'
 // Test-only relative import, the one `idb-identity-at-rest.browser.test.ts` takes.
 import { certificatePayload } from '../../core/src/enrollment.ts'
-import { MODULE_FETCHES_ONCE } from '../../core/src/executor/fixtures.ts'
+import { MODULE_FETCHES_ONCE, fetchRequestBytes, moduleFetching } from '../../core/src/executor/fixtures.ts'
 import { BrowserNode, REACH_LOG_LIMIT } from './browser-node.ts'
 import { IDENTITY_STORE, IdbIdentityStore, SEED_KEY } from './idb-identity-store.ts'
 // Vite's `?worker` suffix bundles the module and its imports into a real Worker.
@@ -414,5 +414,287 @@ describe('CAP-02 - a tab grants reach exactly as a server does', () => {
     expect(requests).toEqual([])
     expect(node.egress.manifest.entries.filter((entry) => entry.to.startsWith('https://'))).toEqual([])
     expect(node.reachLog.at(-1)).toContain('no reach chain is configured on this node')
+  }, 60_000)
+})
+
+// ── CAP-02, plan 47-16 Task 3: success criterion 2 at a real BrowserNode ─────────────────────
+
+/**
+ * The browser half of success criterion 2: the Node tier's matrix (`reach-fetch.node.test.ts`,
+ * "success criterion 2 at a real FabricNode"), row for row, read through `node.executor` on a
+ * real tab with an injected recording port, on chromium, firefox and webkit.
+ *
+ * **The browser tier proves the policy path with an injected port, not a handshake (47-01
+ * decision).** The port records every URL it is handed and answers 200 in-process. Nothing
+ * leaves the browser, so a row here says nothing about TLS or CORS. What it does prove is that
+ * the tab's own composition - provenance, the grant adapter, the one fetch service and the
+ * egress manifest - refuses each row by name before the port is reached.
+ *
+ * **Why a zero count can fail here.** The port answers anything, including an `http://` URL
+ * or a name the grant does not cover, so with a refusal removed the port records the request.
+ * The positive control reads one recorded request through the same helper in the same file.
+ * On the three `reach-not-offered` shapes the tab has no fetch service, so zero is structural
+ * there and the named reason with `offersNetworkReach === false` carries the row. The sovereign
+ * row is CAP-01's guard, which writes no reach log.
+ *
+ * **Every row consults the requestor's text and the operator's log together** (Pitfall 4): the
+ * reason holds no granted host, no delegation signature and no operator key, and `reachLog`
+ * holds the reason that concerns this node.
+ */
+describe('CAP-02 - success criterion 2 at a real BrowserNode', () => {
+  const REACH_HOST = 'reach.o2.test'
+  const WILD_GRANTED = 'api.wild.o2.test'
+  const WILD_ASKED = 'b.wild.o2.test'
+  const UNDECLARED = 'u.wild.o2.test'
+  const GRANTED_HOSTS = [REACH_HOST, WILD_GRANTED] as const
+  const operator = keypair(46)
+  const FETCH_UNDECLARED = moduleFetching([fetchRequestBytes(`https://${UNDECLARED}/x`)])
+  const FETCH_WILD = moduleFetching([fetchRequestBytes(`https://${WILD_ASKED}/`)])
+  const FETCH_HTTP = moduleFetching([fetchRequestBytes(`http://${REACH_HOST}/one`)])
+  /** Not `[0xa0]`: the Node tier's four bytes, so the egress tap cannot match a refusal's em dash. */
+  const SOVEREIGN_INPUT = new Uint8Array([0x11, 0x22, 0x33, 0x44]) as Uint8Array<ArrayBuffer>
+
+  /** A plaintext seed in the pre-AUTH-06 shape, with no certificate: an unenrolled tab's identity. */
+  async function placeSeed(blockstoreName: string): Promise<string> {
+    const seed = generateSeed()
+    const db = await openDB(`${blockstoreName}-identity`, 1, {
+      upgrade(database) {
+        if (!database.objectStoreNames.contains(IDENTITY_STORE)) database.createObjectStore(IDENTITY_STORE)
+      },
+    })
+    try {
+      await db.put(IDENTITY_STORE, seed, SEED_KEY)
+    } finally {
+      db.close()
+    }
+    return (await identityFromSeed(seed)).nodeKey
+  }
+
+  function publisherLink(nodeKey: string, expiresAt: number): Delegation {
+    return delegate(operator.priv, {
+      audience: nodeKey,
+      ownerId: operator.pub,
+      abilities: ['reach'],
+      expiresAt,
+      hosts: [...GRANTED_HOSTS],
+      subject: { publisher: publisher.pub },
+    })
+  }
+
+  interface ShapeOptions {
+    readonly grants: 'absent' | ((nodeKey: string) => readonly (readonly Delegation[])[])
+    readonly anchors: 'pinned' | 'runs-unsigned-artifacts'
+    readonly enrolled: boolean
+  }
+
+  interface Shape {
+    readonly node: BrowserNode
+    /** Every URL the tab's port was handed. */
+    readonly requests: string[]
+    readonly signatures: readonly string[]
+  }
+
+  async function shape(label: string, options: ShapeOptions): Promise<Shape> {
+    const blockstoreName = `o2-cap02-sc2-${label}-${seq++}-${Math.trunc(performance.now() * 1000)}`
+    const nodeKey = options.enrolled ? await placeCertificate(blockstoreName) : await placeSeed(blockstoreName)
+    const requests: string[] = []
+    const chains = options.grants === 'absent' ? [] : options.grants(nodeKey)
+    const node = await BrowserNode.start({
+      relayAddrs: [],
+      createWorker,
+      blockstoreName,
+      trustAnchors: options.anchors === 'pinned' ? [publisher.pub] : 'runs-unsigned-artifacts',
+      sovereignty: { ownerId: 'alice', canExecuteSovereign: true },
+      whenSeedIsGone: 'mints-a-new-identity',
+      identityProtection: { kind: 'writes-no-new-secret' },
+      startReporting: 'reports-its-own-start',
+      ...(options.enrolled
+        ? { enrollment: { userPrivateKey: new Uint8Array(32).fill(0xb4), providerAddr: '/dns4/provider.o2.test/tcp/443/tls/ws' } }
+        : {}),
+      ...(options.grants === 'absent'
+        ? {}
+        : {
+            reachGrants: {
+              operatorKey: operator.pub,
+              chains,
+              port: async (url: string) => {
+                requests.push(url)
+                return new Response(`reached ${new URL(url).pathname}`, { status: 200, headers: { 'content-type': 'text/plain' } })
+              },
+            },
+          }),
+    })
+    started.push(node)
+    expect(node.certificate === null).toBe(!options.enrolled)
+    return { node, requests, signatures: chains.flat().map((link) => link.signature) }
+  }
+
+  async function taskFor(
+    node: BrowserNode,
+    module: Uint8Array<ArrayBuffer>,
+    hosts: readonly string[] | null,
+    label: 'public' | 'sovereign' | 'absent' = 'public',
+  ): Promise<Task> {
+    const moduleCid = await node.store.put(module)
+    const inputCid = await node.store.put(label === 'sovereign' ? SOVEREIGN_INPUT : (new Uint8Array([0xa0]) as Uint8Array<ArrayBuffer>))
+    const moduleRecord = signName(publisher.priv, {
+      name: 'cap02-browser-matrix',
+      cid: moduleCid,
+      version: 1,
+      expiresAt: Date.now() + 3_600_000,
+      ...(hosts === null ? {} : { wantsNetworkReach: true, wantedHosts: hosts }),
+    })
+    const base = { moduleCid, inputCid, partitionIndex: 0, partitionCount: 1, moduleRecord }
+    if (label === 'absent') return base
+    if (label === 'sovereign') return { ...base, label, ownerId: 'alice' }
+    return { ...base, label }
+  }
+
+  interface Reading {
+    readonly outcome: ExecutionOutcome
+    readonly requests: readonly string[]
+    readonly fetches: readonly { to: string; bytes: number }[]
+    readonly log: readonly string[]
+  }
+
+  const httpsEntries = (node: BrowserNode): readonly { to: string; bytes: number }[] =>
+    node.egress.manifest.entries.filter((entry) => entry.to.startsWith('https://'))
+
+  async function dispatch(at: Shape, task: Task): Promise<Reading> {
+    const [requests, fetches, log] = [at.requests.length, httpsEntries(at.node).length, at.node.reachLog.length]
+    expect(log).toBeLessThan(REACH_LOG_LIMIT - 4)
+    const outcome = await at.node.executor.execute(task)
+    return {
+      outcome,
+      requests: at.requests.slice(requests),
+      fetches: httpsEntries(at.node).slice(fetches),
+      log: at.node.reachLog.slice(log),
+    }
+  }
+
+  function refusedBeforeEgress(at: Shape, reading: Reading): string {
+    // The target first, so a refusal that stopped refusing reads as the request that landed.
+    expect(reading.requests, "the tab's port was handed a request").toEqual([])
+    expect(reading.fetches, 'the manifest gained a fetch entry').toEqual([])
+    expect(reading.outcome.ok, 'a refusal row was answered').toBe(false)
+    if (reading.outcome.ok) return ''
+    const reason = reading.outcome.reason
+    for (const host of GRANTED_HOSTS) expect(reason, `the requestor reads the granted host ${host}`).not.toContain(host)
+    expect(reason).not.toContain(operator.pub)
+    for (const signature of at.signatures) {
+      expect(reason).not.toContain(signature)
+      expect(reason).not.toContain(signature.slice(0, 16))
+    }
+    return reason
+  }
+
+  const granted = (nodeKey: string): readonly (readonly Delegation[])[] => [[publisherLink(nodeKey, Date.now() + 3_600_000)]]
+
+  it('the positive control: a declared and granted public task reaches the port once, through the same helper', async () => {
+    const at = await shape('granting', { grants: granted, anchors: 'pinned', enrolled: true })
+    expect(at.node.offersNetworkReach).toBe(true)
+    const reading = await dispatch(at, await taskFor(at.node, MODULE_FETCHES_ONCE, [REACH_HOST]))
+    expect(reading.outcome.ok, reading.outcome.ok ? '' : reading.outcome.reason).toBe(true)
+    if (!reading.outcome.ok) return
+    expect(new TextDecoder().decode((reading.outcome.output as { body: Uint8Array }).body)).toBe('reached /one')
+    expect(reading.requests).toEqual([`https://${REACH_HOST}/one`])
+    expect(reading.fetches.map((entry) => entry.to)).toEqual([`https://${REACH_HOST}`])
+    expect(reading.log.some((line) => line.startsWith('reach granted module='))).toBe(true)
+  }, 60_000)
+
+  it('refuses a tab holding no delegation: not-granted for the requestor, no chain in the log', async () => {
+    const at = await shape('no-delegation', { grants: () => [], anchors: 'pinned', enrolled: true })
+    const reading = await dispatch(at, await taskFor(at.node, MODULE_FETCHES_ONCE, [REACH_HOST]))
+    expect(refusedBeforeEgress(at, reading)).toBe(`network reach not granted on ${at.node.peerId}`)
+    expect(reading.log).toEqual([expect.stringContaining('no reach chain is configured on this node')])
+  }, 60_000)
+
+  it('refuses a tab whose only delegation has expired: not-granted for the requestor, the expiry in the log', async () => {
+    const expiredAt = Date.now() - 60_000
+    const at = await shape('expired', { grants: (nodeKey) => [[publisherLink(nodeKey, expiredAt)]], anchors: 'pinned', enrolled: true })
+    const reading = await dispatch(at, await taskFor(at.node, MODULE_FETCHES_ONCE, [REACH_HOST]))
+    const reason = refusedBeforeEgress(at, reading)
+    expect(reason).toBe(`network reach not granted on ${at.node.peerId}`)
+    expect(reason).not.toContain(String(expiredAt))
+    expect(reading.log).toEqual([expect.stringContaining(`chain 0: link 0 expired at ${expiredAt}`)])
+  }, 60_000)
+
+  it('refuses the fetch-level rows on a granting tab: undeclared host, a declared host not granted, not HTTPS', async () => {
+    const at = await shape('fetch-rows', { grants: granted, anchors: 'pinned', enrolled: true })
+
+    const undeclared = await dispatch(at, await taskFor(at.node, FETCH_UNDECLARED, [REACH_HOST]))
+    expect(refusedBeforeEgress(at, undeclared)).toContain(`host-not-declared: ${UNDECLARED} is not among the hosts the module declares`)
+    expect(undeclared.log.find((line) => line.startsWith('fetch refused (host-not-declared)'))).toContain(`host=${UNDECLARED}`)
+
+    const wild = await dispatch(at, await taskFor(at.node, FETCH_WILD, ['*.wild.o2.test']))
+    const wildReason = refusedBeforeEgress(at, wild)
+    expect(wildReason).toContain(`network reach not granted on ${at.node.peerId}`)
+    expect(wildReason).not.toContain(WILD_ASKED)
+    expect(wild.log.find((line) => line.startsWith('reach granted'))).toContain(`hosts=${WILD_GRANTED}`)
+    const refused = wild.log.find((line) => line.startsWith('fetch refused (host-not-granted)')) ?? ''
+    expect(refused).toContain(`host=${WILD_ASKED}`)
+    expect(refused).toContain(`grant=chain 0 sig ${at.signatures[0]?.slice(0, 16)}`)
+
+    const http = await dispatch(at, await taskFor(at.node, FETCH_HTTP, [REACH_HOST]))
+    expect(refusedBeforeEgress(at, http)).toContain('not-https: this node fetches over HTTPS only')
+    expect(http.log.find((line) => line.startsWith('fetch refused (not-https)'))).toContain('scheme=http:')
+  }, 60_000)
+
+  it('refuses an unlabelled task as not-public and a sovereign one by CAP-01, before the guest runs', async () => {
+    const at = await shape('labels', { grants: granted, anchors: 'pinned', enrolled: true })
+
+    const unlabelled = await taskFor(at.node, MODULE_FETCHES_ONCE, [REACH_HOST], 'absent')
+    const absent = await dispatch(at, unlabelled)
+    expect(refusedBeforeEgress(at, absent)).toContain('and the task is not labelled: network reach is granted only to a task labelled public')
+    expect(absent.log).toEqual([expect.stringContaining(`reach refused (not-public) module=${unlabelled.moduleCid.toString()} label=absent`)])
+
+    const sovereignTask = await taskFor(at.node, MODULE_FETCHES_ONCE, [REACH_HOST], 'sovereign')
+    const sovereign = await dispatch(at, sovereignTask)
+    expect(refusedBeforeEgress(at, sovereign)).toBe(
+      `network reach refused on ${at.node.peerId}: module ${sovereignTask.moduleCid.toString()} declares network reach ` +
+        '(wantsNetworkReach), and the task is labelled sovereign — a module that wants the internet cannot run against sovereign data',
+    )
+    expect(sovereign.log).toEqual([])
+  }, 60_000)
+
+  const NOT_OFFERED = [
+    { why: 'unsigned-artifacts', text: 'it runs unsigned artifacts, so it has no verified record to grant from', options: { grants: granted, anchors: 'runs-unsigned-artifacts', enrolled: true } },
+    { why: 'holds-no-certificate', text: 'it holds no certificate, so a requestor could not name what it fetched', options: { grants: granted, anchors: 'pinned', enrolled: false } },
+    { why: 'no-reach-grants', text: 'it was configured with no reach grants', options: { grants: 'absent', anchors: 'pinned', enrolled: true } },
+  ] as const satisfies readonly { why: string; text: string; options: ShapeOptions }[]
+
+  for (const row of NOT_OFFERED) {
+    it(`refuses a tab that cannot offer reach as reach-not-offered (${row.why}), by name, and a module that declares nothing still runs there`, async () => {
+      const at = await shape(`not-offered-${row.why}`, row.options)
+      // No fetch service on this shape: the zero count is structural, the named reason carries it.
+      expect(at.node.offersNetworkReach).toBe(false)
+      const task = await taskFor(at.node, MODULE_FETCHES_ONCE, [REACH_HOST])
+      const reading = await dispatch(at, task)
+      expect(refusedBeforeEgress(at, reading)).toBe(
+        `network reach refused on ${at.node.peerId}: module ${task.moduleCid.toString()} declares network reach, ` +
+          `and this node does not offer it (${row.why}: ${row.text}): capability mismatch`,
+      )
+      expect(reading.log).toEqual([expect.stringContaining(`reach refused (reach-not-offered) module=${task.moduleCid.toString()} why=${row.why}`)])
+
+      const quiet = await dispatch(at, await taskFor(at.node, PROBE_EMITS_TEN, null))
+      expect(quiet.outcome.ok, quiet.outcome.ok ? '' : quiet.outcome.reason).toBe(true)
+      if (quiet.outcome.ok) expect(quiet.outcome.output).toBe(10)
+      expect(quiet.log).toEqual([])
+    }, 60_000)
+  }
+
+  it('runs a module that declares nothing, unchanged, on the granting, no-delegation and expired shapes', async () => {
+    const shapes = await Promise.all([
+      shape('quiet-granting', { grants: granted, anchors: 'pinned', enrolled: true }),
+      shape('quiet-no-delegation', { grants: () => [], anchors: 'pinned', enrolled: true }),
+      shape('quiet-expired', { grants: (nodeKey) => [[publisherLink(nodeKey, Date.now() - 60_000)]], anchors: 'pinned', enrolled: true }),
+    ])
+    for (const at of shapes) {
+      const reading = await dispatch(at, await taskFor(at.node, PROBE_EMITS_TEN, null))
+      expect(reading.outcome.ok, reading.outcome.ok ? '' : reading.outcome.reason).toBe(true)
+      if (reading.outcome.ok) expect(reading.outcome.output).toBe(10)
+      expect(reading.requests).toEqual([])
+      expect(reading.log).toEqual([])
+    }
   }, 60_000)
 })
