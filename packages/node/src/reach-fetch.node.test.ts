@@ -105,9 +105,15 @@ import { EgressGuard, FetchService, RemoteExecutor, blockCid } from '@o2/net'
 import type { CID } from 'multiformats/cid'
 // Test-only relative imports, as `fabric-node.node.test.ts` takes the fixtures.
 import { wasiFetch } from '../../aot/src/fixtures/wasi-fixtures.ts'
-import { MODULE_FETCHES_ONCE } from '../../core/src/executor/fixtures.ts'
+import {
+  MODULE_FETCHES_ONCE,
+  MODULE_WRITES_PARTITION,
+  fetchRequestBytes,
+  moduleFetching,
+} from '../../core/src/executor/fixtures.ts'
 import type { FetchScope, PinnedAddress } from '@o2/net'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { OWNER_KEY, chainSupplierFor } from './capability-fixture.ts'
 import { FabricNode, REACH_LOG_LIMIT } from './fabric-node.ts'
 import type { FabricNodeOptions } from './fabric-node.ts'
 import { IDENTITY_FILE } from './identity-store.ts'
@@ -1224,4 +1230,280 @@ describe('CAP-02 - success criterion 1 at a real FabricNode', () => {
     expect(bare.reachLog.length).toBe(REACH_LOG_LIMIT)
     expect(bare.reachLog.every((line) => line.startsWith('reach refused (reach-not-offered)'))).toBe(true)
   }, 120_000)
+})
+
+// ── CAP-02, plan 47-16: success criterion 2 at a real FabricNode ────────────────────────
+
+/**
+ * Roadmap success criterion 2, read where an operator and a requestor actually meet it: each
+ * case below is a task sent over real RPC (`RemoteExecutor`) to a production-constructed
+ * `FabricNode`, and each refusal is read from both audiences at once.
+ *
+ * **What every refusal row asserts, and why each part is there.**
+ * - The reason is named (`not-public`, `reach-not-offered (<why>)`, `not-https`, ...), so a
+ *   row never passes on `ok === false` alone.
+ * - The hermetic server saw no request, the node's port was asked for no target, and the
+ *   manifest gained no `https://` entry: nothing left the node.
+ * - The requestor's text holds none of the operator's policy: no granted host, no delegation
+ *   signature, no operator key (owner ruling 2026-09-17). Pitfall 4: an absence on its own
+ *   could be an absence everywhere, so every row that consults node-side state also reads the
+ *   same fact, by name, in `node.reachLog`.
+ *
+ * **Why the zero request count can fail here (47-GAPS B9(a)).** Every declaring module in this
+ * block really calls `fetch`, at a host the rig answers for and the node's address listing
+ * allows, so with the refusal removed the request lands at the server. The positive control
+ * runs through the same helper in the same run and reads a request count of one. Two classes
+ * of row are different, and are stated rather than hidden: on the three `reach-not-offered`
+ * shapes the node has no fetch service at all, so zero is structural there and the named
+ * reason with `offersNetworkReach === false` carries the row; and the sovereign row is
+ * refused by CAP-01's guard, which writes no reach log, so it reads no log presence.
+ *
+ * **The node shapes.** One granting node (a chain over the publisher, hosts `reach.o2.test`
+ * and `api.wild.o2.test`, cleared for `alice`'s sovereign data) carries the positive control,
+ * the three fetch-level rows, the unlabelled row, the sovereign row and the non-declaring
+ * control. Each other shape fails exactly one condition: no chain, an expired chain, unsigned
+ * artifacts, no certificate, no `reachGrants`.
+ */
+describe('CAP-02 - success criterion 2 at a real FabricNode', () => {
+  const USER_SEED = new Uint8Array(SEED_BYTES).fill(0xe1)
+  const OPERATOR_PRIV = new Uint8Array(32).fill(0xe2)
+  const PUBLISHER_PRIV = new Uint8Array(32).fill(0xe3)
+  const keyOf = (priv: Uint8Array): PublicKeyHex =>
+    delegate(priv, { ownerId: 'throwaway', audience: 'throwaway', abilities: ['execute'], expiresAt: 1 }).issuer
+  const operatorKey = keyOf(OPERATOR_PRIV)
+  const publisherKey = keyOf(PUBLISHER_PRIV)
+  const HOUR = 3_600_000
+
+  /** The one name the grant covers under the wildcard, the one a guest asks for, and one nobody declared. */
+  const WILD_GRANTED = `api${WILDCARD_SUFFIX}`
+  const WILD_ASKED = `b${WILDCARD_SUFFIX}`
+  const UNDECLARED = `u${WILDCARD_SUFFIX}`
+  /** What the granting chain covers. The requestor's text must never name either. */
+  const GRANTED_HOSTS = [REACH_HOST, WILD_GRANTED] as const
+
+  /** Guests that really fetch, each at a host the rig and the address listing would answer. */
+  const FETCH_UNDECLARED = moduleFetching([fetchRequestBytes(`https://${UNDECLARED}/x`)])
+  const FETCH_WILD = moduleFetching([fetchRequestBytes(`https://${WILD_ASKED}/`)])
+  const FETCH_HTTP = moduleFetching([fetchRequestBytes(`http://${REACH_HOST}/one`)])
+
+  /** Not `[0xa0]`: the CAP-01 block's four bytes, so the egress tap cannot match a refusal's em dash. */
+  const SOVEREIGN_INPUT = new Uint8Array([0x11, 0x22, 0x33, 0x44]) as Uint8Array<ArrayBuffer>
+
+  let ca: TestCa
+  let server: LoopbackHttps
+  let workdir: string
+  let provider: FabricNode
+  let submitter: FabricNode
+  const running: FabricNode[] = []
+
+  async function startNode(name: string, extra: Partial<FabricNodeOptions>): Promise<FabricNode> {
+    const node = await FabricNode.start({
+      relayAdmission: 'admits-any-peer',
+      startReporting: 'reports-its-own-start',
+      blockstoreDir: join(workdir, name),
+      listen: ['/ip4/127.0.0.1/tcp/0'],
+      trustAnchors: [],
+      ...extra,
+    })
+    running.push(node)
+    return node
+  }
+
+  beforeAll(async () => {
+    ca = await createTestCa('o2 reach matrix CA')
+    server = await startLoopbackHttps(await ca.issueLeaf(LEAF_NAMES))
+    workdir = await mkdtemp(join(tmpdir(), 'o2-reach-matrix-'))
+    ;[provider, submitter] = await Promise.all([
+      startNode('provider', { issuesCertificates: 'issues-without-an-aggregate-budget' }),
+      startNode('submitter', {}),
+    ])
+  }, 60_000)
+
+  afterAll(async () => {
+    await Promise.all(running.splice(0).map((node) => node.stop().catch(() => {})))
+    await server?.close()
+    await rm(workdir, { recursive: true, force: true })
+  })
+
+  /** One reach link from the operator to `nodeKey`, over the publisher's modules. */
+  function publisherLink(nodeKey: PublicKeyHex, expiresAt: number): Delegation {
+    return delegate(OPERATOR_PRIV, {
+      audience: nodeKey,
+      ownerId: operatorKey,
+      abilities: ['reach'],
+      expiresAt,
+      hosts: [...GRANTED_HOSTS],
+      subject: { publisher: publisherKey },
+    })
+  }
+
+  /** The small option set a node shape is built from. */
+  interface ShapeOptions {
+    /** The operator's chains, built from the node's own key; `'absent'` passes no `reachGrants`. */
+    readonly grants: 'absent' | ((nodeKey: PublicKeyHex) => readonly (readonly Delegation[])[])
+    readonly anchors: 'pinned' | 'runs-unsigned-artifacts'
+    readonly enrolled: boolean
+  }
+
+  interface Shape {
+    readonly node: FabricNode
+    /** Every target the node's port was asked to connect to. */
+    readonly targets: (PinnedAddress | null)[]
+    /** Every link signature in the node's chains: none may reach the requestor. */
+    readonly signatures: readonly string[]
+  }
+
+  async function shape(name: string, seedByte: number, options: ShapeOptions): Promise<Shape> {
+    const dir = join(workdir, name)
+    await mkdir(dir, { recursive: true })
+    const seed = new Uint8Array(SEED_BYTES).fill(seedByte)
+    await writeFile(join(dir, IDENTITY_FILE), seed)
+    const identity = await identityFromSeed(seed)
+    const real = createPinnedHttpsPort({ ca: [ca.pem], tcpPort: server.port })
+    const targets: (PinnedAddress | null)[] = []
+    const chains = options.grants === 'absent' ? [] : options.grants(identity.nodeKey)
+    const loopback = ['127.0.0.1']
+    const node = await startNode(name, {
+      trustAnchors: options.anchors === 'pinned' ? [publisherKey] : 'runs-unsigned-artifacts',
+      sovereignty: { ownerId: 'alice', ownerKey: OWNER_KEY, canExecuteSovereign: true },
+      ...(options.enrolled
+        ? { enrollment: { userPrivateKey: USER_SEED, providerAddr: provider.multiaddrs[0] ?? '' } }
+        : {}),
+      ...(options.grants === 'absent'
+        ? {}
+        : {
+            reachGrants: {
+              operatorKey,
+              chains,
+              port: (url: string, init: RequestInit, target: PinnedAddress | null) => {
+                targets.push(target)
+                if (target?.address !== '127.0.0.1') {
+                  return Promise.reject(new TypeError('fetch failed', { cause: new Error(`harness: no socket to ${target?.address}`) }))
+                }
+                return real(url, init, target)
+              },
+              resolve: async () => [{ address: '127.0.0.1', family: 4 }],
+              // Every name a row asks for is listed, so a request the policy let through would land.
+              addresses: { [REACH_HOST]: loopback, [WILD_GRANTED]: loopback, [WILD_ASKED]: loopback, [UNDECLARED]: loopback },
+            },
+          }),
+    })
+    expect(node.peerId).toBe(identity.peerId)
+    await submitter.dial(node.multiaddrs[0] ?? '')
+    return { node, targets, signatures: chains.flat().map((link) => link.signature) }
+  }
+
+  /** A task for `module`; `hosts` set signs a declaring record, `null` a record that declares nothing. */
+  async function taskFor(
+    node: FabricNode,
+    module: Uint8Array<ArrayBuffer>,
+    hosts: readonly string[] | null,
+    label: 'public' | 'sovereign' | 'absent' = 'public',
+  ): Promise<Task> {
+    const moduleCid = await node.store.put(module)
+    const inputCid = await node.store.put(
+      label === 'sovereign' ? SOVEREIGN_INPUT : (new Uint8Array([0xa0]) as Uint8Array<ArrayBuffer>),
+    )
+    const moduleRecord = signName(PUBLISHER_PRIV, {
+      name: 'cap02-matrix',
+      cid: moduleCid,
+      version: 1,
+      expiresAt: Date.now() + HOUR,
+      ...(hosts === null ? {} : { wantsNetworkReach: true, wantedHosts: hosts }),
+    })
+    const base = { moduleCid, inputCid, partitionIndex: 0, partitionCount: 1, moduleRecord }
+    if (label === 'absent') return base
+    if (label === 'sovereign') return { ...base, label, ownerId: 'alice' }
+    return { ...base, label }
+  }
+
+  /** What one dispatch did, from both audiences and at the target. */
+  interface Reading {
+    readonly outcome: ExecutionOutcome
+    /** Requests the hermetic server received during this dispatch. */
+    readonly requests: readonly Recorded[]
+    /** Targets the node's port was asked for during this dispatch. */
+    readonly targets: readonly (PinnedAddress | null)[]
+    /** `https://` manifest entries added during this dispatch. */
+    readonly fetches: readonly { to: string; bytes: number }[]
+    /** Reach-log lines added during this dispatch. */
+    readonly log: readonly string[]
+  }
+
+  const httpsEntries = (node: FabricNode): readonly { to: string; bytes: number }[] =>
+    node.egress.manifest.entries.filter((entry) => entry.to.startsWith('https://'))
+
+  /** Send `task` to `at` over real RPC and read what changed. */
+  async function dispatch(at: Shape, task: Task): Promise<Reading> {
+    const { node } = at
+    const [requests, targets, fetches, log] = [
+      server.requests.length,
+      at.targets.length,
+      httpsEntries(node).length,
+      node.reachLog.length,
+    ]
+    expect(log, 'the reach log is near its bound, so a delta would be misread').toBeLessThan(REACH_LOG_LIMIT - 4)
+    const capability = task.label === 'sovereign' ? chainSupplierFor(node.peerId) : 'dispatches-unauthenticated'
+    const outcome = await new RemoteExecutor(node.peerId, submitter.rpc, capability).execute(task)
+    return {
+      outcome,
+      requests: server.requests.slice(requests),
+      targets: at.targets.slice(targets),
+      fetches: httpsEntries(node).slice(fetches),
+      log: node.reachLog.slice(log),
+    }
+  }
+
+  /**
+   * A refusal row's common half: refused, nothing left the node, and the requestor's reason
+   * carries none of the operator's policy. Returns the reason for the row's named assertion.
+   */
+  function refusedBeforeEgress(at: Shape, reading: Reading): string {
+    expect(reading.outcome.ok, 'a refusal row was answered').toBe(false)
+    if (reading.outcome.ok) return ''
+    const reason = reading.outcome.reason
+    expect(reading.requests, 'a request reached the hermetic server').toEqual([])
+    expect(reading.targets, "the node's port was asked to connect").toEqual([])
+    expect(reading.fetches, 'the manifest gained a fetch entry').toEqual([])
+    for (const host of GRANTED_HOSTS) expect(reason, `the requestor reads the granted host ${host}`).not.toContain(host)
+    expect(reason).not.toContain(operatorKey)
+    for (const signature of at.signatures) {
+      expect(reason).not.toContain(signature)
+      expect(reason).not.toContain(signature.slice(0, 16))
+    }
+    return reason
+  }
+
+  let granting: Shape
+
+  it('the positive control: a declared and granted public task reaches the HTTPS host, once, through the same helper', async () => {
+    granting = await shape('granting', 0xe4, {
+      grants: (nodeKey) => [[publisherLink(nodeKey, Date.now() + HOUR)]],
+      anchors: 'pinned',
+      enrolled: true,
+    })
+    expect(granting.node.offersNetworkReach).toBe(true)
+    const reading = await dispatch(granting, await taskFor(granting.node, MODULE_FETCHES_ONCE, [REACH_HOST]))
+    expect(reading.outcome.ok, reading.outcome.ok ? '' : reading.outcome.reason).toBe(true)
+    if (!reading.outcome.ok) return
+    const output = reading.outcome.output as { status: number; body: Uint8Array }
+    expect(output.status).toBe(200)
+    expect(new TextDecoder().decode(output.body)).toBe('reached /one')
+    expect(reading.requests.map((request) => [request.method, request.path, request.host])).toEqual([['GET', '/one', REACH_HOST]])
+    expect(reading.targets).toEqual([{ address: '127.0.0.1', family: 4 }])
+    expect(reading.fetches.map((entry) => entry.to)).toEqual([`https://${REACH_HOST}`])
+    expect(reading.log.some((line) => line.startsWith('reach granted module='))).toBe(true)
+  }, 60_000)
+
+  it('refuses a node holding no delegation: the requestor reads only not-granted, the log reads that no chain is configured', async () => {
+    const at = await shape('no-delegation', 0xe5, { grants: () => [], anchors: 'pinned', enrolled: true })
+    expect(at.node.offersNetworkReach).toBe(true)
+    const task = await taskFor(at.node, MODULE_FETCHES_ONCE, [REACH_HOST])
+    const reason = refusedBeforeEgress(at, await dispatch(at, task))
+    expect(reason).toBe(`network reach not granted on ${at.node.peerId}`)
+    const last = at.node.reachLog.at(-1) ?? ''
+    expect(last).toContain('reach refused (not-granted)')
+    expect(last).toContain(`module=${task.moduleCid.toString()}`)
+    expect(last).toContain('no reach chain is configured on this node')
+  }, 60_000)
 })
