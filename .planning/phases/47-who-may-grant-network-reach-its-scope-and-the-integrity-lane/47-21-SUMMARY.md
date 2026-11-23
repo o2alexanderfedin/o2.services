@@ -17,7 +17,7 @@ affects:
 actuals:
   size_chars_over_4: 6136  # measured: `git diff 1335aadb..cf896945 | wc -c` = 24544; key renamed because the vocabulary guard refuses the template's word
   tasks: 3
-  commits: 3  # ledger+test commit, GAPS commit, this SUMMARY
+  commits: 4  # ledger+test commit, GAPS commit, SUMMARY, SUMMARY readings update
 plan_head_before: 1335aadb
 plan_head_after: cf896945
 key-files:
@@ -106,7 +106,8 @@ under the link-0 plant (NR10 above). B17 row closed in 47-GAPS at `cf896945`.
 
 - `npx vitest run --project node packages/node/src/mutation-guard.node.test.ts`: EXIT=0, 275 passed.
 - `npm run typecheck`: EXIT=0 (before the code commit).
-- Pre-commit hook on `1ea12432` and `cf896945`: passed.
+- Pre-commit hook on `1ea12432` and on `cf896945`: cheap guards, `Test Files  9 passed (9)`, `Tests  516 passed (516)` each.
+- Browser lane, `npx vitest run --project browser packages/core/src/capability.test.ts`: EXIT=0, 117 passed (39 x chromium, firefox, webkit), real 5.27 s. Under the NR10 plant: EXIT=1, `Tests  3 failed | 114 passed (117)`, the B17 case on each engine and nothing else; restored by inverse, `cmp` 0.
 - `npm run test:mutations -- --only=RF1,RF4,RF5,NA1,NR10,O3,FS2,FS3` on the clean tree at
   `1ea12432`: **EXIT=0**, all eight `PASS caught ... exit 1 with the recorded signature` (1.8-3.3 s,
   FS3 32.3 s), real 49.09 s, `git status --porcelain is empty` afterwards.
@@ -130,9 +131,8 @@ under the link-0 plant (NR10 above). B17 row closed in 47-GAPS at `cf896945`.
 
 ## Not met
 
-- **Browser lane not read** for any new entry or for the B17 case. `capability.test.ts`,
-  `fetch-service.test.ts`, `wasm.test.ts` and `worker-executor.test.ts` may also run there; every
-  entry names `node` only.
+- **Browser lane not read for RF1, RF4, RF5, NA1 or O3.** The B17 case and the NR10 plant were read
+  there (see Readings), but every entry, NR10 included, names `node` only, because the script reading was taken there.
 - **The first full node lane run was red** on a load-sensitive timeout outside this plan; green alone
   and green on the second full run. That attribution rests on those two readings, not on a cause.
 - **Isolation:** each plant was read twice (hand, then script), single runs each, not repeated.
@@ -141,4 +141,5 @@ under the link-0 plant (NR10 above). B17 row closed in 47-GAPS at `cf896945`.
 
 - `1ea12432` test(47-21): ledger RF1, RF4, RF5, NA1, NR10; B17 narrowing case; O3 re-observed
 - `cf896945` docs(47-21): GAPS B17 closed, narrowing case and NR10
-- this SUMMARY (the commit after `cf896945`)
+- `bade1aed` docs(47-21): SUMMARY
+- the browser and hook readings added to this SUMMARY (the commit after `bade1aed`)
