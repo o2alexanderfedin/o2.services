@@ -22,7 +22,7 @@ import { publicNodes } from '../sovereignty.ts'
 import type { NodeDescriptor } from '../sovereignty.ts'
 import { MODULE_METERED, MODULE_WRITES_PARTITION } from '../executor/fixtures.ts'
 import { WasmExecutor } from '../executor/wasm.ts'
-import { DEFAULT_SPECULATION_WATCHDOG_MS, jobIdOf, submitJob } from './submit.ts'
+import { DEFAULT_SPECULATION_WATCHDOG_MS, jobCompleteOver, jobIdOf, submitJob } from './submit.ts'
 import type {
   CheckpointSink,
   JobClock,
@@ -5958,22 +5958,20 @@ describe('CAP-05 - a network-reaching result is network-attested, never agreed',
     expect(reaching.complete).toBe(true)
   })
 
-  it('never reports a job complete while a sovereign owner reads missing, when a node without CAP-01 answers a declaring sovereign shard (47-GAPS B18)', async () => {
-    // A node of this repository refuses this task whole (CAP-01, `guardNetworkReach`); the
-    // executor here composes no such guard, which is exactly the path B18 names. The
-    // requestor cannot tell a guarded node from an unguarded one, so its own two answers
-    // must not contradict each other: `JobResult.coverage`'s docblock promises that a
-    // `complete` job is always fully covered.
+  it('[47-REVIEW WR-04] refuses a declaring job with a sovereign shard before placement, by name, and calls no executor', async () => {
+    // CAP-01 refuses this pair at every node of this repository; the requestor refuses it too,
+    // up front, so it never depends on the executor having that guard (B18's unguarded node).
     const nodes: readonly NodeDescriptor[] = [
       { nodeId: 'alice-1', ownerId: 'alice', canExecuteSovereign: true, load: 0, certificate: 'carries-no-certificate' },
     ]
-    const run = async (record: typeof REACHING) => {
-      const r = await submitJob(
+    const calls = new Map<string, number>()
+    const run = (record: typeof REACHING, shards: JobSpec['shards']) =>
+      submitJob(
         {
           moduleCid: MODULE_CID,
           moduleRecord: record,
-          shards: [{ value: { n: 1 }, label: 'sovereign', ownerId: 'alice' }],
-          executors: [honest('alice-1')],
+          shards,
+          executors: [counted(honest('alice-1'), calls)],
           nodes,
           redundancy: 1,
           onQuorumShortfall: 'runs-at-available-redundancy',
@@ -5981,26 +5979,39 @@ describe('CAP-05 - a network-reaching result is network-attested, never agreed',
         new MemoryBlockstore(),
         { checkpoints: 'checkpoints-nothing' },
       )
-      if (!r.ok) throw new Error(`fixture submission failed: ${JSON.stringify(r.error)}`)
-      return r.job
+    const sovereign = { value: { n: 1 }, label: 'sovereign', ownerId: 'alice' } as const
+    const open = { value: { n: 2 }, label: 'public' } as const
+
+    // The control: the same sovereign job without the declaration runs, agrees and is complete.
+    const plain = await run(PLAIN, [sovereign])
+    expect(plain.ok && plain.job.complete).toBe(true)
+    expect(total(calls)).toBe(1)
+    calls.clear()
+
+    // Declaring, sovereign alone or beside a public shard: refused whole, naming the shard.
+    for (const shards of [[sovereign], [open, sovereign]] as const) {
+      const refused = await run(REACHING, shards)
+      expect(refused).toStrictEqual({
+        ok: false,
+        error: { kind: 'reach-against-sovereign', partitionIndex: shards.length - 1, moduleCid: MODULE_CID.toString() },
+      })
     }
+    expect(total(calls)).toBe(0)
+  })
 
-    // The control: the same sovereign job without the declaration agrees, is complete, and
-    // reads alice as covered.
-    const plain = await run(PLAIN)
-    expect((plain.shards[0] as ShardResult).verification.status).toBe('agreed')
-    expect(plain.complete).toBe(true)
-    expect(plain.coverage).not.toBe('defines-no-owners')
-    if (plain.coverage === 'defines-no-owners') return
-    expect(plain.coverage.missing).toStrictEqual([])
-
-    // The declaring job: the unguarded node answered, so the shard is network-attested and
-    // alice's contribution did not land for her (ledger O5). The job must say incomplete.
-    const reaching = await run(REACHING)
-    expect((reaching.shards[0] as ShardResult).verification.status).toBe('network-attested')
-    expect(reaching.coverage).not.toBe('defines-no-owners')
-    if (reaching.coverage === 'defines-no-owners') return
-    expect(reaching.coverage.missing).toStrictEqual(['alice'])
-    expect(reaching.complete).toBe(false)
+  it('never reports a job complete while a sovereign owner reads missing, when a node without CAP-01 answers a declaring sovereign shard (47-GAPS B18)', async () => {
+    // 47-REVIEW WR-04 made this pair unreachable through `submitJob` (refused before placement,
+    // above). The `complete` clause is kept as defence in depth, so it is read here directly:
+    // a real network-attested shard result, judged as the sovereign shard B18 named.
+    const calls = new Map<string, number>()
+    const run = await submitJob(specFor(REACHING, [counted(honest('a'), calls)], 1), new MemoryBlockstore(), {
+      checkpoints: 'checkpoints-nothing',
+    })
+    if (!run.ok) throw new Error(`fixture submission failed: ${JSON.stringify(run.error)}`)
+    const shards = run.job.shards
+    expect((shards[0] as ShardResult).verification.status).toBe('network-attested')
+    // The control: the same result judged as the public shard it was is complete.
+    expect(jobCompleteOver(shards, [{ value: { n: 1 }, label: 'public' }])).toBe(true)
+    expect(jobCompleteOver(shards, [{ value: { n: 1 }, label: 'sovereign', ownerId: 'alice' }])).toBe(false)
   })
 })

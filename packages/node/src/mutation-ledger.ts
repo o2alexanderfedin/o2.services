@@ -3166,15 +3166,11 @@ export const MUTATIONS: readonly Mutation[] = [
     // job is not complete`. Restored by the surgical inverse; `cmp` exit 0; re-run 124 passed.
     // `find` updated again 2026-11-23 (47-GAPS B18) to the expression that no longer admits a
     // sovereign network-attested shard; `replace` and `signature` unchanged. See B18a.
-    find:
-      '      complete: shards.every(\n' +
-      '        (s) =>\n' +
-      "          (s.verification.status === 'agreed' ||\n" +
-      "            (s.verification.status === 'network-attested' &&\n" +
-      "              (spec.shards[s.partitionIndex] as ShardSpec).label !== 'sovereign')) &&\n" +
-      '          !s.degraded &&\n' +
-      '          !s.disagreed,\n' +
-      '      ),',
+    // `find` updated again 2026-11-23 (47-REVIEW WR-04): the expression moved into the exported
+    // `jobCompleteOver`, and the call site is what this plant replaces. Re-observed on the new
+    // `find`: EXIT=1, `Tests  10 failed | 116 passed (126)`, this case among them, `expected
+    // true to be false`. Restored by the surgical inverse; `cmp` exit 0.
+    find: '      complete: jobCompleteOver(shards, spec.shards),',
     replace: "      complete: coverage === 'defines-no-owners' ? true : coverage.complete,",
     caughtBy: ['packages/core/src/job/submit.test.ts'],
     // Re-executed 2026-08-05: 8 failed, 89 passed — the three 20-08 recorded plus five
@@ -5497,8 +5493,13 @@ export const MUTATIONS: readonly Mutation[] = [
       'admit it either. Without the clause the job reads `complete: true` beside an owner ' +
       "`missing`, which breaks `JobResult.coverage`'s promise that a complete job is fully covered.",
     file: 'packages/core/src/job/submit.ts',
-    find: "              (spec.shards[s.partitionIndex] as ShardSpec).label !== 'sovereign')) &&",
-    replace: '              true)) &&',
+    // `find` re-cut 2026-11-23 (47-REVIEW WR-04): `submitJob` now refuses this pair before
+    // placement, so the clause is defence in depth, moved into the exported `jobCompleteOver`,
+    // and its case reads the predicate directly over a real network-attested shard result.
+    // Re-observed on the new `find`: EXIT=1, `Tests  1 failed | 125 passed (126)`, `expected
+    // true to be false`. Restored by the surgical inverse; `cmp` exit 0.
+    find: "          (specShards[s.partitionIndex] as ShardSpec).label !== 'sovereign')) &&",
+    replace: '          true)) &&',
     caughtBy: ['packages/core/src/job/submit.test.ts'],
     // Observed by hand 2026-11-23: EXIT=1, `Tests  1 failed | 124 passed (125)`,
     // `expected true to be false // Object.is equality` on `reaching.complete`. Restored by
@@ -5586,6 +5587,23 @@ export const MUTATIONS: readonly Mutation[] = [
     // Observed by hand 2026-11-23: EXIT=1, `Tests  1 failed | 32 passed (33)`, `Error: Test timed
     // out in 2000ms.` on this case. Restored by the surgical inverse; `cmp` exit 0.
     signature: '[47-REVIEW WR-05] a port whose body stalls and ignores the signal still cannot hold the task past its timeout',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
+  {
+    id: 'WR04a',
+    why:
+      '47-REVIEW WR-04: the requestor knows before placement that the module reaches and that a ' +
+      'shard is sovereign. Without this refusal the shard is dispatched, and an executor that ' +
+      'lacks CAP-01\'s guard runs a reaching module over the owner\'s data.',
+    file: 'packages/core/src/job/submit.ts',
+    find: "    if (networkReaching && shard.label === 'sovereign') {",
+    replace: "    if (false && shard.label === 'sovereign') {",
+    caughtBy: ['packages/core/src/job/submit.test.ts'],
+    // Observed by hand 2026-11-23: EXIT=1, `Tests  1 failed | 125 passed (126)`, `expected { ok:
+    // true, job: { …(18) } } to strictly equal { ok: false, error: { …(3) } }`. Restored by the
+    // surgical inverse; `cmp` exit 0.
+    signature: '[47-REVIEW WR-04] refuses a declaring job with a sovereign shard before placement, by name, and calls no executor',
     signatureSource: 'test-title',
     project: 'node',
   },

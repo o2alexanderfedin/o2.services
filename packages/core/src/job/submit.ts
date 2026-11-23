@@ -1194,6 +1194,14 @@ export type SubmitError =
    * cleanly, and returning another job's answers under this job's shard numbers.
    */
   | { kind: 'checkpoint-names-another-job'; expected: string; found: string }
+  /**
+   * 47-REVIEW WR-04: the module declares network reach and shard `partitionIndex` is labelled
+   * `'sovereign'`. CAP-01 refuses that pair whole at every executor of this repository; the
+   * requestor knows both facts before placement, so it refuses the job here as well, and the
+   * owner's data never depends on the executor having CAP-01's guard. Refused whole, like every
+   * other arm here, and never by dropping the shard.
+   */
+  | { kind: 'reach-against-sovereign'; partitionIndex: number; moduleCid: string }
 
 export type SubmitResult =
   | { ok: true; job: JobResult }
@@ -2713,6 +2721,29 @@ export interface SubmitOptions {
   readonly resumeFrom?: readonly CID[]
 }
 
+/**
+ * Whether a job of `shards` is `complete`: every shard agreed, or answered `network-attested`
+ * (CAP-05), and none degraded or disagreed. A disagreement is a failed run, not a run with a
+ * footnote.
+ *
+ * Except a network-attested answer on a SOVEREIGN shard (47-GAPS B18): CAP-01 refuses a
+ * declaring module against sovereign data whole, so such an answer came from a node that
+ * skipped that check, and `landedForItsOwner` (O5) does not count it. Admitting it would report
+ * `complete` beside an owner `missing`, breaking the `coverage` docblock. Since 47-REVIEW WR-04,
+ * `submitJob` refuses that pair before placement (`reach-against-sovereign`), so the clause is
+ * defence in depth; it is exported so its case can read it directly.
+ */
+export function jobCompleteOver(shards: readonly ShardResult[], specShards: readonly ShardSpec[]): boolean {
+  return shards.every(
+    (s) =>
+      (s.verification.status === 'agreed' ||
+        (s.verification.status === 'network-attested' &&
+          (specShards[s.partitionIndex] as ShardSpec).label !== 'sovereign')) &&
+      !s.degraded &&
+      !s.disagreed,
+  )
+}
+
 export async function submitJob(
   spec: JobSpec,
   blockstore: Blockstore,
@@ -2756,6 +2787,9 @@ export async function submitJob(
   const candidateNodes = spec.nodes.filter((n) => execByNodeId.has(n.nodeId))
 
   for (const [i, shard] of spec.shards.entries()) {
+    if (networkReaching && shard.label === 'sovereign') {
+      return { ok: false, error: { kind: 'reach-against-sovereign', partitionIndex: i, moduleCid: spec.moduleCid.toString() } }
+    }
     if (shard.label === 'sovereign' && (typeof shard.ownerId !== 'string' || shard.ownerId.length === 0)) {
       return { ok: false, error: { kind: 'shard-missing-owner', partitionIndex: i } }
     }
@@ -3735,23 +3769,9 @@ export async function submitJob(
       moduleCid: spec.moduleCid,
       shards,
       attestation: jobAttestationOf(shards),
-      // A disagreement is a failed run, not a run with a footnote — the same rule
-      // `executeVerified` and `executeReduce` apply, and the reason `disagreed` is read
-      // here beside the verification status rather than left for a caller to remember.
-      // CAP-05: a network-attested shard answered, and a job whose shards all answered is
-      // complete — with the class named on each shard, so nobody reads it as agreed.
-      // Except on a SOVEREIGN shard (47-GAPS B18): CAP-01 refuses a declaring module against
-      // sovereign data whole, so a network-attested answer there came from a node that
-      // skipped that check, and `landedForItsOwner` (O5) does not count it. Admitting it here
-      // would report `complete` beside an owner `missing`, breaking the `coverage` docblock.
-      complete: shards.every(
-        (s) =>
-          (s.verification.status === 'agreed' ||
-            (s.verification.status === 'network-attested' &&
-              (spec.shards[s.partitionIndex] as ShardSpec).label !== 'sovereign')) &&
-          !s.degraded &&
-          !s.disagreed,
-      ),
+      // The rule `executeVerified` and `executeReduce` apply, plus CAP-05's network-attested
+      // arm and B18's sovereign exception: see `jobCompleteOver`.
+      complete: jobCompleteOver(shards, spec.shards),
       grossFuel: gross,
       usefulFuel: useful,
       verificationMultiplier: useful === 0 ? 0 : gross / useful,
