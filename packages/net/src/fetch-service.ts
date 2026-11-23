@@ -33,7 +33,9 @@
  * A refusal has two readers. The requestor is told what it may know: an expired grant, an
  * ungranted host and a refused address all read only `network reach not granted on <node>`,
  * so a requestor cannot probe the operator's grant list or the address policy through the
- * refusal text. The declared host list is public (it is inside the module's signature), so
+ * refusal text. The kernel prefixes it `refused-by-node: `, and the grant adapter's own
+ * not-granted refusal (no chain, or none that covers the module) reads the same prefixed text,
+ * byte for byte (47-GAPS B12), so a requestor cannot tell those apart either. The declared host list is public (it is inside the module's signature), so
  * `host-not-declared` may name the host. The operator line carries the host, the grant
  * reference, the expiry and, for an address refusal, the address and the rule.
  *

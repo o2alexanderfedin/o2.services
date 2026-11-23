@@ -66,6 +66,7 @@
  */
 
 import type { ExecutionOutcome, Executor, Task } from '../ports.ts'
+import { describeGuestFetchRefusal } from './guest-fetch.ts'
 
 /**
  * Why a node that verifies modules still cannot grant reach: it was given no reach grants,
@@ -112,10 +113,16 @@ const NOT_OFFERED: Readonly<Record<ReachNotOfferedWhy, string>> = {
  * `describeModuleRefusal` already uses, so a new variant is a compile error rather than a
  * silent fallthrough into wording nobody wrote.
  *
- * The `not-granted` arm says only that reach was not granted, in the fetch service's exact
- * words, so the text is no oracle for the operator's grants: it names no host, no
- * delegation and no key. Every arm added by CAP-02 is ASCII-only, because the egress tap
- * scans a reply byte for byte against registered payloads.
+ * The `not-granted` arm says only that reach was not granted, so the text is no oracle for
+ * the operator's grants: it names no host, no delegation and no key. **It is byte-identical
+ * to what a requestor reads when the fetch service refuses a host the grant does not cover**
+ * (47-GAPS B12, closed by 47-17): the fetch service's reason, `network reach not granted on
+ * <node>`, reaches the requestor through the kernel's `refused-by-node: ` prefix, so this arm
+ * builds its text through that same `describeGuestFetchRefusal` arm. Without it, the prefix
+ * alone told a requestor whether a grant existed for the module: no chain or an expired one
+ * read bare, a chain over the module that missed the host read prefixed. Which of these it
+ * was is the operator's to read, in the reach log. Every arm added by CAP-02 is ASCII-only,
+ * because the egress tap scans a reply byte for byte against registered payloads.
  */
 export function describeNetworkReachRefusal(refusal: NetworkReachRefusal): string {
   switch (refusal.kind) {
@@ -133,7 +140,10 @@ export function describeNetworkReachRefusal(refusal: NetworkReachRefusal): strin
         `(${refusal.why}: ${NOT_OFFERED[refusal.why]}): capability mismatch`
       )
     case 'not-granted':
-      return `network reach not granted on ${printableAscii(refusal.nodeId)}`
+      return describeGuestFetchRefusal({
+        kind: 'refused-by-node',
+        reason: `network reach not granted on ${printableAscii(refusal.nodeId)}`,
+      })
   }
 }
 

@@ -4523,6 +4523,30 @@ export const MUTATIONS: readonly Mutation[] = [
     signatureSource: 'test-title',
     project: 'node',
   },
+  {
+    id: 'NG1',
+    why:
+      '47-GAPS B12, closed by 47-17. The grant adapter\'s not-granted text must equal, byte for byte, ' +
+      'the text a requestor reads when the fetch service refuses a host the grant does not cover. ' +
+      'Building it bare again restores the old divergence: the kernel\'s `refused-by-node: ` prefix ' +
+      'alone would tell a requestor whether a grant exists for the module, which is the operator\'s ' +
+      'policy and belongs only in the reach log.',
+    file: 'packages/core/src/executor/network-reach-guard.ts',
+    find: '      return describeGuestFetchRefusal({',
+    replace: '      return (({ reason }: { kind: string; reason: string }) => reason)({',
+    caughtBy: ['packages/node/src/reach-fetch.node.test.ts'],
+    // Observed 2026-11-22: EXIT=1, `Tests  4 failed | 48 passed (52)`. The B12 case went red on
+    // `expect(decisionText).toBe(fetchText)`: `expected 'network reach not granted on 12D3KooW…'
+    // to be 'refused-by-node: network reach not gr…'`; the three decision-level rows (no
+    // delegation, expired, grants cover nothing) went red on their pins. Browser lane, by hand
+    // (no browser `MutationLane`, 47-GAPS B11(f)): `Tests  12 failed | 48 passed (60)`, the B12
+    // case and the same three rows on chromium, firefox and webkit. Restored by the surgical
+    // inverse; `cmp` exit 0 after each.
+    signature:
+      '[47-GAPS B12] gives the requestor one text for a decision-level and a fetch-level not-granted on the same node; the log tells them apart',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
   // ── CL1, RETIRED 2026-08-24 ───────────────────────────────────────────────────────────
   //
   // It planted `export { Subject } from './cert-lifecycle.ts'` onto `@o2/core`'s barrel and was

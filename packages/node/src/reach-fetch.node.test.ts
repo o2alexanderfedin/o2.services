@@ -1139,7 +1139,7 @@ describe('CAP-02 - success criterion 1 at a real FabricNode', () => {
     const outcome = await overRpc(node, task)
     expect(outcome.ok).toBe(false)
     if (outcome.ok) return
-    expect(outcome.reason).toBe(`network reach not granted on ${node.peerId}`)
+    expect(outcome.reason).toBe(`refused-by-node: network reach not granted on ${node.peerId}`)
     expect(outcome.reason).not.toContain(REACH_HOST)
     expect(outcome.reason).not.toContain(operatorKey)
     expect(server.requests.length).toBe(before)
@@ -1164,7 +1164,7 @@ describe('CAP-02 - success criterion 1 at a real FabricNode', () => {
     const outcome = await overRpc(node, task)
     expect(outcome.ok).toBe(false)
     if (outcome.ok) return
-    expect(outcome.reason).toContain(`network reach not granted on ${node.peerId}`)
+    expect(outcome.reason).toBe(`refused-by-node: network reach not granted on ${node.peerId}`)
     expect(outcome.reason).not.toContain('127.0.0.1')
     expect(server.requests.length).toBe(before)
     expect(targets).toEqual([])
@@ -1518,7 +1518,7 @@ describe('CAP-02 - success criterion 2 at a real FabricNode', () => {
     expect(at.node.offersNetworkReach).toBe(true)
     const task = await taskFor(at.node, MODULE_FETCHES_ONCE, [REACH_HOST])
     const reason = refusedBeforeEgress(at, await dispatch(at, task))
-    expect(reason).toBe(`network reach not granted on ${at.node.peerId}`)
+    expect(reason).toBe(`refused-by-node: network reach not granted on ${at.node.peerId}`)
     const last = at.node.reachLog.at(-1) ?? ''
     expect(last).toContain('reach refused (not-granted)')
     expect(last).toContain(`module=${task.moduleCid.toString()}`)
@@ -1535,7 +1535,7 @@ describe('CAP-02 - success criterion 2 at a real FabricNode', () => {
     const task = await taskFor(at.node, MODULE_FETCHES_ONCE, [REACH_HOST])
     const reading = await dispatch(at, task)
     const reason = refusedBeforeEgress(at, reading)
-    expect(reason).toBe(`network reach not granted on ${at.node.peerId}`)
+    expect(reason).toBe(`refused-by-node: network reach not granted on ${at.node.peerId}`)
     expect(reason).not.toContain(String(expiredAt))
     expect(reading.log.length).toBe(1)
     expect(reading.log[0]).toContain('reach refused (not-granted)')
@@ -1565,6 +1565,30 @@ describe('CAP-02 - success criterion 2 at a real FabricNode', () => {
     const refused = reading.log.find((line) => line.startsWith('fetch refused (host-not-granted)')) ?? ''
     expect(refused).toContain(`host=${WILD_ASKED}`)
     expect(refused).toContain(`grant=chain 0 sig ${granting.signatures[0]?.slice(0, 16)}`)
+  }, 60_000)
+
+  /**
+   * **47-GAPS B12, closed by 47-17: one requestor text for every not-granted refusal.** The
+   * same granting node refuses twice: once at the grant decision (the module declares only a
+   * host no chain grants, so the effective set is empty and nothing runs), once inside the
+   * guest's fetch (a declared wildcard whose asked-for name the grant does not cover). Before
+   * 47-17 the first read bare and the second carried the kernel's `refused-by-node: ` prefix, so
+   * the text told a requestor whether a grant existed for the module. The requestor's two
+   * outcomes are now equal whole; only the operator's reach log tells them apart.
+   */
+  it('[47-GAPS B12] gives the requestor one text for a decision-level and a fetch-level not-granted on the same node; the log tells them apart', async () => {
+    const decision = await dispatch(granting, await taskFor(granting.node, MODULE_FETCHES_ONCE, ['nowhere.o2.test']))
+    const fetchLevel = await dispatch(granting, await taskFor(granting.node, FETCH_WILD, [`*${WILDCARD_SUFFIX}`]))
+    const decisionText = refusedBeforeEgress(granting, decision)
+    const fetchText = refusedBeforeEgress(granting, fetchLevel)
+    expect(decisionText).toBe(fetchText)
+    expect(decision.outcome).toEqual(fetchLevel.outcome)
+    expect(decisionText).toBe(`refused-by-node: network reach not granted on ${granting.node.peerId}`)
+    // The operator reads which refusal it was, and why.
+    expect(decision.log).toEqual([expect.stringContaining('reach refused (not-granted)')])
+    expect(decision.log[0]).toContain('nowhere.o2.test')
+    expect(fetchLevel.log.some((line) => line.startsWith('reach granted'))).toBe(true)
+    expect(fetchLevel.log.find((line) => line.startsWith('fetch refused (host-not-granted)'))).toContain(`host=${WILD_ASKED}`)
   }, 60_000)
 
   it('refuses a guest request that is not HTTPS, by name', async () => {

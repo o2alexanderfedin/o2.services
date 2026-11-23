@@ -409,7 +409,7 @@ describe('CAP-02 - a tab grants reach exactly as a server does', () => {
     const outcome = await node.executor.execute(task)
     expect(outcome.ok).toBe(false)
     if (outcome.ok) return
-    expect(outcome.reason).toBe(`network reach not granted on ${node.peerId}`)
+    expect(outcome.reason).toBe(`refused-by-node: network reach not granted on ${node.peerId}`)
     expect(outcome.reason).not.toContain(operator.pub)
     expect(requests).toEqual([])
     expect(node.egress.manifest.entries.filter((entry) => entry.to.startsWith('https://'))).toEqual([])
@@ -607,7 +607,7 @@ describe('CAP-02 - success criterion 2 at a real BrowserNode', () => {
   it('refuses a tab holding no delegation: not-granted for the requestor, no chain in the log', async () => {
     const at = await shape('no-delegation', { grants: () => [], anchors: 'pinned', enrolled: true })
     const reading = await dispatch(at, await taskFor(at.node, MODULE_FETCHES_ONCE, [REACH_HOST]))
-    expect(refusedBeforeEgress(at, reading)).toBe(`network reach not granted on ${at.node.peerId}`)
+    expect(refusedBeforeEgress(at, reading)).toBe(`refused-by-node: network reach not granted on ${at.node.peerId}`)
     expect(reading.log).toEqual([expect.stringContaining('no reach chain is configured on this node')])
   }, 60_000)
 
@@ -616,7 +616,7 @@ describe('CAP-02 - success criterion 2 at a real BrowserNode', () => {
     const at = await shape('expired', { grants: (nodeKey) => [[publisherLink(nodeKey, expiredAt)]], anchors: 'pinned', enrolled: true })
     const reading = await dispatch(at, await taskFor(at.node, MODULE_FETCHES_ONCE, [REACH_HOST]))
     const reason = refusedBeforeEgress(at, reading)
-    expect(reason).toBe(`network reach not granted on ${at.node.peerId}`)
+    expect(reason).toBe(`refused-by-node: network reach not granted on ${at.node.peerId}`)
     expect(reason).not.toContain(String(expiredAt))
     expect(reading.log).toEqual([expect.stringContaining(`chain 0: link 0 expired at ${expiredAt}`)])
   }, 60_000)
@@ -640,6 +640,27 @@ describe('CAP-02 - success criterion 2 at a real BrowserNode', () => {
     const http = await dispatch(at, await taskFor(at.node, FETCH_HTTP, [REACH_HOST]))
     expect(refusedBeforeEgress(at, http)).toBe('refused-by-node: not-https: this node fetches over HTTPS only')
     expect(http.log.find((line) => line.startsWith('fetch refused (not-https)'))).toContain('scheme=http:')
+  }, 60_000)
+
+  /**
+   * 47-GAPS B12 on this tier, the Node matrix's case of the same name: one granting tab refuses
+   * at the grant decision (the module declares only a host no chain grants) and inside the
+   * guest's fetch (a declared wildcard whose asked-for name is not granted). The requestor's two
+   * outcomes are equal whole; the reach log tells them apart.
+   */
+  it('[47-GAPS B12] gives the requestor one text for a decision-level and a fetch-level not-granted on the same tab; the log tells them apart', async () => {
+    const at = await shape('b12', { grants: granted, anchors: 'pinned', enrolled: true })
+    const decision = await dispatch(at, await taskFor(at.node, MODULE_FETCHES_ONCE, ['nowhere.o2.test']))
+    const fetchLevel = await dispatch(at, await taskFor(at.node, FETCH_WILD, ['*.wild.o2.test']))
+    const decisionText = refusedBeforeEgress(at, decision)
+    const fetchText = refusedBeforeEgress(at, fetchLevel)
+    expect(decisionText).toBe(fetchText)
+    expect(decision.outcome).toEqual(fetchLevel.outcome)
+    expect(decisionText).toBe(`refused-by-node: network reach not granted on ${at.node.peerId}`)
+    expect(decision.log).toEqual([expect.stringContaining('reach refused (not-granted)')])
+    expect(decision.log[0]).toContain('nowhere.o2.test')
+    expect(fetchLevel.log.some((line) => line.startsWith('reach granted'))).toBe(true)
+    expect(fetchLevel.log.find((line) => line.startsWith('fetch refused (host-not-granted)'))).toContain(`host=${WILD_ASKED}`)
   }, 60_000)
 
   it('refuses an unlabelled task as not-public and a sovereign one by CAP-01, before the guest runs', async () => {

@@ -371,7 +371,7 @@ describe('CAP-02 - the grant adapter', () => {
       expect(inner.seen.length, shape).toBe(0)
       expect(outcome.ok, shape).toBe(false)
       if (outcome.ok) continue
-      expect(outcome.reason, shape).toBe('network reach not granted on w0')
+      expect(outcome.reason, shape).toBe('refused-by-node: network reach not granted on w0')
       for (const secret of ['secret.example.com', operator.pub, ...chains.flat().map((link) => link.signature)]) {
         expect(outcome.reason, shape).not.toContain(secret)
       }
@@ -398,7 +398,7 @@ describe('CAP-02 - the grant adapter', () => {
       expect(describeNetworkReachRefusalForOperator(refusal)).toMatch(ASCII)
     }
     const granted = refusals[5] as NetworkReachRefusal
-    expect(describeNetworkReachRefusal(granted)).toBe('network reach not granted on w0')
+    expect(describeNetworkReachRefusal(granted)).toBe('refused-by-node: network reach not granted on w0')
     expect(describeNetworkReachRefusalForOperator(granted)).toContain('grants [secret.example.com] and ? more')
     // The Phase 46 arm is unchanged, em dash and all; its operator line is ASCII.
     const sovereign: NetworkReachRefusal = { kind: 'declared-against-sovereign', moduleCid: cid, label: 'sovereign' }
