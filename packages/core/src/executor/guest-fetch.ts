@@ -82,6 +82,41 @@
  * re-run of almost nothing; it bounds the mechanism's own overhead and says nothing about a
  * large guest, whose replay re-runs everything up to the fetch. The Javy figure is 47-15's.
  *
+ * ## What one replay costs on a Javy guest: the floor, not a fetching guest
+ *
+ * **Measured 2026-11-22**, same host and Node `v24.22.0`, by a harness kept outside the
+ * repository (no binary and no Javy-built module is committed). Javy `v9.1.0`, asset
+ * `javy-x86_64-macos-v9.1.0.gz`, SHA-256 checked against the release's published checksum
+ * before it ran. The handler `export const handler = async (event) => ({ ok: true })`, built
+ * with `-J event-loop=y`, is 1 358 181 bytes and imports 9 functions, all from
+ * `wasi_snapshot_preview1`; a second build that also calls it and prints `{"ok":true}` is
+ * 1 358 320 bytes. **A stock Javy module has no `o2` import, so it cannot call `o2.fetch`.**
+ * One round here is therefore the floor of a replay whose prefix is QuickJS start-up:
+ * `WebAssembly.instantiate` of the already-compiled Module plus `_start` run to completion
+ * under `@bjorn3/browser_wasi_shim`, timed with `performance.now()`, N=200 after 20 warm-up
+ * rounds, interleaved round by round with the in-tree `wasi-echo` fixture (364 bytes):
+ *
+ * | module | run 1 median / p95 | run 2 | run 3 | compile (run 1 / 2 / 3) |
+ * |---|---|---|---|---|
+ * | `wasi-echo` (in tree) | 0.0880 / 0.1762 ms | 0.0797 / 0.2051 | 0.0915 / 0.1624 | 1.54 / 1.23 / 1.37 ms |
+ * | Javy handler | 0.5679 / 0.9407 ms | 0.5241 / 0.8266 | 0.5978 / 0.9122 | 4.48 / 3.13 / 3.56 ms |
+ * | Javy handler, called | 0.6213 / 1.1722 ms | 0.5836 / 1.0937 | 0.6544 / 1.0415 | 4.82 / 3.54 / 3.15 ms |
+ *
+ * So one Javy replay costs at least about **0.52 to 0.65 ms at the median and up to 1.17 ms
+ * at p95**, about 6.5x the echo fixture in the same run. Beside it, the native k=2 minus k=1
+ * reading of `guest-fetch.perf.test.ts`, re-run in the same session, was 0.1053 and
+ * 0.0869 ms: a Javy replay floor is about 5x to 7.5x a native replay. Compile is cheap
+ * (3 to 5 ms) because V8 compiles lazily; it is paid once per task, not per replay.
+ * `/usr/bin/time -p` over the harness: real 0.52 / 0.46 / 0.50 s, user 0.71 / 0.65 / 0.69,
+ * sys 0.23 / 0.19 / 0.22, so `(user+sys)/real` 1.81 / 1.83 / 1.82. `uptime` read machine
+ * load averages 23.8 to 25.2 (32 cores); the perf spec's host-conditions reporter read
+ * load/core 0.74 to 0.77 ("quiet").
+ *
+ * **What this does not measure:** a Javy guest that calls `o2.fetch` (none can be built
+ * without an `o2` import), the JS work a real handler does before its fetch, which a replay
+ * re-runs, and the executor's own per-run setup (`WasiExecutor`'s pinned imports and sinks).
+ * A real Javy replay is this floor plus that work.
+ *
  * Pure: no platform import, so it runs unchanged on every tier.
  */
 
