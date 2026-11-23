@@ -1979,4 +1979,126 @@ describe('CAP-04 - one fetch service serves a guest and a runtime', () => {
     expect(refusals.length).toBe(2)
     expect(String(reply['reason'])).not.toContain(WILD_GRANTED)
   }, 60_000)
+
+  /** Every count a refusal must leave where it was, read before and after. */
+  function untouched(node: FabricNode, targets: readonly unknown[]): () => void {
+    const requests = server.requests.length
+    const targeted = targets.length
+    const entries = fetchEntries(node).length
+    return () => {
+      expect(server.requests.length, 'a request reached the hermetic server').toBe(requests)
+      expect(targets.length, 'the port was asked to connect').toBe(targeted)
+      expect(fetchEntries(node).length, 'a fetch entry reached the manifest').toBe(entries)
+    }
+  }
+
+  const notGranted = (node: FabricNode): string => `refused-by-node: network reach not granted on ${node.peerId}`
+
+  it('refuses every fetch of a runtime whose page attached no record, in the one not-granted text', async () => {
+    const { node, targets } = granting
+    const unchanged = untouched(node, targets)
+    const ask = await runtimeOn(node, undefined)
+    const reply = await ask({ op: 'fetch', request: fetchRequestBytes(`https://${REACH_HOST}/app`) })
+    unchanged()
+    expect(reply).toEqual({ v: 1, id: 1, ok: false, refusal: 'refused-by-node', reason: notGranted(node) })
+  }, 60_000)
+
+  it('refuses a runtime fetch that carries a label as malformed, at the codec, and sends nothing', async () => {
+    const { node, targets } = granting
+    const unchanged = untouched(node, targets)
+    const ask = await runtimeOn(node, sessionOf(node, appRecord(PUBLISHER_PRIV)))
+    for (const label of ['public', 'sovereign']) {
+      const reply = await ask({ op: 'fetch', request: fetchRequestBytes(`https://${REACH_HOST}/app`), label })
+      expect(reply).toMatchObject({ ok: false, refusal: 'malformed' })
+      expect(reply['reason']).toContain('fetch carries no field label')
+    }
+    unchanged()
+  }, 60_000)
+
+  it('opens no session for a record no pinned anchor signed: refused naming provenance, the log says why', async () => {
+    const { node } = granting
+    const record = appRecord(STRANGER_PRIV, { name: 'cap04-stranger' })
+    const opened = node.openReachSession(record)
+    expect(opened).toEqual({ ok: false, refusal: 'provenance', reason: notGranted(node) })
+    const line = node.reachLog.findLast((entry) => entry.startsWith(`reach refused (provenance) app=${appCid.toString()} `))
+    expect(line).toContain('untrusted-signer')
+  })
+
+  it('opens no session for a record that declares no network reach: refused naming that', async () => {
+    const { node } = granting
+    const record = signName(PUBLISHER_PRIV, { name: 'cap04-quiet', cid: appCid, version: 1, expiresAt: Date.now() + HOUR })
+    const opened = node.openReachSession(record)
+    expect(opened).toEqual({ ok: false, refusal: 'declares-no-reach', reason: notGranted(node) })
+    expect(node.reachLog.at(-1)).toMatch(new RegExp(`^reach refused \\(declares-no-reach\\) app=${appCid.toString()} `))
+  })
+
+  it('opens no session for a verified record no chain covers: refused not-granted, and the reach log holds which chain failed', async () => {
+    const { node } = granting
+    const record = appRecord(OTHER_PRIV, { name: 'cap04-other' })
+    const opened = node.openReachSession(record)
+    expect(opened).toEqual({ ok: false, refusal: 'not-granted', reason: notGranted(node) })
+    const line = node.reachLog.findLast((entry) => entry.startsWith(`reach refused (not-granted) module=${appCid.toString()} `))
+    expect(line).toContain(`chain 0: link 0 names publisher ${publisherKey}, not ${otherKey}`)
+  })
+
+  it('accepts an app record through the resolver provenance uses: a version below one a task already showed it is a rollback', async () => {
+    const { node } = granting
+    const moduleCid = await node.store.put(MODULE_FETCHES_ONCE)
+    const inputCid = await node.store.put(new Uint8Array([0xa0]) as Uint8Array<ArrayBuffer>)
+    const moduleRecord = signName(PUBLISHER_PRIV, {
+      name: 'cap04-shared-name',
+      cid: moduleCid,
+      version: 2,
+      expiresAt: Date.now() + HOUR,
+      wantsNetworkReach: true,
+      wantedHosts: DECLARED,
+    })
+    const outcome = await overRpc(node, { moduleCid, inputCid, partitionIndex: 0, partitionCount: 1, label: 'public', moduleRecord })
+    expect(outcome.ok, outcome.ok ? '' : outcome.reason).toBe(true)
+    const older = node.openReachSession(appRecord(PUBLISHER_PRIV, { name: 'cap04-shared-name', version: 1 }))
+    expect(older).toEqual({ ok: false, refusal: 'provenance', reason: notGranted(node) })
+    expect(node.reachLog.find((entry) => entry.startsWith('reach refused (provenance)') && entry.includes('rollback'))).toBeDefined()
+  }, 60_000)
+
+  it('stops a session at its record expiry: the first fetch lands, the one after the record expired leaves nothing', async () => {
+    const { node, targets } = granting
+    const expiresAt = Date.now() + 1_500
+    const ask = await runtimeOn(node, sessionOf(node, appRecord(PUBLISHER_PRIV, { name: 'cap04-short', expiresAt })))
+    const first = await ask({ op: 'fetch', request: fetchRequestBytes(`https://${REACH_HOST}/early`) })
+    expect(first).toMatchObject({ ok: true, response: { status: 200 } })
+    await new Promise((resolve) => setTimeout(resolve, Math.max(0, expiresAt - Date.now()) + 50))
+    const unchanged = untouched(node, targets)
+    const late = await ask({ op: 'fetch', request: fetchRequestBytes(`https://${REACH_HOST}/late`) })
+    unchanged()
+    expect(late).toMatchObject({ ok: false, refusal: 'refused-by-node', reason: notGranted(node) })
+    expect(node.reachLog.some((entry) => entry.includes(`the record expired at ${expiresAt}`))).toBe(true)
+  }, 60_000)
+
+  it('sends nothing for a session once its node has stopped, and opens none on a stopping node', async () => {
+    const stopping = await grantingNode('stopping', 0x97)
+    const session = sessionOf(stopping.node, appRecord(PUBLISHER_PRIV))
+    const unchanged = untouched(stopping.node, stopping.targets)
+    await stopping.node.stop()
+    const request = { url: `https://${REACH_HOST}/after-stop`, method: 'GET', headers: {}, body: new Uint8Array() }
+    expect(await session.fetch(request)).toEqual({ kind: 'refused', reason: `network reach not granted on ${stopping.node.peerId}` })
+    expect(stopping.node.openReachSession(appRecord(PUBLISHER_PRIV))).toEqual({
+      ok: false,
+      refusal: 'node-stopping',
+      reason: notGranted(stopping.node),
+    })
+    unchanged()
+  }, 60_000)
+
+  it('opens no session on a node that does not offer reach, naming why, as a task reads it', async () => {
+    const quiet = await startNode('no-grants', { trustAnchors: [publisherKey] })
+    const unsigned = await startNode('unsigned', { trustAnchors: 'runs-unsigned-artifacts', reachGrants: { operatorKey, chains: [] } })
+    for (const [node, why] of [[quiet, 'no-reach-grants'], [unsigned, 'unsigned-artifacts']] as const) {
+      const opened = node.openReachSession(appRecord(PUBLISHER_PRIV))
+      expect(opened.ok, why).toBe(false)
+      if (opened.ok) continue
+      expect(opened.refusal).toBe('reach-not-offered')
+      expect(opened.reason).toContain(`(${why}: `)
+      expect(node.reachLog.some((entry) => entry.includes(`why=${why}`)), why).toBe(true)
+    }
+  }, 60_000)
 })
