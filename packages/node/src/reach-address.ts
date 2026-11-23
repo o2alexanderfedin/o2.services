@@ -59,6 +59,7 @@ import { request as httpsRequest } from 'node:https'
 import type { IncomingHttpHeaders } from 'node:http'
 import { BlockList, isIP } from 'node:net'
 import { Readable } from 'node:stream'
+import { foldListedHost } from '@o2/net'
 import type { AddressPin, AddressPinner, FetchPort, PinnedAddress } from '@o2/net'
 
 /** One refused range: the CIDR and the name an operator line prints. */
@@ -95,6 +96,8 @@ export const NON_PUBLIC_RANGES: readonly NamedRange[] = [
   { cidr: '100::/64', name: 'discard' },
   { cidr: '2001::/23', name: 'IETF protocol assignments' },
   { cidr: '2001:db8::/32', name: 'documentation' },
+  // 47-REVIEW IN-04: RFC 9637's second IPv6 documentation range.
+  { cidr: '3fff::/20', name: 'documentation' },
   { cidr: '2002::/16', name: '6to4 (embedded IPv4 not checked)' },
   { cidr: 'fc00::/7', name: 'unique local' },
   { cidr: 'fe80::/10', name: 'link-local' },
@@ -104,8 +107,16 @@ export const NON_PUBLIC_RANGES: readonly NamedRange[] = [
 
 /** Thrown at start when an operator's address listing does not parse. A config error, named. */
 export class ReachAddressConfigError extends Error {
-  constructor(host: string, entry: string) {
-    super(`reachGrants.addresses[${JSON.stringify(host)}]: ${JSON.stringify(entry)} is not an IP address or CIDR range`)
+  /**
+   * `entry` is the address entry that does not parse, or (47-REVIEW WR-02) why the host key
+   * itself can never be looked up.
+   */
+  constructor(host: string, entry: string | { readonly reason: string }) {
+    super(
+      typeof entry === 'string'
+        ? `reachGrants.addresses[${JSON.stringify(host)}]: ${JSON.stringify(entry)} is not an IP address or CIDR range`
+        : `reachGrants.addresses[${JSON.stringify(host)}] ${entry.reason}`,
+    )
     this.name = 'ReachAddressConfigError'
   }
 }
@@ -178,7 +189,15 @@ export interface AddressPinnerOptions {
  */
 export function createAddressPinner(options: AddressPinnerOptions = {}): AddressPinner {
   const listed = new Map<string, readonly BlockList[]>()
-  for (const [host, entries] of Object.entries(options.addresses ?? {})) {
+  for (const [key, entries] of Object.entries(options.addresses ?? {})) {
+    // 47-REVIEW WR-02: the key folded to the host the pinner is asked for, by the decoder's own
+    // rule, so a programmatic listing that never passed the file decoder is held to it too.
+    const folded = foldListedHost(key)
+    if (!folded.ok) throw new ReachAddressConfigError(key, { reason: folded.reason })
+    const host = folded.host
+    if (listed.has(host)) {
+      throw new ReachAddressConfigError(key, { reason: `names ${JSON.stringify(host)}, which an earlier key already names` })
+    }
     listed.set(
       host,
       entries.map((entry) => {

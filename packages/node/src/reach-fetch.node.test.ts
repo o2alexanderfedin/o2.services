@@ -851,6 +851,33 @@ describe('47-GAPS A15 - the fetch service connects only to an address it checked
     expect(nonPublicRule('::ffff:127.0.0.1')).toBe('loopback 127.0.0.0/8')
   })
 
+  it('[47-REVIEW IN-04] classifies the RFC 9637 documentation range 3fff::/20 as not publicly routable', () => {
+    expect(nonPublicRule('3fff::1')).toBe('documentation 3fff::/20')
+    expect(nonPublicRule('3fff:0fff:ffff::1')).toBe('documentation 3fff::/20')
+    // Just outside the /20: public.
+    expect(nonPublicRule('3fff:1000::1')).toBeNull()
+  })
+
+  it('[47-REVIEW WR-02] folds a programmatic listing key to the host it pins, and refuses one no granted host can be', async () => {
+    const pin = createAddressPinner({
+      addresses: { 'API.Corp.Example.': ['203.0.113.10'] },
+      resolve: async () => [{ address: '93.184.216.34', family: 4 }],
+    })
+    // Pinned: the listed address is the only one allowed, so a public answer outside it is refused.
+    expect(await pin('api.corp.example')).toStrictEqual({
+      ok: false,
+      address: '93.184.216.34',
+      rule: 'not among the addresses the operator configured for api.corp.example',
+    })
+    expect(() => createAddressPinner({ addresses: { '*.corp.example': ['203.0.113.10'] } })).toThrow(
+      'reachGrants.addresses["*.corp.example"] is a wildcard; an address listing names exact hosts',
+    )
+    expect(() => createAddressPinner({ addresses: { 'fd00::1': ['fd00::1'] } })).toThrow(ReachAddressConfigError)
+    expect(() =>
+      createAddressPinner({ addresses: { 'api.corp.example': ['203.0.113.10'], 'API.corp.example': ['203.0.113.11'] } }),
+    ).toThrow(ReachAddressConfigError)
+  })
+
   it('refuses a malformed operator listing at construction, by name', () => {
     expect(() => createAddressPinner({ addresses: { [REACH_HOST]: ['10.0.0.0/33'] } })).toThrow(ReachAddressConfigError)
     expect(() => createAddressPinner({ addresses: { [REACH_HOST]: ['intranet'] } })).toThrow(ReachAddressConfigError)

@@ -398,7 +398,7 @@ export {
   signName,
 } from './naming.ts'
 export type { NameDelegation, NameRecord, ResolveFailure, ResolveResult } from './naming.ts'
-export { isCanonicalHostList } from './reach-hosts.ts'
+export { canonicalHostPatterns, describeHostListRefusal, isCanonicalHostList } from './reach-hosts.ts'
 // A guest's network reach - CAP-04. `@o2/aot`'s WASI executor (47-11) is the first
 // cross-package production caller of four of these functions - `buildFetchImports`,
 // `fetchRunVerdict`, `describeGuestFetchRefusal` and `answerFetch` - and runs a WASI guest's

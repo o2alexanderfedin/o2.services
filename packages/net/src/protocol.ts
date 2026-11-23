@@ -67,7 +67,9 @@ import {
   NotEncodableError,
   START_FAILURES,
   compareExtensionIds,
+  canonicalHostPatterns,
   decodeCanonical,
+  describeHostListRefusal,
   encodeCanonical,
   isCanonicalHostList,
   isStartBrowserLabel,
@@ -1259,6 +1261,10 @@ export type ReachGrantsFileFailure =
   | { readonly kind: 'bad-link'; readonly chain: number; readonly link: number }
   | { readonly kind: 'addresses-not-an-object' }
   | { readonly kind: 'bad-address-list'; readonly host: string }
+  /** 47-REVIEW WR-02: a key no granted host can be, so the pinner would never look it up. */
+  | { readonly kind: 'bad-address-host'; readonly host: string; readonly reason: string }
+  /** 47-REVIEW WR-02: two keys that fold to one host. Refused, never merged. */
+  | { readonly kind: 'duplicate-address-host'; readonly host: string; readonly folded: string }
 
 export type ReachGrantsFileResult =
   | { readonly ok: true; readonly grants: ReachGrantsFile }
@@ -1271,6 +1277,32 @@ function asJsonObject(value: unknown): { readonly [k: string]: unknown } | null 
   return typeof value === 'object' && value !== null && !Array.isArray(value)
     ? (value as { readonly [k: string]: unknown })
     : null
+}
+
+/** A listing key folded to the host the pinner looks up, or why no granted host can be it. */
+export type ListedHost = { readonly ok: true; readonly host: string } | { readonly ok: false; readonly reason: string }
+
+/**
+ * 47-REVIEW WR-02 - fold an operator's address-listing key to the form the pinner is asked for.
+ *
+ * The pinner is asked only for a host the grant check passed, and that is always a canonical
+ * name (`reach-hosts.ts`): lower-case ASCII, an A-label for an IDN, no trailing dot, never an IP
+ * literal and never a wildcard. A key in any other form is never looked up, so the host it meant
+ * to pin may resolve to any public address. So the key is folded (lower case, one trailing dot
+ * dropped; unlike a signed host list, the listing is the operator's own and unsigned, so folding
+ * changes no signature) and then must be a canonical, non-wildcard name. Anything else is refused
+ * by name. Used by the file decoder and by the Node tier's pinner, so a programmatic listing is
+ * held to the same rule.
+ */
+export function foldListedHost(key: string): ListedHost {
+  const lower = key.toLowerCase()
+  const host = lower.endsWith('.') ? lower.slice(0, -1) : lower
+  if (host.startsWith('*.')) return { ok: false, reason: 'is a wildcard; an address listing names exact hosts' }
+  const canonical = canonicalHostPatterns([host])
+  if (!canonical.ok) {
+    return { ok: false, reason: `is not a host an address listing can name: ${describeHostListRefusal(canonical.refusal)}` }
+  }
+  return { ok: true, host }
 }
 
 /** Decode a reach-grants file. See {@link ReachGrantsFile}. */
@@ -1321,7 +1353,12 @@ export function decodeReachGrantsFile(text: string): ReachGrantsFileResult {
     if (!Array.isArray(entries) || !entries.every((entry) => typeof entry === 'string')) {
       return refuse({ kind: 'bad-address-list', host })
     }
-    Object.defineProperty(addresses, host, { value: [...entries], enumerable: true })
+    const folded = foldListedHost(host)
+    if (!folded.ok) return refuse({ kind: 'bad-address-host', host, reason: folded.reason })
+    if (Object.prototype.hasOwnProperty.call(addresses, folded.host)) {
+      return refuse({ kind: 'duplicate-address-host', host, folded: folded.host })
+    }
+    Object.defineProperty(addresses, folded.host, { value: [...entries], enumerable: true })
   }
   return { ok: true, grants: { operatorKey, chains, addresses } }
 }
@@ -1349,6 +1386,10 @@ export function describeReachGrantsFileFailure(failure: ReachGrantsFileFailure):
       return 'addresses is not an object of host to address list'
     case 'bad-address-list':
       return `addresses[${JSON.stringify(failure.host)}] is not an array of strings`
+    case 'bad-address-host':
+      return `addresses[${JSON.stringify(failure.host)}] ${failure.reason}`
+    case 'duplicate-address-host':
+      return `addresses[${JSON.stringify(failure.host)}] names ${JSON.stringify(failure.folded)}, which an earlier key already names`
   }
 }
 

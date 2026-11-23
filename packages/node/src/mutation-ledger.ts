@@ -5525,6 +5525,55 @@ export const MUTATIONS: readonly Mutation[] = [
     project: 'node',
   },
   {
+    id: 'WR02a',
+    why:
+      '47-REVIEW WR-02: the pinner looks a listing up by the canonical host the grant check passed. ' +
+      'A key in any other form (a wildcard, an IP literal, a U-label) is never looked up, so the ' +
+      'host it meant to pin may resolve to any public address, and the node starts with no word.',
+    file: 'packages/net/src/protocol.ts',
+    find: "    if (!folded.ok) return refuse({ kind: 'bad-address-host', host, reason: folded.reason })",
+    replace: "    if (false as boolean) return refuse({ kind: 'bad-address-host', host, reason: 'x' })",
+    caughtBy: ['packages/net/src/protocol.test.ts'],
+    // Observed by hand 2026-11-23: EXIT=1, `Tests  1 failed | 41 passed (42)`, `expected
+    // '*.corp.example: decoded' to be '*.corp.example: bad-address-host'`. The same plant read
+    // alone in the agents lane (`agent-handshake.node.test.ts -t "exits 2 naming"`): EXIT=1,
+    // `expected 'started' to match /exited early with 2/`. Restored; `cmp` exit 0.
+    signature: '[47-REVIEW WR-02] folds each listing key to the form the pinner looks up, and refuses a key no granted host can be',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
+  {
+    id: 'WR02b',
+    why:
+      '47-REVIEW WR-02: a programmatic `reachGrants.addresses` never passes the file decoder. ' +
+      'Kept unfolded in the pinner, `API.Corp.Example.` pins nothing and the host resolves to any ' +
+      'public address.',
+    file: 'packages/node/src/reach-address.ts',
+    find: '    const host = folded.host',
+    replace: '    const host = key',
+    caughtBy: ['packages/node/src/reach-fetch.node.test.ts'],
+    // Observed by hand 2026-11-23: EXIT=1, `Tests  1 failed | 65 passed (66)`, `expected { ok:
+    // true, target: { …(2) } } to strictly equal { ok: false, …(2) }`. Restored; `cmp` exit 0.
+    signature: '[47-REVIEW WR-02] folds a programmatic listing key to the host it pins, and refuses one no granted host can be',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
+  {
+    id: 'IN04a',
+    why:
+      '47-REVIEW IN-04: `3fff::/20` is RFC 9637 documentation space, not publicly routable. ' +
+      'Missing from the table, an unlisted granted name resolving into it would be connected to.',
+    file: 'packages/node/src/reach-address.ts',
+    find: "  { cidr: '3fff::/20', name: 'documentation' },\n",
+    replace: '',
+    caughtBy: ['packages/node/src/reach-fetch.node.test.ts'],
+    // Observed by hand 2026-11-23: EXIT=1, `Tests  1 failed | 65 passed (66)`, `expected null to
+    // be 'documentation 3fff::/20'`. Restored; `cmp` exit 0.
+    signature: '[47-REVIEW IN-04] classifies the RFC 9637 documentation range 3fff::/20 as not publicly routable',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
+  {
     id: 'CR01a',
     why:
       '47-REVIEW CR-01: a host runtime that can `block.get` a sovereign CID reads the owner\'s ' +

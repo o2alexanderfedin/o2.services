@@ -966,6 +966,34 @@ describe('CAP-04 - a reach-grants file is decoded by the wire\'s own delegation 
     expect((failureOf('{') as { kind: string }).kind).toBe('not-json')
   })
 
+  it('[47-REVIEW WR-02] folds each listing key to the form the pinner looks up, and refuses a key no granted host can be', () => {
+    const keysOf = (addresses: { readonly [k: string]: unknown }): readonly string[] | ReachGrantsFileFailure => {
+      const decoded = decodeReachGrantsFile(fileOf({ ...valid, addresses }))
+      return decoded.ok ? Object.keys(decoded.grants.addresses ?? {}) : decoded.failure
+    }
+    // Folded: lower case, and one trailing dot, so the key is the `URL.hostname` the pinner reads.
+    expect(keysOf({ 'API.Corp.Example': ['203.0.113.10'] })).toStrictEqual(['api.corp.example'])
+    expect(keysOf({ 'api.corp.example.': ['203.0.113.10'] })).toStrictEqual(['api.corp.example'])
+    const folded = decodeReachGrantsFile(fileOf({ ...valid, addresses: { 'API.corp.example.': ['203.0.113.10'] } }))
+    expect(folded.ok && folded.grants.addresses?.['api.corp.example']).toStrictEqual(['203.0.113.10'])
+    // Refused, by name: a key the grant check never passes to the pinner would silently widen
+    // that host to "any public address".
+    for (const key of ['*.corp.example', 'ünicode.example', 'fd00::1', '[fd00::1]', '203.0.113.10', 'localhost', 'api..example', 'a.example..']) {
+      const failure = keysOf({ [key]: ['203.0.113.10'] })
+      expect(Array.isArray(failure) ? `${key}: decoded` : `${key}: ${(failure as ReachGrantsFileFailure).kind}`).toBe(`${key}: bad-address-host`)
+    }
+    // Two keys that fold to one host are refused, never merged.
+    expect(keysOf({ 'api.corp.example': ['203.0.113.10'], 'API.corp.example.': ['198.51.100.1'] })).toStrictEqual({
+      kind: 'duplicate-address-host',
+      host: 'API.corp.example.',
+      folded: 'api.corp.example',
+    })
+    const wild = keysOf({ '*.corp.example': ['203.0.113.10'] }) as ReachGrantsFileFailure
+    expect(describeReachGrantsFileFailure(wild)).toBe(
+      'addresses["*.corp.example"] is a wildcard; an address listing names exact hosts',
+    )
+  })
+
   it('agrees with the wire about every link edit: refused in a frame exactly when refused in the file', () => {
     const edits: readonly [string, (one: { [k: string]: unknown }) => void][] = [
       ['unedited', () => {}],
