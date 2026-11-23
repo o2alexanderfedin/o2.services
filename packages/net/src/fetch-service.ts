@@ -395,7 +395,14 @@ export class FetchService {
       const reader = response.body?.getReader()
       if (reader !== undefined) {
         for (;;) {
-          const { done, value } = await reader.read()
+          // 47-REVIEW WR-05: raced against the port call's signal too, so a body that stalls on a
+          // port ignoring `init.signal` cannot hold a task (or a host-runtime session, which has
+          // no task deadline) past the timeout. The cancel is not awaited: such a port's stream
+          // may not settle a cancel either.
+          const { done, value } = await untilAborted(reader.read(), signal).catch((cause: unknown) => {
+            void reader.cancel().catch(() => {})
+            throw cause
+          })
           if (done) break
           total += value.byteLength
           // Inclusive limit: exactly the cap is delivered, one byte more is not, and the read

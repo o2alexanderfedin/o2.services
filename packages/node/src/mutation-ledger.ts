@@ -5574,6 +5574,22 @@ export const MUTATIONS: readonly Mutation[] = [
     project: 'node',
   },
   {
+    id: 'WR05a',
+    why:
+      '47-REVIEW WR-05: the body read is the second wait on a port. Unraced, a port that ignores ' +
+      '`init.signal` and stalls its body holds the fetch with no bound, and a host-runtime session ' +
+      'has no task deadline behind it.',
+    file: 'packages/net/src/fetch-service.ts',
+    find: 'await untilAborted(reader.read(), signal).catch(',
+    replace: 'await reader.read().catch(',
+    caughtBy: ['packages/net/src/fetch-service.test.ts'],
+    // Observed by hand 2026-11-23: EXIT=1, `Tests  1 failed | 32 passed (33)`, `Error: Test timed
+    // out in 2000ms.` on this case. Restored by the surgical inverse; `cmp` exit 0.
+    signature: '[47-REVIEW WR-05] a port whose body stalls and ignores the signal still cannot hold the task past its timeout',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
+  {
     id: 'CR01a',
     why:
       '47-REVIEW CR-01: a host runtime that can `block.get` a sovereign CID reads the owner\'s ' +

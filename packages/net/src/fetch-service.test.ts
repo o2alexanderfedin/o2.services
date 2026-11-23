@@ -329,6 +329,26 @@ describe('CAP-04 - every request is checked before it leaves', () => {
       expect(await fetch.fetch(get(`https://${HOST}/hold`), scope())).toEqual({ kind: 'response', response: { error: 'timeout' } })
     })
 
+    it('[47-REVIEW WR-05] a port whose body stalls and ignores the signal still cannot hold the task past its timeout', async () => {
+      // Headers arrive, one byte of body, then nothing: the body never ends and nothing in the
+      // stream listens to `init.signal`.
+      const { port } = recordingPort(
+        () =>
+          Promise.resolve(
+            new Response(
+              new ReadableStream<Uint8Array>({
+                start(controller) {
+                  controller.enqueue(new Uint8Array([0x61]))
+                },
+                pull: () => new Promise<void>(() => {}),
+              }),
+            ),
+          ),
+      )
+      const { fetch } = service({ port, timeoutMs: 20 })
+      expect(await fetch.fetch(get(`https://${HOST}/drip`), scope())).toEqual({ kind: 'response', response: { error: 'timeout' } })
+    }, 2_000)
+
     it('sends redirect: error, credentials: omit and a signal on every request', async () => {
       const { port, calls } = recordingPort()
       const { fetch } = service({ port })
