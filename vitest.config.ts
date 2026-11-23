@@ -1244,8 +1244,19 @@ const NODE_MEASUREMENT = {
    * base figure is derived, not listed: 254 less these two is 252, which is 47-12's reading above
    * (the `agents` project's 31 are unchanged). `tests` stays at 4055 for the reason 47-01 gives
    * above.
+   *
+   * ## 2026-11-23 (Phase 47, plan 23, the gate): 282 -> 286, four arrivals nobody recorded
+   *
+   * Re-derived by two routes that share no code, and the lists diffed: `npx vitest list
+   * --project node --filesOnly` (255) plus `--project agents` (31), sorted, against `git ls-files
+   * 'packages/*'` spec files minus the `.browser`, `.e2e` and `.perf` suffixes (286). `diff` of the
+   * two lists is empty. The four files that arrived after 47-14 without moving this field:
+   * `reach-feature-callers.node.test.ts` (47-18, `a32c21f0`), `agent-lane-census.node.test.ts`
+   * (47-GAPS A14, `4a4e1abd`), `child-teardown.node.test.ts` (A22, `f509c732`) and
+   * `worker-thread-fetch.node.test.ts` (A17, `4bfa4324`). Confirmed by the full node lane of the
+   * same day, `Test Files 251 passed | 4 skipped (255)`, EXIT=0, read directly.
    */
-  files: 282,
+  files: 286,
   tests: 4055,
   /**
    * Sum of the per-file costs the table below records, over **every** file of **both**
@@ -1323,7 +1334,19 @@ const NODE_MEASUREMENT = {
    * `packages/net/src/host-runtime-protocol.test.ts`, is a unit file (700, 768 and 730 ms by the
    * same instrument) and is not listed.
    */
-  sumOfFileSpansMs: 2_455_005,
+  /**
+   * **2 455 005 -> 2 578 621 on 2026-11-23 (Phase 47, plan 23, the gate), a SEVENTH contribution
+   * stated as such.** Nine listed rows were retaken and eight files were added, each the median of
+   * three solo runs by the module-lifecycle instrument; see each row's dated note. The retaken rows
+   * move the listed total by +65 922 (`reach-fetch` +21 803, `app-endpoint` +17 498,
+   * `agent-handshake` +4 639, `fabric-node` +2 355, `host-runtime` +1 897, `identity-store`
+   * +9 742, `fs-blockstore` +3 952, `hosted-identity` +3 749, `one-crypto-implementation` +287)
+   * and the added rows by +57 694, so the listed total and this field move by the same 123 616
+   * and the slack over the listed rows does not change. **This is a blend of runs**, which the
+   * procedure below forbids inside one project; it is the same blend 47-03 and 47-14 made, stated
+   * here so nobody reads this field as one run. A whole-project retake was not done.
+   */
+  sumOfFileSpansMs: 2_578_621,
   /**
    * What `--reporter=json` alone said the same two runs summed to: 979 703 ms for the
    * `node` project plus **343 313** ms for the eleven `aot` files as the `aot` run's own
@@ -1825,8 +1848,21 @@ const NODE_MEASUREMENT = {
    * files and before the row, and reads one fewer with the row in place. Retaken after the
    * plan's last cases landed (22 cases): 798, 783 and 781 ms by the same instrument, vitest
    * `Duration` 964, 945 and 947 ms, still under the cut.
+   *
+   * **`unitFiles` 196 -> 189 on 2026-11-23 (Phase 47, plan 23, the gate).** Two moves, both read
+   * off collection. (1) `files` 282 -> 286 (the four arrivals in that note; all four are under
+   * the cut or unlisted, so all four were unit files): 286 less the 86 listed rows at or above the
+   * cut is 200, which is what `O2_UNIT_ONLY=1 npx vitest list --filesOnly` read before this
+   * plan's table edit, 199 in `node` plus 1 in `agents` (`identity-at-rest.node.test.ts`).
+   * (2) Eleven files cross the cut by solo measurement (see their `MEASURED_NODE_SPANS` notes):
+   * eight were unlisted (`worker.test.ts`, `keychain-dek`, `hosted-seed-sealed`,
+   * `git-flow-rules`, `hosted-keychain-dek`, `relayed-budget`, `hosted-enrolment`,
+   * `agent-lane-census`) and three were listed below the cut (`identity-store`,
+   * `fs-blockstore`, `hosted-identity`). So `excludedInNode` moves 86 -> 97 and `286 - 97 =
+   * 189`; the same command reads 188 in `node` plus 1 in `agents` with the edit in place, and
+   * the sorted diff against the earlier list is exactly those eleven paths.
    */
-  unitFiles: 196,
+  unitFiles: 189,
   unitTests: 3280,
   // 10.24 s against the 2026-08-25 layer's 6.95 s, on the same contended host as the
   // run above and for the same reason — a fast loop is where a foreign core shows most.
@@ -2366,23 +2402,21 @@ const MEASURED_NODE_SPANS: readonly (readonly [string, number])[] = [
   ['packages/node/src/bench-attestation.node.test.ts', 31_534],
   ['packages/node/src/peer-dial.node.test.ts', 31_141],
   ['packages/node/src/coverage-agents.node.test.ts', 30_706],
-  ['packages/node/src/late-combine.node.test.ts', 24_187],
-  ['tools/aot/cross-machine.node.test.ts', 23_678],
-  ['packages/node/src/orphan-leash.node.test.ts', 20_845],
-  ['packages/node/src/signed-artifact.node.test.ts', 19_818],
-  ['packages/browser/src/colouring-surface.node.test.ts', 19_744],
-  ['packages/node/src/two-process.node.test.ts', 18_726],
-  ['packages/node/src/sovereignty-placement.node.test.ts', 17_810],
-  ['packages/node/src/admission.node.test.ts', 17_045],
-  ['packages/node/src/agent-handshake.node.test.ts', 16_724],
-  ['packages/node/src/certificate-verification.node.test.ts', 16_577],
-  ['packages/node/src/speculation-agents.node.test.ts', 15_972],
-  ['packages/node/src/peer-gate.node.test.ts', 13_604],
-  ['packages/node/src/dht-registration.node.test.ts', 13_363],
-  ['packages/node/src/enrolment-residual.node.test.ts', 13_344],
-  ['packages/node/src/transport-bounds.node.test.ts', 13_231],
-  ['packages/node/src/churn-agents.node.test.ts', 12_552],
-  ['packages/node/src/owner-domain-agents.node.test.ts', 12_482],
+  // Added 2026-11-22 (Phase 47, plan 12, CAP-04). The file was a unit file (47-01, about 530 ms)
+  // until this plan added two real-node blocks: a provider and four enrolling `FabricNode`s,
+  // and the production pinned port against the loopback harness. vitest `Duration`, five solo
+  // runs back to back: 3 190, 6 610, 8 120, 8 270 and 9 920 ms, recorded at the median. Machine
+  // load averages 18 to 19 on 32 cores throughout (another project's processes), `real` 4.23 to
+  // 10.92 s at `(user+sys)/real` 1.31 down to 0.55, so the spread is the host, not the file.
+  // Even the quietest reading clears `SLOW_CUTOFF_MS` threefold.
+  // Retaken 2026-11-23 (Phase 47, plan 23, the gate): 8 120 -> 29 923 ms. Module-lifecycle
+  // instrument (`prepare + collect + setup + duration` off `TestModule.diagnostic()`), three solo
+  // runs back to back on a 32-core host, recorded at the median; 27 510, 29 923 and 32 043 ms.
+  // 1-minute load 18.1 to 25.9 (load/core 0.57 to 0.81), `real` 28.78, 31.20 and 33.50 s at
+  // `(user+sys)/real` 1.13, 1.12 and 1.13. The full node lane of the same day read 53 924 ms at
+  // load 17.7 to 44.4. 47-13, 47-16 and 47-19 added real-node blocks (success criteria 1 and 2, the
+  // one-service block) after the 8 120 ms row was taken, and each recorded it stale.
+  ['packages/node/src/reach-fetch.node.test.ts', 29_923],
   // Added 2026-11-20 (Phase 47, plan 03, APP-01). Module-lifecycle instrument
   // (`prepare + collect + setup + duration` off `TestModule.diagnostic()`), three solo runs on
   // a 32-core host: 12 302, 11 514 and 12 480 ms, recorded at the median. 1-minute load 14.04
@@ -2392,42 +2426,141 @@ const MEASURED_NODE_SPANS: readonly (readonly [string, number])[] = [
   // RPC timeout on purpose, so the cost is real-node wall clock rather than CPU. A second
   // reader (vitest `Duration`, three solo runs at load/core about 0.2) gave 11 210, 11 370 and
   // 11 500 ms. Either way it clears `SLOW_CUTOFF_MS` about elevenfold.
-  ['packages/node/src/app-endpoint.node.test.ts', 12_302],
+  // Retaken 2026-11-23 (Phase 47, plan 23, the gate): 12 302 -> 29 800 ms. Module-lifecycle
+  // instrument (`prepare + collect + setup + duration` off `TestModule.diagnostic()`), three solo
+  // runs back to back on a 32-core host, recorded at the median; 29 032, 31 722 and 29 800 ms.
+  // 1-minute load 18.8 to 25.9, `real` 30.32, 33.52 and 31.20 s at `(user+sys)/real` 0.40, 0.48 and
+  // 0.42, so most of it is waiting (bounded drains and timeouts), not CPU. The full node lane read
+  // 35 400 ms. 47-GAPS A5, A6, B10 and B11 (47-24) added cases after the 12 302 ms row; this
+  // replaces it.
+  ['packages/node/src/app-endpoint.node.test.ts', 29_800],
+  ['packages/node/src/late-combine.node.test.ts', 24_187],
+  ['tools/aot/cross-machine.node.test.ts', 23_678],
+  // Retaken 2026-11-23 (Phase 47, plan 23, the gate): 16 724 -> 21 363 ms. Module-lifecycle
+  // instrument (`prepare + collect + setup + duration` off `TestModule.diagnostic()`), three solo
+  // runs back to back on a 32-core host, recorded at the median; 20 367, 21 363 and 27 647 ms, in
+  // `--project agents` (the file's lane since 47-GAPS A14). 1-minute load 19.1 to 28.0, `real`
+  // 21.59, 22.82 and 28.80 s at `(user+sys)/real` 1.40, 1.39 and 1.30. 47-18 added three cases that
+  // start several agents after the 16 724 ms row.
+  ['packages/node/src/agent-handshake.node.test.ts', 21_363],
+  ['packages/node/src/orphan-leash.node.test.ts', 20_845],
+  ['packages/node/src/signed-artifact.node.test.ts', 19_818],
+  ['packages/browser/src/colouring-surface.node.test.ts', 19_744],
+  ['packages/node/src/two-process.node.test.ts', 18_726],
+  ['packages/node/src/sovereignty-placement.node.test.ts', 17_810],
+  ['packages/node/src/admission.node.test.ts', 17_045],
+  ['packages/node/src/certificate-verification.node.test.ts', 16_577],
+  ['packages/node/src/speculation-agents.node.test.ts', 15_972],
+  ['packages/node/src/peer-gate.node.test.ts', 13_604],
+  ['packages/node/src/dht-registration.node.test.ts', 13_363],
+  ['packages/node/src/enrolment-residual.node.test.ts', 13_344],
+  ['packages/node/src/transport-bounds.node.test.ts', 13_231],
+  ['packages/node/src/churn-agents.node.test.ts', 12_552],
+  ['packages/node/src/owner-domain-agents.node.test.ts', 12_482],
+  // Added 2026-11-23 (Phase 47, plan 23, the gate). Unlisted, so it was in `test:unit`, and it read
+  // above the cut in the full node lane and in a shared 19-file invocation, so it was re-read
+  // alone. Module-lifecycle instrument (`prepare + collect + setup + duration` off
+  // `TestModule.diagnostic()`), three solo runs back to back on a 32-core host, recorded at the
+  // median; 13 052, 12 459 and 11 865 ms. 1-minute load 17.5 to 26.8, `real` 13.13 to 14.60 s at
+  // `(user+sys)/real` about 1.08. Not edited in Phase 47 unless a note above says so; why it is
+  // slow was not looked into.
+  ['packages/cloudflare/src/worker.test.ts', 12_459],
   ['packages/node/src/provider-expiry.node.test.ts', 11_750],
   ['packages/node/src/bench-process-ladder.node.test.ts', 11_708],
+  // Added 2026-11-23 (Phase 47, plan 23, the gate). Unlisted, so it was in `test:unit`, and it read
+  // above the cut in the full node lane and in a shared 19-file invocation, so it was re-read
+  // alone. Module-lifecycle instrument (`prepare + collect + setup + duration` off
+  // `TestModule.diagnostic()`), three solo runs back to back on a 32-core host, recorded at the
+  // median; 13 017, 11 352 and 11 318 ms. 1-minute load 17.9 to 26.0, `real` 12.90 to 14.85 s at
+  // `(user+sys)/real` about 0.55. Not edited in Phase 47 unless a note above says so; why it is
+  // slow was not looked into.
+  ['packages/node/src/keychain-dek.node.test.ts', 11_352],
+  // Added 2026-11-23 (Phase 47, plan 23, the gate). Unlisted, so it was in `test:unit`, and it read
+  // above the cut in the full node lane and in a shared 19-file invocation, so it was re-read
+  // alone. Module-lifecycle instrument (`prepare + collect + setup + duration` off
+  // `TestModule.diagnostic()`), three solo runs back to back on a 32-core host, recorded at the
+  // median; 10 905, 11 190 and 11 640 ms. 1-minute load 17.5 to 26.8, `real` 13.02 to 14.12 s at
+  // `(user+sys)/real` about 0.96. Not edited in Phase 47 unless a note above says so; why it is
+  // slow was not looked into.
+  ['packages/cloudflare/src/hosted-seed-sealed.node.test.ts', 11_190],
+  // Added 2026-11-23 (Phase 47, plan 23, the gate). Unlisted, so it was in `test:unit`, and it read
+  // above the cut in the full node lane and in a shared 19-file invocation, so it was re-read
+  // alone. Module-lifecycle instrument (`prepare + collect + setup + duration` off
+  // `TestModule.diagnostic()`), three solo runs back to back on a 32-core host, recorded at the
+  // median; 13 854, 7 007 and 10 979 ms. 1-minute load 17.8 to 22.7, `real` 8.13 to 15.14 s at
+  // `(user+sys)/real` 0.23 to 0.30, so it waits (it runs `git` and the hook in fake roots) and its
+  // spread is the host's disk, not the file. Not edited in Phase 47 unless a note above says so;
+  // why it is slow was not looked into.
+  ['packages/node/src/git-flow-rules.node.test.ts', 10_979],
+  // Retaken 2026-11-23 (Phase 47, plan 23, the gate): 8 107 -> 10 462 ms. Module-lifecycle
+  // instrument (`prepare + collect + setup + duration` off `TestModule.diagnostic()`), three solo
+  // runs back to back on a 32-core host, recorded at the median; 9 746, 15 321 and 10 462 ms.
+  // 1-minute load 18.8 to 28.3, `real` 11.05, 17.11 and 11.74 s at `(user+sys)/real` 1.45, 1.19 and
+  // 1.36. The full node lane read 24 391 ms. 47-17 added a five-node case after the 8 107 ms row.
+  ['packages/node/src/fabric-node.node.test.ts', 10_462],
+  // Retaken 2026-11-23 (Phase 47, plan 23, the gate): 495 -> 10 237 ms. Module-lifecycle instrument
+  // (`prepare + collect + setup + duration` off `TestModule.diagnostic()`), three solo runs back to
+  // back on a 32-core host, recorded at the median; 10 086, 10 387 and 10 237 ms. 1-minute load
+  // 17.2 to 18.6, `real` 11.42 to 11.63 s at `(user+sys)/real` 1.10. **It crosses the cut: the row
+  // read 495 ms**, so the file was in `test:unit`. Its `(user+sys)/real` near 1 says it is CPU, not
+  // waiting; this file was not edited in Phase 47, and why it got slower was not looked into.
+  ['packages/node/src/identity-store.node.test.ts', 10_237],
   ['packages/node/src/trust-anchors.node.test.ts', 9_189],
   ['packages/node/src/capability-dispatch.node.test.ts', 9_091],
   ['packages/node/src/result-signature.node.test.ts', 9_043],
   ['packages/node/src/switch-observation.node.test.ts', 8_957],
   ['packages/node/src/aot-dispatch.node.test.ts', 8_873],
-  // Added 2026-11-22 (Phase 47, plan 12, CAP-04). The file was a unit file (47-01, about 530 ms)
-  // until this plan added two real-node blocks: a provider and four enrolling `FabricNode`s,
-  // and the production pinned port against the loopback harness. vitest `Duration`, five solo
-  // runs back to back: 3 190, 6 610, 8 120, 8 270 and 9 920 ms, recorded at the median. Machine
-  // load averages 18 to 19 on 32 cores throughout (another project's processes), `real` 4.23 to
-  // 10.92 s at `(user+sys)/real` 1.31 down to 0.55, so the spread is the host, not the file.
-  // Even the quietest reading clears `SLOW_CUTOFF_MS` threefold.
-  ['packages/node/src/reach-fetch.node.test.ts', 8_120],
-  ['packages/node/src/fabric-node.node.test.ts', 8_107],
   ['packages/node/src/reservation-exhaustion.node.test.ts', 7_459],
   ['packages/node/src/sovereign-aggregation.node.test.ts', 7_231],
   ['tools/aot/cli.node.test.ts', 6_385],
   ['packages/node/src/duty-cycle.node.test.ts', 6_327],
   ['packages/node/src/bench-fabric.node.test.ts', 5_931],
-  ['packages/node/src/peer-verifier.node.test.ts', 5_446],
-  ['packages/node/src/discover-arm.node.test.ts', 5_031],
-  ['packages/libp2p/src/certificate-renewal-loop.test.ts', 4_766],
-  ['packages/node/src/checkpoint-agents.node.test.ts', 4_633],
-  ['tools/aot/docker-gate.node.test.ts', 4_330],
   // Added 2026-11-22 (Phase 47, plan 14, APP-02). Module-lifecycle instrument (`prepare + collect
   // + setup + duration` off `TestModule.diagnostic()`), three solo runs on a 32-core host: 4 001,
   // 3 889 and 3 908 ms, recorded at the median. 1-minute load 17.81 to 18.51 across them (load/core
   // about 0.57), `real` 5.16, 5.13 and 5.13 s at `(user+sys)/real` 1.07 each. The file starts two
   // real `FabricNode`s per real-node case, one of them an enrolment provider, so it clears
   // `SLOW_CUTOFF_MS` about fourfold.
-  ['packages/node/src/host-runtime.node.test.ts', 3_908],
+  // Retaken 2026-11-23 (Phase 47, plan 23, the gate): 3 908 -> 5 805 ms. Module-lifecycle
+  // instrument (`prepare + collect + setup + duration` off `TestModule.diagnostic()`), three solo
+  // runs back to back on a 32-core host, recorded at the median; 5 292, 6 262 and 5 805 ms.
+  // 1-minute load 19.0 to 28.3, `real` 6.59, 7.47 and 7.03 s. The full node lane read 7 906 ms.
+  // 47-24 made every teardown here run a stop drain after the 3 908 ms row.
+  ['packages/node/src/host-runtime.node.test.ts', 5_805],
+  ['packages/node/src/peer-verifier.node.test.ts', 5_446],
+  ['packages/node/src/discover-arm.node.test.ts', 5_031],
+  // Added 2026-11-23 (Phase 47, plan 23, the gate). Unlisted, so it was in `test:unit`, and it read
+  // above the cut in the full node lane and in a shared 19-file invocation, so it was re-read
+  // alone. Module-lifecycle instrument (`prepare + collect + setup + duration` off
+  // `TestModule.diagnostic()`), three solo runs back to back on a 32-core host, recorded at the
+  // median; 4 850, 7 656 and 4 825 ms. 1-minute load 18.2 to 23.8, `real` 6.13 to 9.00 s. Not
+  // edited in Phase 47 unless a note above says so; why it is slow was not looked into.
+  ['packages/cloudflare/src/hosted-keychain-dek.node.test.ts', 4_850],
+  ['packages/libp2p/src/certificate-renewal-loop.test.ts', 4_766],
+  ['packages/node/src/checkpoint-agents.node.test.ts', 4_633],
+  // Retaken 2026-11-23 (Phase 47, plan 23, the gate): 506 -> 4 458 ms. Module-lifecycle instrument
+  // (`prepare + collect + setup + duration` off `TestModule.diagnostic()`), three solo runs back to
+  // back on a 32-core host, recorded at the median; 3 325, 4 693 and 4 458 ms. 1-minute load 17.1
+  // to 18.5, `real` 4.65 to 5.82 s. **It crosses the cut: the row read 506 ms.** 47-GAPS A14
+  // (`794ec196`) measured two Argon2id seals as 87% of a 5.6 s lane case, which is consistent with
+  // this reading.
+  ['packages/node/src/fs-blockstore.node.test.ts', 4_458],
+  ['tools/aot/docker-gate.node.test.ts', 4_330],
+  // Retaken 2026-11-23 (Phase 47, plan 23, the gate): 468 -> 4 217 ms. Module-lifecycle instrument
+  // (`prepare + collect + setup + duration` off `TestModule.diagnostic()`), three solo runs back to
+  // back on a 32-core host, recorded at the median; 4 385, 4 107 and 4 217 ms. 1-minute load 17.2
+  // to 18.6, `real` 5.36 to 5.61 s at `(user+sys)/real` about 1.16. **It crosses the cut: the row
+  // read 468 ms.** Not edited in Phase 47; the cause was not looked into.
+  ['packages/cloudflare/src/hosted-identity.test.ts', 4_217],
   ['packages/node/src/node-records.node.test.ts', 3_823],
   ['packages/core/src/sealed-secret.test.ts', 3_576],
+  // Added 2026-11-23 (Phase 47, plan 23, the gate). Unlisted, so it was in `test:unit`, and it read
+  // above the cut in the full node lane and in a shared 19-file invocation, so it was re-read
+  // alone. Module-lifecycle instrument (`prepare + collect + setup + duration` off
+  // `TestModule.diagnostic()`), three solo runs back to back on a 32-core host, recorded at the
+  // median; 3 952, 3 368 and 3 532 ms. 1-minute load 18.2 to 22.7, `real` 4.55 to 5.28 s. Not
+  // edited in Phase 47 unless a note above says so; why it is slow was not looked into.
+  ['packages/node/src/relayed-budget.node.test.ts', 3_532],
   ['packages/node/src/reachability-guard.node.test.ts', 3_483],
   ['packages/node/src/execution-deadline.node.test.ts', 3_359],
   // Added 2026-09-13 (Phase 33, plan 03). Measured solo, `tests` phase only, on a host its
@@ -2452,6 +2585,13 @@ const MEASURED_NODE_SPANS: readonly (readonly [string, number])[] = [
   ['packages/node/src/node-enrollment.node.test.ts', 2_705],
   ['packages/demo/src/kernel.test.ts', 2_623],
   ['packages/node/src/named-refusal.node.test.ts', 2_201],
+  // Added 2026-11-23 (Phase 47, plan 23, the gate). Unlisted, so it was in `test:unit`, and it read
+  // above the cut in the full node lane and in a shared 19-file invocation, so it was re-read
+  // alone. Module-lifecycle instrument (`prepare + collect + setup + duration` off
+  // `TestModule.diagnostic()`), three solo runs back to back on a 32-core host, recorded at the
+  // median; 3 752, 1 852 and 2 100 ms. 1-minute load 17.7 to 21.5, `real` 3.14 to 5.29 s. Not
+  // edited in Phase 47 unless a note above says so; why it is slow was not looked into.
+  ['packages/cloudflare/src/hosted-enrolment.test.ts', 2_100],
   ['packages/node/src/relaying.node.test.ts', 2_025],
   ['packages/node/src/sovereign-block-refusal.node.test.ts', 1_981],
   ['packages/node/src/opt-in-only-sources.node.test.ts', 1_968],
@@ -2484,6 +2624,15 @@ const MEASURED_NODE_SPANS: readonly (readonly [string, number])[] = [
   ['packages/core/src/enrollment.test.ts', 1_288],
   ['packages/cloudflare/src/hosted-libp2p.node.test.ts', 1_263],
   ['packages/node/src/vocabulary.node.test.ts', 1_259],
+  // Added 2026-11-23 (Phase 47, plan 23, the gate). Unlisted, so it was in `test:unit`, and it read
+  // above the cut in the full node lane and in a shared 19-file invocation, so it was re-read
+  // alone. Module-lifecycle instrument (`prepare + collect + setup + duration` off
+  // `TestModule.diagnostic()`), three solo runs back to back on a 32-core host, recorded at the
+  // median; 1 367, 1 201 and 1 232 ms. 1-minute load 18.3 to 22.6, `real` 2.38 to 2.70 s. It runs
+  // `vitest list` for two projects (47-GAPS A14), and it clears the cut by little, so it is the
+  // boundary case this table's docblock warns about. Not edited in Phase 47 unless a note above
+  // says so; why it is slow was not looked into.
+  ['packages/node/src/agent-lane-census.node.test.ts', 1_232],
   ['packages/node/src/start-reporting.node.test.ts', 1_213],
   ['packages/node/src/strip-comments.node.test.ts', 1_175],
   ['packages/node/src/disclosure-gate.node.test.ts', 1_156],
@@ -2500,19 +2649,22 @@ const MEASURED_NODE_SPANS: readonly (readonly [string, number])[] = [
   ['packages/node/src/primes-reduce.node.test.ts', 657],
   ['packages/node/src/check-copy.node.test.ts', 656],
   ['packages/net/src/discover-candidates.test.ts', 640],
+  // Retaken 2026-11-23 (Phase 47, plan 23, the gate): 316 -> 603 ms. Module-lifecycle instrument
+  // (`prepare + collect + setup + duration` off `TestModule.diagnostic()`), three solo runs back to
+  // back on a 32-core host, recorded at the median; 603, 619 and 582 ms. 1-minute load 17.1 to
+  // 18.3, `real` 1.77 to 1.92 s. Still under the cut; it read 1 335 ms in a shared 19-file
+  // invocation and 1 540 ms in the loaded full lane, so it was re-read alone.
+  ['packages/node/src/one-crypto-implementation.node.test.ts', 603],
   ['packages/net/src/reduce-job.test.ts', 602],
   ['packages/node/src/seed-enrollment-provider.node.test.ts', 556],
   ['packages/node/src/mutation-guard.node.test.ts', 549],
   ['packages/node/src/pi-reduce.node.test.ts', 512],
-  ['packages/node/src/fs-blockstore.node.test.ts', 506],
   ['packages/core/src/ed25519-backend.test.ts', 501],
   ['packages/net/src/sovereign-execution.test.ts', 499],
-  ['packages/node/src/identity-store.node.test.ts', 495],
   ['packages/node/src/fs-issuance.node.test.ts', 479],
   ['packages/net/src/reduce-sovereign.test.ts', 474],
   ['packages/node/src/certificate-cache.node.test.ts', 471],
   ['packages/node/src/commit-scope.node.test.ts', 469],
-  ['packages/cloudflare/src/hosted-identity.test.ts', 468],
   ['packages/node/src/machine-claim-guard.node.test.ts', 451],
   ['packages/core/src/discovery.test.ts', 429],
   ['packages/net/src/capability-authorizer.test.ts', 415],
@@ -2534,7 +2686,6 @@ const MEASURED_NODE_SPANS: readonly (readonly [string, number])[] = [
   ['packages/net/src/enrol-protocol.test.ts', 328],
   ['packages/node/src/constants.node.test.ts', 318],
   ['packages/aot/src/admission.test.ts', 318],
-  ['packages/node/src/one-crypto-implementation.node.test.ts', 316],
   ['packages/libp2p/src/identity.test.ts', 304],
 ]
 

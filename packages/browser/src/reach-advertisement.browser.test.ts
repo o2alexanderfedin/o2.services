@@ -24,8 +24,12 @@ import TaskExecutorWorker from './task-executor.worker.ts?worker'
  * (`dht-registration.ts`, "Why publishing once is not publishing"). So the record is read back
  * from the tab's own DHT store under the key every peer reads it by, decoded with the codec
  * every peer decodes it with, and verified. That is the published value, not a field of the
- * object. It covers the publisher's call of `recordsFrom`; the serving index's call is the
- * same expression and is read over RPC on the Node tier only (see the 47-17 SUMMARY).
+ * object. It covers the publisher's call of `recordsFrom`. The serving index's call is the
+ * same expression, and this file does not read it. **Corrected 2026-11-23 (47-23):** this
+ * sentence said the serving index is read over RPC on the Node tier only. Since 47-24
+ * (`b213a307`, 47-GAPS B13) a real tab's serving index is also read over RPC, in
+ * `packages/node/src/host-runtime.e2e.test.ts` "[47-GAPS B13]", where a relay asks two tabs for
+ * `records` and the `ownRecords` plant (ledger AD1b) turns it red.
  *
  * Each tab is also dispatched a declaring public task, so advertisement and refusal are read
  * off the SAME tab: a tab that publishes no feature refuses as `reach-not-offered` with its own
