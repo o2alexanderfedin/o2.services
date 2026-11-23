@@ -275,6 +275,32 @@ async function measureArm(intervalMs: number): Promise<ArmReading> {
     )
   }
 
+  // **The flip lands on a poll, not on the readiness check above** — 47-GAPS B19, 2026-11-23.
+  //
+  // `main.ts` starts the switch BEFORE `BrowserNode.start`, and `start` resolves only after
+  // the relay dial, so a tab's first poll fires when `window.o2.start` is CALLED and the
+  // readiness check passes a whole start-up later. Flipping there made the window
+  // `interval − (last tab's start-up + readiness + write)`: a reading of how long a tab takes
+  // to start, subtracted from the poll. Measured, instrumented, ten runs at load 13–21 on
+  // HEAD and on `e6772dfb` (before Phase 47's first browser-node edit): the last tab's first
+  // poll preceded the flip by 738–837 ms (start-up ~650 ms of it, on both trees alike), and the
+  // window read 29 179–29 274. On 2026-11-23 that gap reached 2–4 s and the window read 26 076
+  // and 27 968 — red, with nothing about the poll having changed.
+  //
+  // So wait for the last-started tab — the one whose poll phase is latest — to complete a
+  // FRESH read, and write at once. Its next poll is then one interval after a read the harness
+  // watched happen, and the window is the poll's alone, whatever start-up cost. `polling: 10`
+  // keeps the watcher's own lag to tens of milliseconds rather than a frame. Two intervals and
+  // a margin, because a failed poll does not advance `reads`.
+  const latest = pages[pages.length - 1]
+  if (latest === undefined) throw new Error('no tab was started')
+  const readsBefore = await latest.evaluate(() => window.o2.admissionState()?.reads ?? 0)
+  await latest.waitForFunction(
+    (before) => (window.o2.admissionState()?.reads ?? 0) > before,
+    readsBefore,
+    { timeout: intervalMs * 2 + 20_000, polling: 10 },
+  )
+
   const status = await postAdmission({
     region: REGION,
     halted: true,
