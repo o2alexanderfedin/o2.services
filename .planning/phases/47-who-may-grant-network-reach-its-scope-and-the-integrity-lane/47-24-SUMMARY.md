@@ -24,9 +24,9 @@ affects:
 actuals:
   size_chars_over_4: 22739  # measured: `git diff 2f9e4230..7237e654 | wc -c` = 90957, before this SUMMARY; key renamed because the vocabulary guard refuses the template's word
   tasks: 2  # plus the orchestrator's B11 and B13 scope
-  commits: 7  # 4 code/test commits, 1 citation commit, 1 GAPS commit, this SUMMARY
+  commits: 10  # 5 code/test commits, 1 citation commit, 2 GAPS commits, 2 SUMMARY commits
 plan_head_before: 2f9e4230d94f66594ddd74e36bc5e8c35b2a8d84
-plan_head_after: 7237e65477ab2b587beda6844c3c57d5916f550a  # before this SUMMARY's commit
+plan_head_after: b881b461  # before the SUMMARY correction commit
 tech-stack:
   added: []
   patterns:
@@ -74,6 +74,9 @@ The ledger has a browser lane (B11 f). A tab's serving index is read by a peer o
 | `d4d5360d` | docs | the stale `guardNetworkReach` line citations (47-17's note) |
 | `78b48755` | docs | 47-GAPS B11 and B13 closed |
 | `7237e654` | test | two census reds the full node lane found, fixed at their cause |
+| `b74e2971` | docs | first SUMMARY |
+| `b016d120` | fix | the fabric endpoint closes after the app drain (found while closing B11 c); B11b measured and pinned; ledger SD4, AR1b, AR3b, AR4b, AR5b; stale ledger notes dated |
+| `b881b461` | docs | 47-GAPS B11 row updated with the above |
 
 Every commit went through `.githooks/pre-commit` (the cheap guards passed each time) with
 explicit paths, and `git show --stat` listed only the intended files. `npm run typecheck`
@@ -121,8 +124,12 @@ path (`stop` -> `releaseAppEndpoint`), so its `OPEN_FINDINGS` row was deleted an
 | 47-08 e2e (stop changed) | `--project e2e app-endpoint-webrtc.e2e.test.ts` | EXIT=0, 1 passed |
 | Ledger | `test:mutations --only=SD1,SD2,SD3,SD1b,SD2b,AR1,AR3` | EXIT=0, all 7 caught, tree clean after |
 | Ledger | `test:mutations --only=HC1,AD1b` | EXIT=0, both caught |
+| Ledger, after `b016d120` | `test:mutations --only=SD1,SD2,SD3,SD4,SD1b,SD2b,AR1b,AR3b,AR4b,AR5b,HC1,AD1b` | EXIT=0, all 12 caught, tree clean after |
 | Typecheck | `npm run typecheck` | EXIT=0 after each code commit and at the end |
-| **Final node lane** | `/usr/bin/time -p npx vitest run --project node` | **EXIT=0**, 250 files passed and 4 skipped, 4228 tests passed and 38 skipped; real 75.62 s, user 717.93, sys 170.80, (user+sys)/real 11.75 |
+| Node lane after `7237e654` | `/usr/bin/time -p npx vitest run --project node` | EXIT=0, 250 files passed and 4 skipped, 4228 tests passed and 38 skipped; real 75.62 s |
+| **Final node lane, after `b016d120`** | `/usr/bin/time -p npx vitest run --project node` | **EXIT=0**, 250 files passed and 4 skipped, 4235 tests passed and 38 skipped; real 69.50 s, user 707.81, sys 171.41, (user+sys)/real 12.65 |
+| Final browser, after `b016d120` | app-endpoint.browser + host-runtime.browser | EXIT=0, 33 passed (6 files) |
+| Final e2e, after `b016d120` | host-runtime.e2e + app-endpoint-webrtc.e2e | EXIT=0, 4 passed (2 files) |
 
 The first full node lane (after `78b48755`) was EXIT=1 with two census reds caused by this
 plan, both fixed in `7237e654`:
@@ -165,12 +172,19 @@ against a snapshot taken just before (`cmp`=0 every time).
 | HC1 | `HostRuntime.close()` does not reject the incoming it owes | e2e 1 of 3: B read the release refusal at 5014 ms | HC1, e2e, caught |
 | AD1b | `false &&` on the tab's serving-index `ownRecords` argument (B13's plant) | e2e 1 of 3: the granting tab answered `features: []` | AD1b, e2e, caught |
 | AR3e | AR3 (close before drain) on `browser-node.ts` | e2e **green**, 3 of 3 | not entered |
+| SD4 | `stop` closes the fabric endpoint before the app drain (the tree before `b016d120`) | node: the fabric request during the drain `timed out after 30000ms in 30001 ms`; after the fix, answered in 11 ms | SD4, caught |
+| AR5b | AR5 (no explicit unhandle) on `browser-node.ts`, the reading B10 did not take | browser 6 of 27: the B10 drain case and the B11c case on each engine | AR5b, caught; AR1b, AR3b, AR4b also entered and caught |
 
 AR3e surviving is explained, not a hole: the host close rejects the incoming request before it
 releases, so its reply goes out before the order AR3 changes matters. B10 recorded the same for
 the node-lane close case. AR3 itself is caught by the node lane.
 
 ## Deviations
+
+0. **[found, fixed] `stop()` closed the fabric endpoint before the app drain** (my first version,
+   `91d77277`). A fabric request arriving during the drain was dropped and its sender timed out
+   (30001 ms). `b016d120` closes the fabric endpoint after the drain on both factories. The browser
+   stop still terminates the task thread first (BROW-04), then drains, then closes the fabric.
 
 1. **[plan text] Ceiling 40 -> 41, not 38 -> 39.** The tree read 40 at the start.
 2. **[plan text] The provider lookup reads the remote tab, both ways.** A node's asking index
@@ -197,9 +211,9 @@ the node-lane close case. AR3 itself is caught by the node lane.
 - **APP-02 is not complete.** The fetch op is 47-19's. `requirements-completed` is empty.
 - **B11 (a) is a stated limit:** a message that `admittedOnly` holds for a pending verdict never
   reaches the endpoint. Answering it would send a frame to a peer this node has not admitted.
-- **B11 (b) is a stated limit and was NOT measured.** The reasoning is from the transport source:
-  each message is a one-way stream, and a frame read after the drain resolved is dropped, so its
-  sender waits for its own 30 s timeout, not a reset. No case reads that 30 s wait.
+- **B11 (b) is a stated limit, measured and pinned** (`[B11b]`): a frame on a stream negotiated
+  before a release and written after it is accepted (send and close succeed, status `closed`, not
+  reset), and nothing goes back. The sender's 30 s wait itself is inferred, not timed by a case.
 - **An open still in flight when `stop` begins** stops its own transport when its start resolves,
   which can be after `stop()` has resolved. The B11d case reads the refusal, not that ordering.
 - **The "Worker holds nothing but the port" claim is structural.** The Worker module imports
@@ -208,6 +222,12 @@ the node-lane close case. AR3 itself is caught by the node lane.
 - **The e2e is one host, one chromium, the local relay, and no STUN** (47-08's limits). The
   three-engine reading is the browser lane, which has no remote peer for the Worker.
 - **W1 and AR3e are hand readings,** not ledger entries.
+- **Spans not re-measured, for 47-23:** `app-endpoint.node.test.ts` gained about 6 s of cases
+  (B11c, B11d, the fabric-during-drain case at about 1 s, B11b at about 1.5 s), and
+  `host-runtime.node.test.ts`'s teardown now includes a stop drain. Neither `MEASURED_NODE_SPANS`
+  row in `vitest.config.ts` was re-measured; `slow-specs` passed at every commit.
+- **`rootpin.sh` was not re-run before the retry that produced `91d77277`** (the first attempt
+  failed at `git add` on a zsh word-split, before any commit). This executor was the only writer.
 - `reach-advertisement.browser.test.ts`'s docblock still says the tab's serving index is read
   over RPC on the Node tier only. That file is outside this plan's set, and the sentence is now
   stale (noted in the B13 row).
@@ -222,6 +242,6 @@ the node-lane close case. AR3 itself is caught by the node lane.
 ## Self-Check: PASSED
 
 - FOUND: packages/browser/src/host-runtime.worker.ts, packages/browser/src/host-runtime.browser.test.ts, packages/node/src/host-runtime.e2e.test.ts
-- FOUND: 812bd136, 91d77277, b213a307, d4d5360d, 78b48755, 7237e654 (each an ancestor of HEAD)
+- FOUND: 812bd136, 91d77277, b213a307, d4d5360d, 78b48755, 7237e654, b74e2971, b016d120, b881b461 (each an ancestor of HEAD)
 - `grep -c "host-runtime.worker" packages/node/src/reachability-guard.node.test.ts` >= 1
 - `.planning/STATE.md`, `ROADMAP.md`, `REQUIREMENTS.md` and `config.json` were not touched
