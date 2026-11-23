@@ -3110,7 +3110,7 @@ choice 2026-11-20** as APP-01 and APP-02. Decisions are in `47-CONTEXT.md`.
   7. Each new guard has a mutation-ledger entry whose signature was read off a real planted run.
      Each plant is restored by surgical inverse and verified with `cmp`.
 **Depends on:** Phase 46
-**Plans:** 17/25 plans executed in 11 waves
+**Plans:** 18/25 plans executed in 11 waves
 
 Plans:
 - [x] `47-01-PLAN.md` — install, the per-plan worktree decision, and the hermetic HTTPS harness with its decision rule (wave 1)
@@ -3136,7 +3136,7 @@ Plans:
 - [ ] `47-21-PLAN.md` — ledger NF1-NF5, NA1 and the `complete:` re-observation, alone (wave 9)
 - [ ] `47-22-PLAN.md` — ledger AE1-AE5, HR1, STB1 incl. the plants #60 and #61 name, alone (wave 10)
 - [ ] `47-23-PLAN.md` — the phase gate: three lanes separately, counts, criteria-to-test map (wave 11)
-- [ ] `47-24-PLAN.md` — APP-02: the reference Worker against a real BrowserNode and over real tabs (#61 criterion 1), split from 47-14 (wave 5)
+- [x] `47-24-PLAN.md` — APP-02: the reference Worker against a real BrowserNode and over real tabs (#61 criterion 1), split from 47-14 (wave 5)
 - [ ] `47-25-PLAN.md` — the final audit of the reachability registers: SUMMARY lists, ceiling slack and row prose; only removes stale rows and lowers slack ceilings, alone (wave 7)
 
 **Cross-cutting constraints:** <!-- gsd:generated -->
