@@ -14,8 +14,8 @@ import {
   verifyCapabilityRecord,
 } from '@o2/core'
 import type { CanonicalValue, NameRecord, NodeRecords, RecordIndex, Task } from '@o2/core'
-import { SEED_BYTES } from '@o2/libp2p'
-import { RemoteExecutor, RpcRecordIndex, blockCid } from '@o2/net'
+import { SEED_BYTES, dhtKeyForNodeKey } from '@o2/libp2p'
+import { RemoteExecutor, RpcRecordIndex, blockCid, decodeNodeRecords } from '@o2/net'
 import type { CID } from 'multiformats/cid'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 // Test-only relative imports — see the note in packages/net/src/distributed.test.ts.
@@ -745,6 +745,30 @@ describe('CAP-04 - a node advertises network reach exactly when it offers it', (
   const REACH_HOST = 'reach.o2.test'
   const grants = { operatorKey: 'ab'.repeat(32), chains: [] }
 
+  /**
+   * The record a node's `RecordPublisher` put into the keyspace, read with the DHT's own local
+   * read. The RPC reading below covers the serving index's call of `recordsFrom`; this one covers
+   * the publisher's, which is a second call site. **It depends on a private member of a pinned
+   * library**, `@libp2p/kad-dht`'s `contentFetching.getLocal`, for the reason
+   * `reach-advertisement.browser.test.ts` gives; a moved member throws a `TypeError` by name.
+   */
+  async function keyspaceFeatures(node: FabricNode): Promise<readonly string[]> {
+    const reader = (node.dht as unknown as {
+      readonly contentFetching: { getLocal(key: Uint8Array): Promise<{ readonly value: Uint8Array }> }
+    }).contentFetching
+    const deadline = Date.now() + 10_000
+    while (Date.now() < deadline) {
+      try {
+        const records = decodeNodeRecords((await reader.getLocal(dhtKeyForNodeKey(node.nodeKey))).value as Uint8Array<ArrayBuffer>)
+        if (records !== null && records.certificate.nodeKey === node.nodeKey) return records.capabilities.features
+      } catch {
+        // Not written yet: the start path's publish is not awaited.
+      }
+      await new Promise((resolve) => setTimeout(resolve, 50))
+    }
+    throw new Error(`no keyspace record for ${node.nodeKey} inside 10 s`)
+  }
+
   async function declaringTask(node: FabricNode): Promise<Task> {
     const moduleCid = await node.store.put(MODULE_WRITES_PARTITION)
     const inputCid = await node.store.put(new Uint8Array([0x11, 0x22, 0x33, 0x44]))
@@ -795,6 +819,12 @@ describe('CAP-04 - a node advertises network reach exactly when it offers it', (
     for (const records of [offersRecords, noGrantsRecords, unsignedRecords]) {
       expect(verifyCapabilityRecord(records!.capabilities, Date.now())).toBe(true)
     }
+    // The same value in the keyspace, written by the publisher's own call.
+    expect(await Promise.all([offers, noGrants, unsigned].map(keyspaceFeatures))).toStrictEqual([
+      [NETWORK_REACH_FEATURE],
+      [],
+      [],
+    ])
 
     const index: RecordIndex = {
       providers: async () => shapes.map((node) => node.nodeKey),
