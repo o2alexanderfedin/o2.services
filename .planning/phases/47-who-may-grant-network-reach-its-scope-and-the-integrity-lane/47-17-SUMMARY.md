@@ -19,9 +19,9 @@ affects:
   - "47-18 (requestors ask for NETWORK_REACH_FEATURE through requiredFeatures)"
   - "47-23 (gate: 47-GAPS B13 is open; MEASURED_NODE_SPANS for reach-fetch.node.test.ts was already stale per 47-16)"
 actuals:
-  size_chars_over_4: 9000  # about: the diff of the six code commits is near 36 000 characters; key renamed because the vocabulary guard refuses the template's word
+  size_chars_over_4: 19415  # measured: `git diff 7c16e2aa..617e0018 | wc -c` = 77659, before the ledger and SUMMARY-fix commits; key renamed because the vocabulary guard refuses the template's word
   tasks: 3  # Task 1, Task 2, and the orchestrator's B12 scope
-  commits: 7  # 5 code and test commits, 1 GAPS commit, 1 SUMMARY commit
+  commits: 8  # 5 code, test and ledger commits, 1 GAPS commit, 2 SUMMARY commits
 tech-stack:
   added: []
   patterns:
@@ -130,9 +130,13 @@ A15's private address. Which case it was is written only to the reach log. The
 
 The B12 plant is ledgered as **NG1** (`project: 'node'`, signature = the Node B12 case title).
 `npm run test:mutations -- --only=NG1` gives `NG1 PASS caught 23.8s`, and the tree is clean
-afterwards. The CAP-04 plants are not ledgered, because the ledger is not in this plan's
-`files_modified`. The B12 entry was the orchestrator's instruction. The browser plants were
-done by hand, because `MutationLane` has no browser lane (47-GAPS B11(f)).
+afterwards. The two Node call-site plants are ledgered as **AD1** (serving index) and **AD2**
+(publisher), `project: 'node'`: `--only=AD1,AD2` gives `PASS caught` for both (11.0 s,
+10.8 s), and the tree is clean afterwards. No plan in 47-20..22 names these plants, so they
+were ledgered here. The ledger is outside `files_modified`, and the orchestrator's B12 scope
+had already opened it. The always-on and always-off plants are not ledgered, because AD1 and
+AD2 cover the same lines more narrowly. The browser plants were done by hand, because
+`MutationLane` has no browser lane (47-GAPS B11(f)).
 
 ## Readings
 
@@ -146,7 +150,10 @@ done by hand, because `MutationLane` has no browser lane (47-GAPS B11(f)).
   `(user+sys)/real` 12.7, host quiet (load/core 0.53 before, 1.21 after). No load-sensitive
   spec went red.
 - No e2e spec was touched, and none pins either not-granted text (repo-wide grep), so no e2e
-  run was made.
+  run was made. `packages/browser/dist` is not tracked (`git ls-files` lists nothing), so no
+  committed bundle carries the old text.
+- Task 1's verify with `--reporter=verbose` (`fabric-node`, `mutation-guard`,
+  `reachability-guard`): EXIT=0, 285 passed, and the CAP-04 describe title is printed.
 
 ## Changes outside the plan
 
@@ -176,6 +183,18 @@ done by hand, because `MutationLane` has no browser lane (47-GAPS B11(f)).
 - **`node-records.node.test.ts:144-150`'s comment is stale.** It says "`features: []` ...
   Populating it is Phase 18's". Its assertion still holds, because that node has no
   `reachGrants`. The file is outside this plan.
+- **`MEASURED_NODE_SPANS` for `fabric-node.node.test.ts` may be stale.** It reads 8 107 ms.
+  The file gained a five-node case. It took 7 934 ms in a five-file run and 19 854 ms in the
+  loaded final lane. It was already above `SLOW_CUTOFF_MS`, so its class does not change, and
+  `slow-specs` passed. The row is in `vitest.config.ts`, which belongs to 47-23.
+- **A pre-existing stale citation, not caused here.** `reachability-dispositions.ts`'s
+  `core/describeNetworkReachRefusal` row cites `fabric-node.ts:2934` and `browser-node.ts:2540`
+  for `guardNetworkReach(provenance(abi))`. At `7c16e2aa` those calls were already at 3178 and
+  2748. They are now at 3187 and 2757. The row's reachability claim is unchanged, and the
+  register belongs to 47-24.
+- **`rootpin.sh` was not run directly before two commits.** It ran once before the pair
+  `66caee48` + `c5e6d05e`, and once before the failed first attempt at `e104eb81`, but not
+  again before the retry. This executor was the only writer throughout.
 - **CAP-04 is not completed by this plan**: requestors asking for the feature is 47-18's
   work. `requirements-completed` is therefore empty.
 
@@ -192,3 +211,6 @@ done by hand, because `MutationLane` has no browser lane (47-GAPS B11(f)).
 - `c5e6d05e` test(47-17): the Node tier reads the keyspace copy too
 - `e104eb81` fix(47-17, 47-GAPS B12): one requestor text for every not-granted refusal
 - `ab0cfc02` docs(47-GAPS): B12 closed; B13 opened
+- `617e0018` docs(47-17): summary
+- `18ced638` test(47-17): ledger AD1 and AD2
+- this commit: docs(47-17): summary corrections
