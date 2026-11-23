@@ -2174,7 +2174,16 @@ const OPEN_FINDINGS: readonly OpenFinding[] = [
       'the whole listener in one call. It deliberately does NOT call the upgrader: ' +
       '`upgradeInbound` must not be awaited before the 101 is returned, since no byte moves ' +
       'until the response is sent, so awaiting deadlocks by construction. Keeping that at the ' +
-      "caller makes the ordering a visible decision. Same closing condition as the row above.",
+      "caller makes the ordering a visible decision. Same closing condition as the row above." +
+      ' **CORRECTED 2026-11-22 (Phase 47, plan 47-25): that closing condition is false.** A ' +
+      'deploy will not give this function a caller. The listener that landed is ' +
+      '`acceptInboundSocket` in `packages/cloudflare/src/hibernatable-socket.ts`, which ' +
+      "`BootstrapObject` calls and which takes `state.acceptWebSocket` through " +
+      '`HibernatableSockets.adopt`, never `socket.accept()`; that file records the ' +
+      '`socket.accept()` path being aborted after six idle minutes. So this function is the ' +
+      'superseded path, and its only callers are the 15 cases of `websocket-connection.test.ts`, ' +
+      'which drive `CloudflareWebSocketConnection` through it. Whether to delete it and re-drive ' +
+      'those cases is routed to the owner as 47-GAPS B15, because the fix is outside the register.',
   },
   {
     key: 'cloudflare/remoteAddrFromRequest',
