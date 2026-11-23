@@ -3138,6 +3138,7 @@ Plans:
 - [x] `47-23-PLAN.md` — the phase gate: three lanes separately, counts, criteria-to-test map (wave 11)
 - [x] `47-24-PLAN.md` — APP-02: the reference Worker against a real BrowserNode and over real tabs (#61 criterion 1), split from 47-14 (wave 5)
 - [x] `47-25-PLAN.md` — the final audit of the reachability registers: SUMMARY lists, ceiling slack and row prose; only removes stale rows and lowers slack ceilings, alone (wave 7)
+- [x] `47-VERIFICATION.md` — 6/7 at first pass (human_needed), re-verified 2026-11-23 after the 47-REVIEW fixes (CR-01, WR-01..05) and the closure pass: 147 of 147 Phase 47 ledger entries caught, node/agents/browser/e2e green at `e19e9f77`. Open for the owner: B2, B23; B3, B6, B21, B22 rest on orchestrator rulings
 
 **Cross-cutting constraints:** <!-- gsd:generated -->
 - Every plant was restored by surgical inverse and verified with cmp; the commit touches only mutation-ledger.ts

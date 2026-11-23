@@ -1266,9 +1266,14 @@ const NODE_MEASUREMENT = {
    * above), so `4335 + 157 = 4492`. The 4055 it replaces was already two behind on 2026-11-20
    * (47-01's note) and was never moved during the phase, on purpose, so the gap is the whole
    * phase's cases plus those two, not one plan's.
+   *
+   * **`tests` 4492 -> 4529 on 2026-11-23, after the 47-REVIEW fixes and the closure pass**, read
+   * off that pass's lanes at `e19e9f77`, each run alone: node `Tests 4332 passed | 38 skipped`
+   * (4370), EXIT=0, `real` 68.55 s; agents `Tests 156 passed | 3 skipped` (159), EXIT=0, `real`
+   * 501.24 s. `4370 + 159 = 4529`. `files` did not move.
    */
   files: 286,
-  tests: 4492,
+  tests: 4529,
   /**
    * Sum of the per-file costs the table below records, over **every** file of **both**
    * projects: 1 098 805 ms for the `node` project's 198 files by the accounted window, plus
