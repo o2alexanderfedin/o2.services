@@ -1132,7 +1132,8 @@ describe('bring your own — a record that declares network reach, entered throu
   const reachOperatorPriv = new Uint8Array(32).fill(58)
   const reachOperatorPub = toHex(ed25519.getPublicKey(reachOperatorPriv))
 
-  async function openGrantingTab(name: string, moduleCid: string, grant: boolean, hosts: readonly string[] = HOSTS): Promise<GrantingTab> {
+  /** A provider that issues certificates, so tabs enrolled at the same one pin the same issuer. */
+  async function startEnrolmentProvider(): Promise<FabricNode> {
     const provider = await FabricNode.start({
       relayAdmission: 'admits-any-peer',
       startReporting: 'reports-its-own-start',
@@ -1141,6 +1142,22 @@ describe('bring your own — a record that declares network reach, entered throu
       issuesCertificates: 'issues-without-an-aggregate-budget',
     })
     granting.push(provider)
+    return provider
+  }
+
+  /**
+   * `shared`, when given, is the enrolment provider and stays up: 47-GAPS B14 enrols the
+   * submitter and two harness tabs at one provider, so each verifies the others' records against
+   * one pinned issuer. Without it the tab enrols at a provider of its own, stopped afterwards.
+   */
+  async function openGrantingTab(
+    name: string,
+    moduleCid: string,
+    grant: boolean,
+    hosts: readonly string[] = HOSTS,
+    shared?: FabricNode,
+  ): Promise<GrantingTab> {
+    const provider = shared ?? (await startEnrolmentProvider())
     const providerAddr = provider.browserDialableAddrs[0]
     if (providerAddr === undefined) throw new Error('the enrolment provider produced no browser-dialable address')
     const context = await browser.newContext()
@@ -1203,7 +1220,7 @@ describe('bring your own — a record that declares network reach, entered throu
     expect(second.peerId).toBe(first.peerId)
     expect(second.nodeKey).toBe(first.nodeKey)
     expect(second.offers).toBe(grant)
-    await provider.stop()
+    if (shared === undefined) await provider.stop()
     const tab = { context, page, peerId: second.peerId, hits }
     grantingTabs.push(tab)
     return tab
@@ -1213,7 +1230,10 @@ describe('bring your own — a record that declares network reach, entered throu
    * The declaring record, entered through the page's own inputs: the kernel over {@link HOSTS}
    * unless a module tab D already holds and its hosts are named (47-GAPS B9(a)).
    */
-  async function enterDeclaringRecord(module: { readonly cid: string; readonly hosts: readonly string[] } = { cid: KERNEL_RECORD.cid.toString(), hosts: HOSTS }): Promise<void> {
+  async function enterDeclaringRecord(
+    module: { readonly cid: string; readonly hosts: readonly string[] } = { cid: KERNEL_RECORD.cid.toString(), hosts: HOSTS },
+    page: Page = tabD,
+  ): Promise<void> {
     const declaring = signName(harnessPriv, {
       name: 'o2-byo-reach-fixture',
       cid: CID.parse(module.cid),
@@ -1222,15 +1242,15 @@ describe('bring your own — a record that declares network reach, entered throu
       wantsNetworkReach: true,
       wantedHosts: [...module.hosts],
     })
-    await tabD.fill('#byo-module-cid', module.cid)
-    await tabD.fill('#byo-record-name', declaring.name)
-    await tabD.fill('#byo-record-cid', declaring.cid.toString())
-    await tabD.fill('#byo-record-version', String(declaring.version))
-    await tabD.fill('#byo-record-expires', String(declaring.expiresAt))
-    await tabD.fill('#byo-record-signer', declaring.signer)
-    await tabD.fill('#byo-record-signature', declaring.signature)
-    await tabD.check('#byo-wants-network-reach')
-    await tabD.fill('#byo-wanted-hosts', module.hosts.join(', '))
+    await page.fill('#byo-module-cid', module.cid)
+    await page.fill('#byo-record-name', declaring.name)
+    await page.fill('#byo-record-cid', declaring.cid.toString())
+    await page.fill('#byo-record-version', String(declaring.version))
+    await page.fill('#byo-record-expires', String(declaring.expiresAt))
+    await page.fill('#byo-record-signer', declaring.signer)
+    await page.fill('#byo-record-signature', declaring.signature)
+    await page.check('#byo-wants-network-reach')
+    await page.fill('#byo-wanted-hosts', module.hosts.join(', '))
   }
 
   /** `MODULE_FETCHES_ONCE`, put into tab D's store: a module that really fetches (47-GAPS B9(a)). */
@@ -1377,5 +1397,80 @@ describe('bring your own — a record that declares network reach, entered throu
     expect(f.hits).toContain(`https://${FETCHED_HOST}/one`)
     expect(fLog.some((line) => line.startsWith(`reach granted module=${fetching.cid}`))).toBe(true)
     expect(hook.statuses).toContain('network-attested')
+  }, 900_000)
+
+  /**
+   * 47-GAPS B14: the demo's discovery passes `requiredFeatures: requiredFeaturesFor(record)` on
+   * every surface (47-18), so for a declaring record a tab that does not advertise
+   * `network-reach` drops out of the discovered pool, and a tab that grants stays.
+   *
+   * Tab D cannot carry this. It holds no certificate, so its lookup declines before it asks
+   * (`asked: false`) and never reaches `requiredFeatures`; and every granting tab above enrolled
+   * at a provider of its own, so no two of them pin one issuer. This case opens its own
+   * submitter, tab E, and enrols E, a granting harness tab and a plain harness tab at ONE
+   * provider, so E verifies both tabs' records against the issuer it pinned. Both harness tabs
+   * hold the kernel before anything runs, so both answer `providers` for it, and the feature is
+   * the one thing that separates them. `qualified` is the lookup's own answer, read before the
+   * page filters the peers a caller named, so it does not depend on `peerIds`.
+   */
+  it('[47-GAPS B14] drops a tab that does not advertise network reach from the discovered pool, and keeps a granting one', async () => {
+    for (const tab of grantingTabs) await tab.page.evaluate(async () => window.o2capability.stop()).catch(() => {})
+    const provider = await startEnrolmentProvider()
+    const providerAddr = provider.browserDialableAddrs[0]
+    if (providerAddr === undefined) throw new Error('the B14 enrolment provider produced no browser-dialable address')
+
+    const tabE = await openPage('e', `?relay=${encodeURIComponent(soloAddr)}`)
+    await tabE.waitForFunction(() => document.getElementById('state')?.dataset['tone'] === 'live', null, {
+      timeout: 120_000,
+    })
+    const eId = await tabE.evaluate(
+      async ([address, anchor, enrolAt, userKey]) => {
+        await window.o2.stop()
+        return window.o2.start({
+          relayAddrs: [address as string],
+          blockstoreName: 'o2-byo-b14',
+          trustAnchors: [anchor as string],
+          enrollment: { userPrivateKey: userKey as number[], providerAddr: enrolAt as string },
+        })
+      },
+      [soloAddr, harnessPub, providerAddr, [...new Uint8Array(32).fill(59)]] as const,
+    )
+
+    const kernel = KERNEL_RECORD.cid.toString()
+    const g = await openGrantingTab('g14', kernel, true, HOSTS, provider)
+    const plain = await openGrantingTab('p14', kernel, false, HOSTS, provider)
+    const plainNodeKey = await plain.page.evaluate(() => window.o2capability.certificate()?.nodeKey ?? null)
+    if (plainNodeKey === null) throw new Error('the plain tab holds no certificate')
+    for (const tab of [g, plain]) {
+      expect(await tab.page.evaluate(async (bytes) => window.o2capability.putBytes(bytes), [...kernelBytes])).toBe(kernel)
+    }
+    const eAddrs = await tabE.evaluate(async () => window.o2.waitForWebrtcAddr(60_000))
+    for (const tab of [g, plain]) {
+      expect(await tab.page.evaluate(async (address) => window.o2capability.dial(address), eAddrs[0] as string)).toBe(eId)
+    }
+
+    await showByo(tabE)
+    await enterDeclaringRecord(undefined, tabE)
+    const elapsed = await dispatch(tabE, 600_000)
+    const lookup = await tabE.evaluate(() => window.o2.lastCandidates())
+    process.stderr.write(
+      `[B14] ${elapsed}ms granting=${g.peerId} plain=${plain.peerId} plainKey=${plainNodeKey} ` +
+        `lastCandidates=${JSON.stringify(lookup)}\n`,
+    )
+
+    // The lookup ran to completion. Either named absence (no pinned issuer, no answer inside
+    // the deadline) would make an exclusion below mean something else.
+    expect(lookup, 'the page ran no candidate lookup').not.toBeNull()
+    const found = lookup as NonNullable<typeof lookup>
+    expect(found.asked).toBe(true)
+    expect(found.declined).toBeNull()
+    expect(found.inputCid).toBe(kernel)
+    // Both tabs hold the module, so both were candidates before the feature was read.
+    expect(found.providers).toBeGreaterThanOrEqual(2)
+    // The reading: the granting tab stays, the plain tab is dropped by name for the feature.
+    expect(found.qualified).toContain(g.peerId)
+    expect(found.qualified).not.toContain(plain.peerId)
+    expect(found.excluded).toContain(`${plainNodeKey} lacks required engine features: network-reach`)
+    expect(found.qualified).not.toContain(eId)
   }, 900_000)
 })

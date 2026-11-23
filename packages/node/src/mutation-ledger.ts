@@ -5464,6 +5464,24 @@ export const MUTATIONS: readonly Mutation[] = [
     signature: 'finds no family specifier in any tracked source file under packages/',
     signatureSource: 'test-title',
   },
+  {
+    id: 'RQ4e',
+    why:
+      '47-GAPS B14: RQ4 read by behaviour, not by source. Without `requiredFeatures` in the demo ' +
+      "page's lookup, a declaring record's discovered pool keeps a tab that does not advertise " +
+      '`network-reach`; the job is then offered to a tab that will refuse every shard as a ' +
+      'capability mismatch, and the page reports that tab as a qualified candidate.',
+    file: 'packages/browser/demo/main.ts',
+    find: '        requiredFeatures: requiredFeaturesFor(record),',
+    replace: '        requiredFeaturesX: requiredFeaturesFor(record),',
+    caughtBy: ['packages/node/src/demo-byo.e2e.test.ts'],
+    // Observed by hand 2026-11-22 (the case alone, `-t B14`): EXIT=1, `Tests  1 failed | 21
+    // skipped (22)`, `expected [ …(2) ] to not include '12D3KooW…'`: both harness tabs qualified,
+    // `excluded: []`. Restored; `cmp` exit 0.
+    signature: '[47-GAPS B14] drops a tab that does not advertise network reach from the discovered pool, and keeps a granting one',
+    signatureSource: 'test-title',
+    project: 'e2e',
+  },
 ]
 
 /**
