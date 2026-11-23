@@ -2940,7 +2940,19 @@ describe('WIRE-02 — every unreachable export is named by a register, in both d
 //
 // Closing condition, checkable: none is scheduled. The entry leaves only if the specs stop
 // spawning child processes.
-const ORPHAN_MODULE_CEILING = 40
+//
+// 2026-11-22 (Phase 47, plan 24, APP-02 / o2 #61): 40 -> 41, raised by exactly one and named.
+// `packages/browser/src/host-runtime.worker.ts` is the in-tree reference provider #61's first
+// acceptance criterion names: a plain module Worker with no runtime, whose only path to a node
+// is one `MessagePort`. It is test support. Specs build it from its URL
+// (`host-runtime.browser.test.ts`, `host-runtime.e2e.test.ts`), and a URL is not an import, so
+// no production module imports it. The first run over this tree named it: *"41 production
+// modules have no production importer, against a ceiling of 40"*, and the list differed from
+// the one before by this one path.
+//
+// Closing condition, checkable: an in-tree page or provider loads
+// `host-runtime.worker.ts` by URL. Then this entry leaves and the ceiling goes back down.
+const ORPHAN_MODULE_CEILING = 41
 
 /**
  * A production module that reaches **no barrel at all**, named by path.
