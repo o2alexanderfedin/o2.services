@@ -158,8 +158,8 @@ describe('every mutation still describes the source it claims to mutate', () => 
  * `tools/**` is `aot`; an `*.e2e.test.ts` is `e2e`; a node spec that starts an agent is
  * `agents`. The agent rule is `agent-lane-census.node.test.ts`'s own detector, over code with
  * comments removed, and that census holds the detector equal to what vitest collects in the
- * `agents` lane. Anything else in `packages/` is `node`. A browser spec has no lane here,
- * because `Mutation.project` admits none, and reads as `browser` so the check names it.
+ * `agents` lane. Anything else in `packages/` is `node`. A browser spec reads as `browser`,
+ * which `Mutation.project` admits since 47-24 (47-GAPS B11(f)).
  */
 function laneOfSpec(path: string, text: string): string {
   if (path.startsWith('tools/')) return 'aot'

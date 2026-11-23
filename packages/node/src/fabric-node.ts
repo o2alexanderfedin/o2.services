@@ -1742,6 +1742,17 @@ function admittedOnly(
   }
 }
 
+/**
+ * 47-GAPS B11 - how long `stop` lets each app endpoint's handlers finish before it answers the
+ * requests still running by name (`RpcEndpoint.drain`'s bound, for a release `stop` starts).
+ *
+ * A stated choice, not a measurement: a fifth of the 5000 ms a plain release allows, because a
+ * node that is stopping should stop, and a handler that has not answered within a second of
+ * the stop is answered with the release's refusal rather than waited for. `browser-node.ts` uses the
+ * same figure.
+ */
+const APP_STOP_DRAIN_WITHIN_MS = 1_000
+
 export class FabricNode {
   readonly libp2p: Libp2p
   readonly transport: Libp2pTransport
@@ -1912,7 +1923,7 @@ export class FabricNode {
    * APP-01 - the app endpoints this node has open, by protocol id.
    *
    * A protocol id is entered here before its transport starts, so a second call for the same
-   * id is refused even while the first is still registering. {@link stop} closes every one, and
+   * id is refused even while the first is still registering. {@link stop} releases every one, and
    * {@link releaseAppEndpoint} removes one only after its transport has stopped (47-GAPS B10), so
    * a reopen never registers the id while the old registration is still there.
    */
@@ -1925,6 +1936,12 @@ export class FabricNode {
       released: Promise<void> | null
     }
   >()
+  /**
+   * 47-GAPS B11: set when {@link stop} begins. An app endpoint asked for from then on is refused,
+   * and one whose open finishes meanwhile stops its own transport and is refused, so a stopping
+   * node never hands out an endpoint it is about to tear down.
+   */
+  #stopping = false
   /**
    * The libp2p datastore this node created in its own directory, or `null` when it has none or
    * was handed one. {@link stop} closes it last (47-GAPS A14): see `FsDatastore.close`.
@@ -3947,12 +3964,13 @@ export class FabricNode {
    * Any id starting with `/o2/` is refused with {@link AppProtocolRefusedError} before anything
    * is registered, and so is a second endpoint on an id this node already holds. The returned
    * endpoint is never `this.rpc`. {@link releaseAppEndpoint} gives the id back, and {@link stop}
-   * closes it. `browser-node.ts` carries the same
+   * releases it the same way (47-GAPS B11). `browser-node.ts` carries the same
    * method with the same body.
    */
   async openAppEndpoint(protocol: string, options: { readonly timeoutMs?: number } = {}): Promise<RpcEndpoint> {
     if (protocol.startsWith('/o2/')) throw new AppProtocolRefusedError(protocol, 'reserved-for-the-fabric')
     if (this.#apps.has(protocol)) throw new AppProtocolRefusedError(protocol, 'already-open')
+    if (this.#stopping) throw new Error(`the node is stopping, so no app endpoint opens on ${protocol}`)
     const entry: {
       rpc: RpcEndpoint | null
       transport: Libp2pTransport | null
@@ -3972,6 +3990,8 @@ export class FabricNode {
         maxMessageBytes: this.transport.maxMessageBytes,
       })
       entry.transport = transport
+      // 47-GAPS B11: `stop` began while the transport started. The catch below stops it.
+      if (this.#stopping) throw new Error(`the node is stopping, so no app endpoint opens on ${protocol}`)
       const admitted = admittedOnly(
         transport,
         (peer) => this.#verifier.admitsInbound(peer),
@@ -4053,10 +4073,20 @@ export class FabricNode {
     this.rpc.close()
     // APP-01: app endpoints close with the fabric's, and their transports stop before the
     // fabric transport below, so the last transport to leave the shared limits is the fabric's.
-    const apps = [...this.#apps.values()]
-    this.#apps.clear()
-    for (const app of apps) app.rpc?.close()
-    await Promise.all(apps.map((app) => app.transport?.stop().catch(() => {})))
+    //
+    // 47-GAPS B11: each is released through `releaseAppEndpoint`, the path a host's close takes,
+    // so a reply already in flight is sent before its transport stops, and a request still
+    // running past APP_STOP_DRAIN_WITHIN_MS is answered by name. Closing at once dropped those
+    // replies. A release already running is joined, with the bound its caller gave it, so
+    // `stop` resolves only after it has. An id still opening has no endpoint to drain; its open
+    // sees `#stopping`, stops its own transport and is refused.
+    this.#stopping = true
+    await Promise.all(
+      [...this.#apps].map(async ([protocol, app]) => {
+        if (app.rpc === null) return
+        await this.releaseAppEndpoint(protocol, { drainWithinMs: APP_STOP_DRAIN_WITHIN_MS }).catch(() => {})
+      }),
+    )
     // Before the transport, and not optional: a task in flight holds a live thread,
     // and a thread nobody killed keeps the process alive after everything else has
     // been shut down. `terminate()` is idempotent, and it resolves anything pending

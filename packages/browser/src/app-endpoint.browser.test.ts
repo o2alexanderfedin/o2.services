@@ -296,6 +296,77 @@ describe('47-GAPS B10 - BrowserNode.releaseAppEndpoint', () => {
   }, 60_000)
 })
 
+/**
+ * 47-GAPS B11 (c) and (d) on the tab tier: `BrowserNode.stop` releases its app endpoints
+ * through `releaseAppEndpoint`, as `fabric-node.ts`'s `stop` does, so a reply in flight is
+ * sent before the transport stops, and a release that races the stop is joined.
+ */
+describe('47-GAPS B11 - BrowserNode.stop drains its app endpoints', () => {
+  it('[B11c] stop sends the reply to an app request in flight, and answers one still running past its bound by name', async () => {
+    const sender = await startPeer({ role: 'plain' })
+    const tab = await startTab('stop-drain', { allowPrivateAddrs: true })
+    const endpoint = await tab.openAppEndpoint(APP)
+    let open = (): void => {}
+    const gate = new Promise<void>((resolve) => {
+      open = resolve
+    })
+    const seen: number[] = []
+    endpoint.serve(async (_from, body) => {
+      const size = (body as { readonly blob: Uint8Array }).blob.byteLength
+      seen.push(size)
+      if (size === 2) return new Promise<CanonicalValue>(() => {})
+      await gate
+      return { bytes: size }
+    })
+    await tab.dial(sender.addr)
+    const ask = (bytes: number): Promise<LaneRequestOutcome> =>
+      lane.laneAppRequest({ id: sender.id, to: tab.peerId, protocol: APP, bytes, timeoutMs: 15_000 })
+    const slow = ask(1)
+    const stuck = ask(2)
+    await until(() => seen.length === 2, 10_000, 'both requests to reach the handler')
+
+    const stoppedAt = Date.now()
+    const stopping = tab.stop()
+    await until(() => !tab.libp2p.getProtocols().includes(APP), 10_000, 'the id to be unhandled')
+    open()
+    expect(await slow).toEqual({ answered: true, reply: { bytes: 1 } })
+    expect(await stuck).toEqual({ answered: true, reply: { error: `the app endpoint on ${APP} was released` } })
+    await stopping
+    const stoppedMs = Date.now() - stoppedAt
+    expect(stoppedMs).toBeLessThan(10_000)
+    console.info(`47-GAPS B11 tab stop with a request past the stop drain bound: ${stoppedMs} ms`)
+  }, 90_000)
+
+  it('[B11d] stop joins a release already running and resolves after it; an open during stop is refused', async () => {
+    const sender = await startPeer({ role: 'plain' })
+    const tab = await startTab('stop-race', { allowPrivateAddrs: true })
+    const endpoint = await tab.openAppEndpoint(APP)
+    let reached = 0
+    endpoint.serve(() => {
+      reached += 1
+      return new Promise<CanonicalValue>(() => {})
+    })
+    await tab.dial(sender.addr)
+    const stuck = lane.laneAppRequest({ id: sender.id, to: tab.peerId, protocol: APP, bytes: 3, timeoutMs: 15_000 })
+    await until(() => reached === 1, 10_000, 'the request to reach the handler')
+
+    const settled: string[] = []
+    const startedAt = Date.now()
+    const release = tab.releaseAppEndpoint(APP, { drainWithinMs: 2_000 }).then(() => settled.push('release'))
+    const opening = refusalOf(tab.openAppEndpoint('/still/opening/1.0.0'))
+    const stopping = tab.stop().then(() => settled.push('stop'))
+    await Promise.all([release, stopping])
+    const stoppedMs = Date.now() - startedAt
+
+    expect(settled).toEqual(['release', 'stop'])
+    expect(stoppedMs).toBeGreaterThanOrEqual(1_900)
+    expect(await stuck).toEqual({ answered: true, reply: { error: `the app endpoint on ${APP} was released` } })
+    expect(((await opening) as Error).message).toBe('the node is stopping, so no app endpoint opens on /still/opening/1.0.0')
+    await tab.releaseAppEndpoint(APP)
+    console.info(`47-GAPS B11 tab stop joined a 2000 ms release: ${stoppedMs} ms`)
+  }, 90_000)
+})
+
 /** Wait until `predicate` holds, or fail after `timeoutMs`. */
 async function until(predicate: () => boolean, timeoutMs: number, what: string): Promise<void> {
   const deadline = Date.now() + timeoutMs

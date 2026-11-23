@@ -142,8 +142,15 @@ export interface Mutation {
   readonly project?: MutationLane | readonly MutationLane[]
 }
 
-/** A vitest project a `caughtBy` file can run in. */
-export type MutationLane = 'node' | 'e2e' | 'agents' | 'aot'
+/**
+ * A vitest project a `caughtBy` file can run in.
+ *
+ * **`browser` added 2026-11-22 (47-24, 47-GAPS B11(f)).** The script passes `--project browser`
+ * like any other lane, and that project runs each file on chromium, firefox and webkit, so one
+ * run reads all three engines. Until then a plant on `browser-node.ts` was read by hand and its
+ * readings kept in 47-GAPS.md (B10's AR1-AR4 browser counts, B12's NG1).
+ */
+export type MutationLane = 'node' | 'e2e' | 'agents' | 'aot' | 'browser'
 
 /** An entry's lanes as a list, with the `node` default applied. */
 export function lanesOf(entry: Pick<Mutation, 'project'>): readonly MutationLane[] {
@@ -4522,6 +4529,90 @@ export const MUTATIONS: readonly Mutation[] = [
     signature: 'answers one past its bound and one that arrives meanwhile by name',
     signatureSource: 'test-title',
     project: 'node',
+  },
+  // ── SD1-SD3, 47-GAPS B11 (c) and (d) (2026-11-22, 47-24): `stop` drains app endpoints ──
+  //
+  // `stop` releases each app endpoint through `releaseAppEndpoint`, with a 1000 ms bound, and
+  // joins a release already running. SD1 and SD2 are planted on both factories: the node lane
+  // reads `fabric-node.ts`, the browser lane (`SD1b`, `SD2b`) reads `browser-node.ts`. Each was
+  // planted by hand first, watched red, restored by the surgical inverse and checked with `cmp`.
+  {
+    id: 'SD1',
+    why:
+      'B11(c), a stop lets the replies in flight out. Closing each app endpoint at once, as stop ' +
+      'did before, drops the reply to a request its handler is about to answer: the connection ' +
+      'goes with the node, and the remote peer learns nothing until its own 30 s timeout.',
+    file: 'packages/node/src/fabric-node.ts',
+    find: '        await this.releaseAppEndpoint(protocol, { drainWithinMs: APP_STOP_DRAIN_WITHIN_MS }).catch(() => {})\n',
+    replace: '        app.rpc.close()\n        await app.transport?.stop().catch(() => {})\n',
+    caughtBy: ['packages/node/src/app-endpoint.node.test.ts'],
+    // Observed: EXIT=1, `Tests  2 failed | 11 passed (13)`. The B11c case failed at 30162 ms:
+    // `expected RpcFailure: rpc to 12D3KooW... timed out after 30000ms to be null`, the old
+    // stop's cost measured. The B11d case read `expected [ 'stop', 'release' ] to deeply equal
+    // [ 'release', 'stop' ]`.
+    signature: 'stop sends the reply to an app request in flight',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
+  {
+    id: 'SD2',
+    why:
+      'B11(d), a stop joins a release already running. A stop that skips an endpoint whose release ' +
+      'has begun stops the fabric transport and libp2p under a drain that is still waiting, and ' +
+      'resolves before that release has: a caller that awaited stop still has a drain timer and a ' +
+      'live handler on a stopped node.',
+    file: 'packages/node/src/fabric-node.ts',
+    find: '        if (app.rpc === null) return\n',
+    replace: '        if (app.rpc === null || app.released !== null) return\n',
+    caughtBy: ['packages/node/src/app-endpoint.node.test.ts'],
+    // Observed: EXIT=1, `Tests  1 failed | 12 passed (13)`, `expected [ 'stop', 'release' ] to
+    // deeply equal [ 'release', 'stop' ]`.
+    signature: 'stop joins a release already running and resolves after it',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
+  {
+    id: 'SD3',
+    why:
+      'B11(d), an open that races stop. Without the check after the transport starts, an app ' +
+      'endpoint whose open was in flight when stop began is handed out on a node that is stopping, ' +
+      'with a transport nothing will stop.',
+    file: 'packages/node/src/fabric-node.ts',
+    find:
+      '      // 47-GAPS B11: `stop` began while the transport started. The catch below stops it.\n' +
+      '      if (this.#stopping) throw new Error(`the node is stopping, so no app endpoint opens on ${protocol}`)\n',
+    replace: '      // 47-GAPS B11: `stop` began while the transport started. The catch below stops it.\n',
+    caughtBy: ['packages/node/src/app-endpoint.node.test.ts'],
+    // Observed: EXIT=1, `Tests  1 failed | 12 passed (13)`, `expected null to be an instance of
+    // Error`: the open resolved.
+    signature: 'an open during stop is refused, and a release after stop is a no-op',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
+  {
+    id: 'SD1b',
+    why: 'SD1 on the tab tier: `browser-node.ts` carries the same stop body.',
+    file: 'packages/browser/src/browser-node.ts',
+    find: '        await this.releaseAppEndpoint(protocol, { drainWithinMs: APP_STOP_DRAIN_WITHIN_MS }).catch(() => {})\n',
+    replace: '        app.rpc.close()\n        await app.transport?.stop().catch(() => {})\n',
+    caughtBy: ['packages/browser/src/app-endpoint.browser.test.ts'],
+    // Observed by hand: EXIT=1, `Tests  6 failed | 21 passed (27)`, the B11c and B11d cases on
+    // chromium, firefox and webkit; B11c at about 15 300 ms, the lane request's own timeout.
+    signature: 'stop sends the reply to an app request in flight',
+    signatureSource: 'test-title',
+    project: 'browser',
+  },
+  {
+    id: 'SD2b',
+    why: 'SD2 on the tab tier: `browser-node.ts` carries the same stop body.',
+    file: 'packages/browser/src/browser-node.ts',
+    find: '        if (app.rpc === null) return\n',
+    replace: '        if (app.rpc === null || app.released !== null) return\n',
+    caughtBy: ['packages/browser/src/app-endpoint.browser.test.ts'],
+    // Observed by hand: EXIT=1, `Tests  3 failed | 24 passed (27)`, the B11d case on each engine.
+    signature: 'stop joins a release already running and resolves after it',
+    signatureSource: 'test-title',
+    project: 'browser',
   },
   {
     id: 'NG1',

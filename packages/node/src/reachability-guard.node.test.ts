@@ -1592,8 +1592,19 @@ interface OpenFinding {
  * deeply equal []`, with the reported set at 126 against this bound at 122. Raised by exactly the
  * four rows added. The two constants on the same lines (`HOST_RUNTIME_PROTOCOL_VERSION`,
  * `HOST_RUNTIME_MAX_IN_FLIGHT`) are not callable and the guard did not name them.
+ *
+ * ## LOWERED 126 -> 125 on 2026-11-22 (Phase 47, plan 47-24, 47-GAPS B11) - one row deleted
+ *
+ * `libp2p/AppProtocolRefusedError` gained a call path, and its row was deleted. 47-24 made both
+ * factories' `stop()` release each app endpoint through `releaseAppEndpoint` (B11 (c)), and
+ * `releaseAppEndpoint` constructs `AppProtocolRefusedError` for an id still opening. `stop` is
+ * reached from the entry points, so the class is too. The guard's first run over that tree
+ * named it: *"these are registered as having no call path and the guard now reaches them ...
+ * expected [ 'libp2p/AppProtocolRefusedError' ] to deeply equal []"*, with the reported set at
+ * 125. The row's own closing condition read "an entry point opens an app endpoint"; what closed
+ * it is an entry point releasing one, and the class is reached either way.
  */
-const UNREACHABLE_CEILING = 126
+const UNREACHABLE_CEILING = 125
 
 const OPEN_FINDINGS: readonly OpenFinding[] = [
   {
@@ -1721,22 +1732,6 @@ const OPEN_FINDINGS: readonly OpenFinding[] = [
       + 'part with a trap in it and a spec should be able to read it without a network '
       + 'stack: `traffic-split.test.ts` feeds it the `<relay>/p2p-circuit/webrtc/p2p/<self>` '
       + 'form directly.',
-  },
-  {
-    key: 'libp2p/AppProtocolRefusedError',
-    declaredIn: 'packages/libp2p/src/libp2p-transport.ts',
-    callers: 'unreachable-only',
-    reason:
-      'APP-01 (o2 #60), Phase 47 plan 47-03 - the refusal an app endpoint raises for a protocol '
-      + 'id starting with `/o2/`, or for an id the node already has an app endpoint on. Only '
-      + '`FabricNode.openAppEndpoint` constructs it (and, from 47-03 Task 2, '
-      + '`BrowserNode.openAppEndpoint`, which calls the same constructor), and nothing reachable '
-      + 'from the entry points calls that method: it is new public node API whose first consumer '
-      + 'is outside this repository, o2alexanderfedin/photo-compression#19. On the barrel because '
-      + 'that consumer must catch it by class. Read behaviourally by '
-      + '`packages/node/src/app-endpoint.node.test.ts`, which asserts the class and the refused id '
-      + 'for `/o2/rpc/1.0.0` and `/o2/anything` and for a second open of one id. Closes when an '
-      + 'entry point opens an app endpoint.',
   },
   {
     key: 'net/HostRuntime',

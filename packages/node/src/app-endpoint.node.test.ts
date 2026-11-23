@@ -544,3 +544,81 @@ describe('47-GAPS B10 - FabricNode.releaseAppEndpoint', () => {
     console.info(`47-GAPS B10 release with a request past its 2000 ms bound: ${releasedMs} ms`)
   }, 60_000)
 })
+
+/**
+ * 47-GAPS B11 (c) and (d): `stop()` releases app endpoints through `releaseAppEndpoint`, the
+ * path a host's close takes, so a reply already in flight is sent before the transport stops.
+ * Until then `stop` closed each endpoint at once, and the reply was dropped with the connection.
+ * A release that races `stop` is joined, and `stop` resolves only after it has.
+ */
+describe('47-GAPS B11 - FabricNode.stop drains its app endpoints', () => {
+  it('[B11c] stop sends the reply to an app request in flight, and answers one still running past its bound by name', async () => {
+    const [a, b] = await Promise.all([startNode('a'), startNode('b')])
+    await b.dial(a.multiaddrs[0]!)
+    const served = await a.openAppEndpoint(APP)
+    let open = (): void => {}
+    const gate = new Promise<void>((resolve) => {
+      open = resolve
+    })
+    const seen: CanonicalValue[] = []
+    served.serve(async (_from, body) => {
+      seen.push(body)
+      if (body === 'stuck') return new Promise<CanonicalValue>(() => {})
+      await gate
+      return { answered: body }
+    })
+    const asking = await b.openAppEndpoint(APP)
+    const slow = asking.request(a.peerId, 'slow')
+    const stuck = asking.request(a.peerId, 'stuck')
+    await until(() => seen.length === 2, 10_000, 'both requests to reach the handler')
+
+    const stoppedAt = Date.now()
+    const stopping = a.stop()
+    // The handler answers only after the stop began, so the reply is one the stop let out.
+    await until(() => !a.libp2p.getProtocols().includes(APP), 10_000, 'the id to be unhandled')
+    open()
+    expect(await failureOf(slow)).toBeNull()
+    expect(await slow).toEqual({ answered: 'slow' })
+    expect(await stuck).toEqual({ error: `the app endpoint on ${APP} was released` })
+    await stopping
+    const stoppedMs = Date.now() - stoppedAt
+    expect(stoppedMs).toBeLessThan(10_000)
+    console.info(`47-GAPS B11 stop with a request past the stop drain bound: ${stoppedMs} ms`)
+  }, 60_000)
+
+  it('[B11d] stop joins a release already running and resolves after it; an open during stop is refused, and a release after stop is a no-op', async () => {
+    const [a, b] = await Promise.all([startNode('a'), startNode('b')])
+    await b.dial(a.multiaddrs[0]!)
+    const served = await a.openAppEndpoint(APP)
+    let reached = 0
+    served.serve(() => {
+      reached += 1
+      return new Promise<CanonicalValue>(() => {})
+    })
+    const asking = await b.openAppEndpoint(APP)
+    const stuck = asking.request(a.peerId, 'stuck')
+    await until(() => reached === 1, 10_000, 'the request to reach the handler')
+
+    const settled: string[] = []
+    const startedAt = Date.now()
+    // A release with its own 2000 ms bound, then a stop while it drains, then an open whose
+    // transport is still starting when the stop begins.
+    const release = a.releaseAppEndpoint(APP, { drainWithinMs: 2_000 }).then(() => settled.push('release'))
+    const opening = failureOf(a.openAppEndpoint('/still/opening/1.0.0'))
+    const stopping = a.stop().then(() => settled.push('stop'))
+    await Promise.all([release, stopping])
+    const stoppedMs = Date.now() - startedAt
+
+    // Joined, so the release's own bound held, not the stop's shorter one.
+    expect(settled).toEqual(['release', 'stop'])
+    expect(stoppedMs).toBeGreaterThanOrEqual(1_900)
+    expect(await stuck).toEqual({ error: `the app endpoint on ${APP} was released` })
+    const refusedOpen = await opening
+    expect(refusedOpen).toBeInstanceOf(Error)
+    expect((refusedOpen as Error).message).toBe('the node is stopping, so no app endpoint opens on /still/opening/1.0.0')
+    expect((await failureOf(a.openAppEndpoint('/after/stop/1.0.0')) as Error).message).toContain('the node is stopping')
+    // A release after the stop finds nothing held.
+    await a.releaseAppEndpoint(APP)
+    console.info(`47-GAPS B11 stop joined a 2000 ms release: ${stoppedMs} ms`)
+  }, 60_000)
+})
