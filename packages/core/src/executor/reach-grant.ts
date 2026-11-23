@@ -50,10 +50,10 @@
 
 import { verifyChain } from '../capability.ts'
 import type { Delegation, PublicKeyHex } from '../capability.ts'
-import type { NameRecord } from '../naming.ts'
+import type { NameRecord, ResolveResult } from '../naming.ts'
 import type { ExecutionOutcome, Executor, Task } from '../ports.ts'
 import { hostMatchesPattern, intersectHostPatterns } from '../reach-hosts.ts'
-import type { FetchSessions, FetchStep, GuestFetchRequest } from './guest-fetch.ts'
+import type { FetchSession, FetchSessions, FetchStep, GuestFetchRequest } from './guest-fetch.ts'
 import {
   describeNetworkReachRefusal,
   describeNetworkReachRefusalForOperator,
@@ -320,6 +320,138 @@ export function refuseDeclaredReach(inner: Executor, options: RefuseDeclaredReac
         options.now,
         options.log,
       )
+    },
+  }
+}
+
+/**
+ * Why {@link reachSessionForRecord} opened no session. Every arm is a name page code can act on;
+ * the detail behind it is in the operator's reach log only.
+ */
+export type ReachSessionRefusal =
+  /** This node offers no network reach at all (the same three reasons a task reads). */
+  | 'reach-not-offered'
+  /** The node's resolver did not accept the record: no pinned anchor signed it, or it expired. */
+  | 'provenance'
+  /** The record verifies and declares no network reach, so there is nothing to grant. */
+  | 'declares-no-reach'
+  /** No configured chain grants the record a non-empty effective set. */
+  | 'not-granted'
+  /** The node is stopping, so it opens no session and sends nothing more for one it opened. */
+  | 'node-stopping'
+
+/** A session over the node's one fetch service, or why there is none. */
+export type ReachSessionResult =
+  | { readonly ok: true; readonly session: FetchSession }
+  | { readonly ok: false; readonly refusal: ReachSessionRefusal; readonly reason: string }
+
+export interface ReachSessionForRecordOptions {
+  /** The app's signed record, attached by trusted page code. Untrusted until `accept` takes it. */
+  readonly record: NameRecord
+  /** The node's own `SignedNameResolver.accept`: the same resolver provenance uses for tasks. */
+  readonly accept: (record: NameRecord, now: number) => ResolveResult
+  readonly offer: ReachOffer
+  readonly nodeKey: PublicKeyHex
+  readonly nodeId: string
+  readonly now: () => number
+  readonly log: (entry: ReachLogEntry) => void
+  /** Whether the node still serves sessions: read at open and again at every request. */
+  readonly live: () => boolean
+}
+
+/**
+ * APP-02 / CAP-04 (47-19) - the app-session path through {@link verifyReachGrant}.
+ *
+ * An app that a host runtime runs has no task, so it cannot pass through
+ * {@link grantNetworkReach}. Trusted page code attaches the app's signed `NameRecord` instead,
+ * and this builds a session from it by the same rules a task gets:
+ *
+ * 1. the node offers reach at all (`offer`), else `reach-not-offered`;
+ * 2. the node's own resolver accepts the record (`accept`, the instance provenance uses), else
+ *    `provenance`. A grant is never decided from an unverified record;
+ * 3. the record declares network reach, else `declares-no-reach`;
+ * 4. a chain covers it, read by {@link verifyReachGrant} with the record's own CID as the module
+ *    CID, else `not-granted`.
+ *
+ * **The label is public by construction.** There is no label input: a runtime cannot carry one
+ * and page code cannot pass one, so the only label an app session has is the one this function
+ * fixes. A sovereign app has no fetch path at all.
+ *
+ * **A session outlives a task, so two checks run at every request**, not only at open: the
+ * record's own expiry (an expired record is no longer one the resolver would accept) and
+ * `live()` (a stopped node sends nothing). The grant's expiry is the scope's, read by the fetch
+ * service at every request as for a task. Each such refusal gives the requestor the one
+ * not-granted text and the operator a line saying which.
+ *
+ * Every refusal gives the requestor the requestor text a task gets (47-GAPS B12: every
+ * not-granted case reads `refused-by-node: network reach not granted on <node>`) and writes the
+ * operator text to the reach log. Record-derived strings pass through `printableAscii` first,
+ * because the record is untrusted until the resolver accepts it.
+ */
+export function reachSessionForRecord(options: ReachSessionForRecordOptions): ReachSessionResult {
+  const { record, offer, nodeId, now, log, live } = options
+  // Read defensively: the record is page-attached and unverified until `accept` takes it.
+  const offered: unknown = record
+  const cid = printableAscii(typeof offered === 'object' && offered !== null ? String(record.cid) : '-')
+  const notGrantedText = describeNetworkReachRefusal({ kind: 'not-granted', moduleCid: cid, nodeId, reasons: [] })
+  const refuse = (refusal: ReachSessionRefusal, reason: string, detail: string): ReachSessionResult => {
+    log({ at: now(), detail: printableAscii(`reach refused (${refusal}) app=${cid} node=${nodeId}: ${detail}`) })
+    return { ok: false, refusal, reason }
+  }
+
+  if (!live()) return refuse('node-stopping', notGrantedText, 'the node is stopping')
+  if (!offer.offered) {
+    return refuse(
+      'reach-not-offered',
+      requestorReason({ kind: 'reach-not-offered', moduleCid: cid, why: offer.why }, nodeId),
+      `why=${offer.why}`,
+    )
+  }
+  const accepted = options.accept(record, now())
+  if (!accepted.ok) return refuse('provenance', notGrantedText, `${accepted.failure.kind}: ${accepted.reason}`)
+  if (record.wantsNetworkReach !== true) {
+    return refuse('declares-no-reach', notGrantedText, 'the record declares no network reach')
+  }
+  const verdict = verifyReachGrant({
+    record,
+    moduleCid: record.cid.toString(),
+    chains: offer.chains,
+    operatorKey: offer.operatorKey,
+    nodeKey: options.nodeKey,
+    nodeId,
+    now,
+  })
+  if (!verdict.ok) {
+    log({
+      at: now(),
+      detail: describeNetworkReachRefusalForOperator({ kind: 'not-granted', moduleCid: cid, nodeId, reasons: verdict.reasons }),
+    })
+    return { ok: false, refusal: 'not-granted', reason: notGrantedText }
+  }
+
+  const { scope, effective } = verdict
+  log({
+    at: now(),
+    detail: printableAscii(
+      `reach granted app=${cid} grant=${scope.grantRef} hosts=${effective.join(',')} ` +
+        `expiresAt=${scope.expiresAt} node=${nodeId}`,
+    ),
+  })
+  const fetcher = offer.fetcher
+  const stepRefused = (detail: string): FetchStep => {
+    log({ at: now(), detail: printableAscii(`reach refused app=${cid} node=${nodeId}: ${detail}`) })
+    return { kind: 'refused', reason: `network reach not granted on ${printableAscii(nodeId)}` }
+  }
+  return {
+    ok: true,
+    session: {
+      fetch: async (request) => {
+        if (!live()) return stepRefused('the node is stopping')
+        const at = now()
+        // Inclusive, as `NameRecord` reads it: a record is spent at its expiry instant.
+        if (at >= record.expiresAt) return stepRefused(`the record expired at ${record.expiresAt}`)
+        return fetcher(request, scope)
+      },
     },
   }
 }

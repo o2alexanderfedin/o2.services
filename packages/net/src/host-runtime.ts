@@ -14,7 +14,7 @@
  * The wire shapes and refusal names are `host-runtime-protocol.ts`'s.
  */
 
-import type { Blockstore, ChainResult, Delegation, PublicKeyHex, RecordIndex, VerifyOptions } from '@o2/core'
+import type { Blockstore, ChainResult, Delegation, FetchSession, PublicKeyHex, RecordIndex, VerifyOptions } from '@o2/core'
 import {
   HOST_RUNTIME_MAX_IN_FLIGHT,
   HOST_RUNTIME_PROTOCOL_VERSION,
@@ -50,6 +50,14 @@ export interface HostRuntimeNode {
   readonly recordIndex: RecordIndex
   /** `verifyChain` with the clock supplied by the page, never by the runtime. */
   verifyChain(chain: readonly Delegation[], options: Omit<VerifyOptions, 'now'>): ChainResult
+  /**
+   * APP-02 / CAP-04 (47-19): the app's fetch session, which trusted page code got from the
+   * node's `openReachSession(record)` for the app's signed record. Its fetcher is the node's ONE
+   * fetch service, so a runtime's fetch is grant-checked and egress-recorded exactly as a WASM
+   * guest's is. Absent (page code attached no record, or the node refused it): every `fetch` is
+   * refused as not granted. The runtime cannot set it, and nothing it sends carries a label.
+   */
+  readonly reach?: FetchSession
 }
 
 /** What a runtime said about itself in `hello` (#61 rule 3). */
@@ -281,6 +289,16 @@ export class HostRuntime {
         return { ok: true, fields: { nodeKeys: [...(await node.recordIndex.providers(request.cid))] } }
       case 'recordsFor':
         return { ok: true, fields: { records: (await node.recordIndex.recordsFor(request.nodeKey)) ?? null } }
+      case 'fetch': {
+        // One text for every not-granted case (47-GAPS B12), the one a guest reads.
+        const session = node.reach
+        if (session === undefined) {
+          return { ok: false, refusal: 'refused-by-node', detail: `network reach not granted on ${node.peerId}` }
+        }
+        const step = await session.fetch(request.request)
+        if (step.kind === 'refused') return { ok: false, refusal: 'refused-by-node', detail: step.reason }
+        return { ok: true, fields: { response: step.response } }
+      }
       case 'verifyChain': {
         const verdict = node.verifyChain(request.chain as readonly Delegation[], {
           ownerKey: request.ownerKey,

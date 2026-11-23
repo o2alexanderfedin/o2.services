@@ -118,6 +118,7 @@ import {
   guardSovereignty,
   isStartBrowserLabel,
   publishCapabilities,
+  reachSessionForRecord,
   refuseDeclaredReach,
   requestEnrollment,
   subtleUserSigner,
@@ -131,12 +132,16 @@ import type {
   Delegation,
   Executor,
   IssuanceBudget,
+  NameRecord,
   NodeCertificate,
   NodeRecords,
   NodeSovereignty,
   PublicKeyHex,
   ReachLogEntry,
+  ReachOffer,
+  ReachSessionResult,
   RecordIndex,
+  ResolveResult,
   ResultAttestor,
   SelfRecordIndexOptions,
   StartOutcome,
@@ -1001,6 +1006,17 @@ export interface ReachGrantsOption {
  * an unbounded array on a process meant to run for weeks is a leak.
  */
 export const REACH_LOG_LIMIT = 64
+
+/**
+ * APP-02 / CAP-04 (47-19) - the pieces `FabricNode.openReachSession` builds an app session from,
+ * named once in the factory beside the task path that uses the same ones.
+ */
+interface AppReach {
+  readonly accept: (record: NameRecord, now: number) => ResolveResult
+  readonly offer: ReachOffer
+  readonly nodeKey: PublicKeyHex
+  readonly log: (entry: ReachLogEntry) => void
+}
 
 /**
  * How many admission decisions a node keeps.
@@ -1920,6 +1936,11 @@ export class FabricNode {
    */
   readonly #declinedReach: readonly string[]
   /**
+   * APP-02 / CAP-04 (47-19) - what {@link openReachSession} builds an app session from: the
+   * resolver provenance uses, the offer the grant adapter uses, and the one reach log.
+   */
+  readonly #appReach: AppReach
+  /**
    * APP-01 - the app endpoints this node has open, by protocol id.
    *
    * A protocol id is entered here before its transport starts, so a second call for the same
@@ -1978,6 +1999,7 @@ export class FabricNode {
     admissionLog: readonly AdmissionDecision[]
     fetchService: FetchService | null
     declinedReach: readonly string[]
+    appReach: AppReach
     ownDatastore: FsDatastore | null
   }) {
     this.libp2p = parts.libp2p
@@ -2006,6 +2028,7 @@ export class FabricNode {
     this.#admissionLog = parts.admissionLog
     this.#fetchService = parts.fetchService
     this.#declinedReach = parts.declinedReach
+    this.#appReach = parts.appReach
     this.#relayFailures = parts.relayFailures
     this.#sovereignCids = parts.sovereignCids
     this.#startLedger = parts.startLedger
@@ -3065,6 +3088,30 @@ export class FabricNode {
     // from, so it refuses every declaring task by name and reaches no grant code. The
     // closures read `fetchService` (declared above), `fetchSessions` and `writeReach` (below), and
     // run only when `provenance` is applied, after all three exist.
+    //
+    // APP-02 / CAP-04 (47-19): the resolver and the offer are named once here, because
+    // `openReachSession` reads both too. An app's record is accepted by THIS resolver, the one
+    // provenance accepts task records with (one version memory per node), and checked against
+    // THIS offer, whose fetcher is the one fetch service. On a node that runs unsigned
+    // artifacts the resolver pins no anchor and the offer is not made, so no app session opens.
+    const resolver = new SignedNameResolver(anchors === 'runs-unsigned-artifacts' ? [] : anchors)
+    const reachOffer: ReachOffer =
+      fetchService === null || reach === undefined
+        ? {
+            offered: false,
+            why:
+              anchors === 'runs-unsigned-artifacts'
+                ? 'unsigned-artifacts'
+                : reach === undefined
+                  ? 'no-reach-grants'
+                  : 'holds-no-certificate',
+          }
+        : {
+            offered: true,
+            operatorKey: reach.operatorKey,
+            chains: reach.chains,
+            fetcher: (request, scope) => fetchService.fetch(request, scope),
+          }
     const provenance =
       anchors === 'runs-unsigned-artifacts'
         ? (inner: Executor): Executor =>
@@ -3077,15 +3124,7 @@ export class FabricNode {
         : (inner: Executor): Executor =>
             guardModuleProvenance(
               grantNetworkReach(inner, {
-                offer:
-                  fetchService === null || reach === undefined
-                    ? { offered: false, why: reach === undefined ? 'no-reach-grants' : 'holds-no-certificate' }
-                    : {
-                        offered: true,
-                        operatorKey: reach.operatorKey,
-                        chains: reach.chains,
-                        fetcher: (request, scope) => fetchService.fetch(request, scope),
-                      },
+                offer: reachOffer,
                 nodeKey: audience,
                 nodeId: libp2p.peerId.toString(),
                 sessions: fetchSessions,
@@ -3093,7 +3132,7 @@ export class FabricNode {
                 log: writeReach,
               }),
               {
-                resolver: new SignedNameResolver(anchors),
+                resolver,
                 // A thunk, never a captured number — see `ModuleProvenance.now`. A node
                 // that read the clock here would keep running an expired record for its
                 // whole uptime.
@@ -3370,6 +3409,12 @@ export class FabricNode {
       admissionLog,
       fetchService,
       declinedReach,
+      appReach: {
+        accept: (record, now) => resolver.accept(record, now),
+        offer: reachOffer,
+        nodeKey: audience,
+        log: writeReach,
+      },
       ownDatastore,
     })
 
@@ -3902,6 +3947,34 @@ export class FabricNode {
    */
   get reachLog(): readonly string[] {
     return this.#fetchService?.log ?? [...this.#declinedReach]
+  }
+
+  /**
+   * APP-02 / CAP-04 (47-19) - a fetch session for an app a host runtime runs, over this node's
+   * ONE fetch service, under the same grant check and into the same egress manifest as a WASM
+   * guest's fetches.
+   *
+   * Trusted page code calls this with the app's signed `NameRecord` and hands the session to
+   * `HostRuntime` as `HostRuntimeNode.reach`. The record is accepted by the resolver provenance
+   * uses for tasks and checked against the operator's reach grants by `verifyReachGrant`, with
+   * the record's own CID as the module CID. The label is public by construction: nothing a
+   * runtime sends can carry one. Refused by name (`reach-not-offered`, `provenance`,
+   * `declares-no-reach`, `not-granted`, `node-stopping`) with the requestor text, and the reason
+   * goes to {@link reachLog}. A session sends nothing once {@link stop} has begun.
+   * `browser-node.ts` carries the same method.
+   */
+  openReachSession(record: NameRecord): ReachSessionResult {
+    const reach = this.#appReach
+    return reachSessionForRecord({
+      record,
+      accept: reach.accept,
+      offer: reach.offer,
+      nodeKey: reach.nodeKey,
+      nodeId: this.peerId,
+      now: () => Date.now(),
+      log: reach.log,
+      live: () => !this.#stopping,
+    })
   }
 
   get reservedPeerIds(): readonly string[] {

@@ -179,7 +179,11 @@ export type { NetworkReachRefusal } from './executor/network-reach-guard.ts'
 // only production calls sit inside an adapter's `execute` member, which the reachability walk
 // does not follow, so a barrel line would name them unreached.
 export { grantNetworkReach, refuseDeclaredReach } from './executor/reach-grant.ts'
-export type { ReachFetcher, ReachLogEntry, ReachScope } from './executor/reach-grant.ts'
+export type { ReachFetcher, ReachLogEntry, ReachOffer, ReachScope } from './executor/reach-grant.ts'
+// APP-02 / CAP-04 (47-19): the app-session path, called by both factories' `openReachSession`
+// methods, which page code calls and no in-tree entry point does (an `OPEN_FINDINGS` row).
+export { reachSessionForRecord } from './executor/reach-grant.ts'
+export type { ReachSessionRefusal, ReachSessionResult } from './executor/reach-grant.ts'
 export { NETWORK_REACH_FEATURE } from './executor/reach-grant.ts'
 
 // Leg 3's wrapper, beside leg 1's above. Composed nowhere until Plan 19-15.

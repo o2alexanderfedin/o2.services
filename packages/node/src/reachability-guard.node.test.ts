@@ -1603,8 +1603,19 @@ interface OpenFinding {
  * expected [ 'libp2p/AppProtocolRefusedError' ] to deeply equal []"*, with the reported set at
  * 125. The row's own closing condition read "an entry point opens an app endpoint"; what closed
  * it is an entry point releasing one, and the class is reached either way.
+ *
+ * ## RAISED 125 -> 126 on 2026-11-22 (Phase 47, plan 47-19, APP-02 / CAP-04) - one row added
+ *
+ * `core/reachSessionForRecord`, named in `OPEN_FINDINGS`. 47-19 put it on `@o2/core`'s barrel in
+ * the same commit as this raise, because both factories import it. Its only callers are the two
+ * `openReachSession` methods, which trusted page code calls and no in-tree entry point does. The
+ * guard's first run over that tree named exactly that one: `expected [
+ * 'core/reachSessionForRecord' ] to deeply equal []`, with the reported set at 126 against this
+ * bound at 125. Raised by exactly the one row added. The type-only lines beside it
+ * (`ReachOffer`, `ReachSessionRefusal`, `ReachSessionResult`) are not callable and the guard did
+ * not name them, and no 47-14 host-runtime row moved.
  */
-const UNREACHABLE_CEILING = 125
+const UNREACHABLE_CEILING = 126
 
 const OPEN_FINDINGS: readonly OpenFinding[] = [
   {
@@ -1778,6 +1789,20 @@ const OPEN_FINDINGS: readonly OpenFinding[] = [
       + 'which no entry point constructs (see `net/HostRuntime`); on the barrel so a provider can '
       + 'check a message with the host\'s own codec. First consumer '
       + 'o2alexanderfedin/photo-compression#19. Closes with `net/HostRuntime`.',
+  },
+  {
+    key: 'core/reachSessionForRecord',
+    declaredIn: 'packages/core/src/executor/reach-grant.ts',
+    callers: 'unreachable-only',
+    reason:
+      'APP-02 / CAP-04, Phase 47 plan 47-19 - the app-session path through `verifyReachGrant`: '
+      + 'library surface for an embedder. Its only callers are the two `openReachSession` methods '
+      + '(`FabricNode` and `BrowserNode`), which trusted page code calls with the app\'s signed '
+      + 'record before it opens a `HostRuntime`, and no in-tree entry point does. On the barrel '
+      + 'because both factories import it. Read behaviourally by '
+      + '`packages/node/src/reach-fetch.node.test.ts` (CAP-04 - one fetch service serves a guest '
+      + 'and a runtime). First consumer o2alexanderfedin/photo-compression#19. Closes when an '
+      + 'entry point opens a reach session (with `net/HostRuntime`).',
   },
   {
     key: 'libp2p/RelayServiceLog',

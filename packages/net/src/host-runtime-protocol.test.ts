@@ -1,4 +1,4 @@
-import { MemoryNetwork } from '@o2/core'
+import { MAX_FETCH_REQUEST_BYTES, MemoryNetwork, encodeCanonical } from '@o2/core'
 import type { Blockstore, CanonicalValue, NodeRecords, PublicKeyHex, RecordIndex } from '@o2/core'
 import { base58btc } from 'multiformats/bases/base58'
 import { CID } from 'multiformats/cid'
@@ -29,6 +29,25 @@ const KEY = 'ab'.repeat(32)
 function refusalOf(value: unknown): HostRuntimeRefusal | 'accepted' {
   const parsed = parseHostRuntimeRequest(value)
   return parsed.ok ? 'accepted' : parsed.refusal
+}
+
+/**
+ * A guest fetch request as the guest encodes it (DAG-CBOR), padded with a header so the encoding
+ * is exactly `size` bytes when `size` is given.
+ */
+function fetchRequestBytes(url: string, size?: number): Uint8Array<ArrayBuffer> {
+  const encode = (headers: Record<string, string>): Uint8Array<ArrayBuffer> => {
+    const encoded = encodeCanonical({ url, method: 'GET', headers, body: new Uint8Array() })
+    if (!encoded.ok) throw new Error('fixture did not encode')
+    return encoded.bytes
+  }
+  if (size === undefined) return encode({})
+  // Grow the pad until the length matches; CBOR length prefixes change size in steps, so walk.
+  for (let pad = Math.max(0, size - 200); pad <= size; pad++) {
+    const bytes = encode({ x: 'a'.repeat(pad) })
+    if (bytes.byteLength === size) return bytes
+  }
+  throw new Error(`no padding gives exactly ${size} bytes`)
 }
 
 describe('APP-02 - the host-runtime codec refuses by name (o2 #61)', () => {
@@ -65,12 +84,52 @@ describe('APP-02 - the host-runtime codec refuses by name (o2 #61)', () => {
     }
   })
 
-  it('refuses an op not in the protocol, delegate and publish, and fetch, each by its own name', () => {
+  it('refuses an op not in the protocol, and delegate and publish, each by its own name', () => {
     expect(refusalOf({ v: 1, id: 0, op: 'teleport' })).toBe('not-in-protocol')
     expect(refusalOf({ v: 1, id: 0, op: 'constructor' })).toBe('not-in-protocol')
     expect(refusalOf({ v: 1, id: 0, op: 'delegate' })).toBe('not-offered-in-v1')
     expect(refusalOf({ v: 1, id: 0, op: 'publish' })).toBe('not-offered-in-v1')
-    expect(refusalOf({ v: 1, id: 0, op: 'fetch' })).toBe('fetch-not-wired')
+    // 47-19: fetch is in the protocol; with no request it is malformed, not refused as unwired.
+    expect(refusalOf({ v: 1, id: 0, op: 'fetch' })).toBe('malformed')
+  })
+
+  it('[47-19] takes fetch with one field, the guest DAG-CBOR request, decoded by the guest parser; a label or any other field is refused', () => {
+    const accepted = parseHostRuntimeRequest({ v: 1, id: 3, op: 'fetch', request: fetchRequestBytes('https://reach.o2.test/a') })
+    expect(accepted).toEqual({
+      ok: true,
+      request: { id: 3, op: 'fetch', request: { url: 'https://reach.o2.test/a', method: 'GET', headers: {}, body: new Uint8Array() } },
+    })
+    const request = fetchRequestBytes('https://reach.o2.test/a')
+    // T-47-46: a runtime never chooses its label.
+    for (const label of ['public', 'sovereign', null]) {
+      const parsed = parseHostRuntimeRequest({ v: 1, id: 0, op: 'fetch', request, label })
+      expect(parsed).toEqual({ ok: false, id: 0, refusal: 'malformed', detail: 'fetch carries no field label' })
+    }
+    expect(refusalOf({ v: 1, id: 0, op: 'fetch', request, url: 'https://reach.o2.test/a' })).toBe('malformed')
+    expect(refusalOf({ v: 1, id: 0, op: 'fetch', request: 'https://reach.o2.test/a' })).toBe('malformed')
+    // Not DAG-CBOR, and a map missing a key: the guest parser's own refusals.
+    const notCbor = parseHostRuntimeRequest({ v: 1, id: 0, op: 'fetch', request: new Uint8Array([0xff, 0x00]) })
+    expect(notCbor.ok ? null : [notCbor.refusal, notCbor.detail.startsWith('fetch: the fetch request is not DAG-CBOR')]).toEqual(['malformed', true])
+    const encoded = encodeCanonical({ url: 'https://reach.o2.test/a', method: 'GET', headers: {} })
+    if (!encoded.ok) throw new Error('fixture did not encode')
+    expect(parseHostRuntimeRequest({ v: 1, id: 0, op: 'fetch', request: encoded.bytes })).toMatchObject({
+      ok: false,
+      refusal: 'malformed',
+      detail: 'fetch: the fetch request must have exactly the keys body, headers, method, url',
+    })
+  })
+
+  it('[47-19] refuses a fetch request over the guest cap by name, and takes one at the cap', () => {
+    const at = fetchRequestBytes('https://reach.o2.test/a', MAX_FETCH_REQUEST_BYTES)
+    expect(at.byteLength).toBe(MAX_FETCH_REQUEST_BYTES)
+    expect(refusalOf({ v: 1, id: 0, op: 'fetch', request: at })).toBe('accepted')
+    const over = fetchRequestBytes('https://reach.o2.test/a', MAX_FETCH_REQUEST_BYTES + 1)
+    expect(parseHostRuntimeRequest({ v: 1, id: 0, op: 'fetch', request: over })).toEqual({
+      ok: false,
+      id: 0,
+      refusal: 'body-too-large',
+      detail: `a fetch request of ${MAX_FETCH_REQUEST_BYTES + 1} bytes against ${MAX_FETCH_REQUEST_BYTES}`,
+    })
   })
 
   it('refuses an op or a field naming a secret key, at any depth', () => {
@@ -202,7 +261,7 @@ describe('APP-02 - the host-runtime codec refuses by name (o2 #61)', () => {
       'too-many-in-flight',
       'malformed',
       'not-offered-in-v1',
-      'fetch-not-wired',
+      'refused-by-node',
       'body-too-large',
       'app-not-open',
       'op-failed',
@@ -409,21 +468,23 @@ describe('APP-02 - the host refuses by state: hello, ids, in-flight bound, close
     expect(h.received[1]).toEqual({ v: 1, id: 1, ok: true, cid: (await blockCid(new Uint8Array(0))).toString() })
   })
 
-  it('refuses a block over the node bound by name, and fetch, delegate and publish over the port', async () => {
+  it('refuses a block over the node bound by name, a fetch with no session attached, and delegate and publish over the port', async () => {
     const h = harness()
     h.send({ v: 1, id: 0, op: 'hello', name: 'codec-lane', version: '1' })
     h.send({ v: 1, id: 1, op: 'block.put', bytes: new Uint8Array(1025) })
-    h.send({ v: 1, id: 2, op: 'fetch', url: 'https://example.org/' })
+    h.send({ v: 1, id: 2, op: 'fetch', request: fetchRequestBytes('https://example.org/') })
     h.send({ v: 1, id: 3, op: 'delegate' })
     h.send({ v: 1, id: 4, op: 'publish' })
     await h.until(5)
     const refusal = (id: number): unknown => h.received.find((m) => m['id'] === id)?.['refusal']
     expect([refusal(1), refusal(2), refusal(3), refusal(4)]).toEqual([
       'body-too-large',
-      'fetch-not-wired',
+      'refused-by-node',
       'not-offered-in-v1',
       'not-offered-in-v1',
     ])
+    // 47-19: no `reach` on the node, so the one not-granted text a guest reads (47-GAPS B12).
+    expect(h.received.find((m) => m['id'] === 2)?.['reason']).toBe('refused-by-node: network reach not granted on peer-under-test')
     // The 1024-byte bound itself is accepted.
     h.send({ v: 1, id: 5, op: 'block.put', bytes: new Uint8Array(1024) })
     await h.until(6)

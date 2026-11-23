@@ -91,17 +91,19 @@ import {
   SubjectAlternativeNameExtension,
   X509CertificateGenerator,
 } from '@peculiar/x509'
-import { MAX_FETCH_RESPONSE_BYTES, delegate, signName } from '@o2/core'
+import { MAX_FETCH_RESPONSE_BYTES, delegate, signName, verifyChain } from '@o2/core'
 import type {
   Delegation,
   ExecutionOutcome,
+  FetchSession,
   GuestFetchRequest,
+  NameRecord,
   PublicKeyHex,
   Task,
   Transport,
 } from '@o2/core'
 import { SEED_BYTES, identityFromSeed } from '@o2/libp2p'
-import { EgressGuard, FetchService, RemoteExecutor, blockCid } from '@o2/net'
+import { EgressGuard, FetchService, HostRuntime, RemoteExecutor, blockCid } from '@o2/net'
 import type { CID } from 'multiformats/cid'
 // Test-only relative imports, as `fabric-node.node.test.ts` takes the fixtures.
 import { wasiFetch } from '../../aot/src/fixtures/wasi-fixtures.ts'
@@ -111,8 +113,8 @@ import {
   fetchRequestBytes,
   moduleFetching,
 } from '../../core/src/executor/fixtures.ts'
-import type { FetchScope, PinnedAddress } from '@o2/net'
-import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import type { FetchScope, HostRuntimeNode, PinnedAddress } from '@o2/net'
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { OWNER_KEY, chainSupplierFor } from './capability-fixture.ts'
 import { FabricNode, REACH_LOG_LIMIT } from './fabric-node.ts'
 import type { FabricNodeOptions } from './fabric-node.ts'
@@ -1713,4 +1715,268 @@ describe('CAP-02 - success criterion 2 at a real FabricNode', () => {
       expect(reading.log, name).toEqual([])
     }
   }, 120_000)
+})
+
+/**
+ * Success criterion 4, first sentence, where it can fail: ONE FabricNode, ONE FetchService, ONE
+ * egress manifest, two callers. A WASM guest's host-import fetch (a task over real RPC) and an
+ * APP-02 runtime's `fetch` message (a `HostRuntime` over a `MessageChannel`, whose session page
+ * code got from `node.openReachSession(appRecord)`) are checked against the same grants and
+ * recorded by the same tap.
+ *
+ * The one service is read three ways in the same run: a spy on `FetchService.prototype.fetch`
+ * sees two calls on one instance, the node's pinned port is asked twice, and the hermetic server
+ * records both requests. A runtime refused for a declared but ungranted host reads byte for byte
+ * the text a guest's task outcome carries for the same host on the same node.
+ */
+describe('CAP-04 - one fetch service serves a guest and a runtime', () => {
+  const USER_SEED = new Uint8Array(SEED_BYTES).fill(0x91)
+  const OPERATOR_PRIV = new Uint8Array(32).fill(0x92)
+  const PUBLISHER_PRIV = new Uint8Array(32).fill(0x93)
+  /** A second pinned publisher, whom no chain names: its records verify and are not granted. */
+  const OTHER_PRIV = new Uint8Array(32).fill(0x94)
+  /** A key no node pins: its records fail provenance. */
+  const STRANGER_PRIV = new Uint8Array(32).fill(0x95)
+  const keyOf = (priv: Uint8Array): PublicKeyHex =>
+    delegate(priv, { ownerId: 'throwaway', audience: 'throwaway', abilities: ['execute'], expiresAt: 1 }).issuer
+  const operatorKey = keyOf(OPERATOR_PRIV)
+  const publisherKey = keyOf(PUBLISHER_PRIV)
+  const otherKey = keyOf(OTHER_PRIV)
+  const HOUR = 3_600_000
+  const WILD_GRANTED = `api${WILDCARD_SUFFIX}`
+  const WILD_ASKED = `b${WILDCARD_SUFFIX}`
+  /** Declared by the app and by the guest; the chain grants only `REACH_HOST` and `WILD_GRANTED`. */
+  const DECLARED = [`*${WILDCARD_SUFFIX}`, REACH_HOST] as const
+  const FETCH_WILD = moduleFetching([fetchRequestBytes(`https://${WILD_ASKED}/`)])
+  /** The app's artifact: any bytes; its record's CID is what a `moduleCid` subject would name. */
+  const APP_BYTES = new TextEncoder().encode('the photo app, as its publisher signed it') as Uint8Array<ArrayBuffer>
+
+  let ca: TestCa
+  let server: LoopbackHttps
+  let workdir: string
+  let provider: FabricNode
+  let submitter: FabricNode
+  let appCid: CID
+  let granting: { node: FabricNode; targets: (PinnedAddress | null)[] }
+  const running: FabricNode[] = []
+  const hosts: HostRuntime[] = []
+  const ports: MessagePort[] = []
+
+  async function startNode(name: string, extra: Partial<FabricNodeOptions>): Promise<FabricNode> {
+    const node = await FabricNode.start({
+      relayAdmission: 'admits-any-peer',
+      startReporting: 'reports-its-own-start',
+      blockstoreDir: join(workdir, name),
+      listen: ['/ip4/127.0.0.1/tcp/0'],
+      trustAnchors: [],
+      ...extra,
+    })
+    running.push(node)
+    return node
+  }
+
+  /** The operator's one chain to `nodeKey`: every record `publisherKey` signs, over two hosts. */
+  const publisherChain = (nodeKey: PublicKeyHex): readonly (readonly Delegation[])[] => [
+    [
+      delegate(OPERATOR_PRIV, {
+        audience: nodeKey,
+        ownerId: operatorKey,
+        abilities: ['reach'],
+        expiresAt: Date.now() + HOUR,
+        hosts: [REACH_HOST, WILD_GRANTED],
+        subject: { publisher: publisherKey },
+      }),
+    ],
+  ]
+
+  /** An enrolled node pinned to both publishers, granting by `publisherChain`, with a recording port. */
+  async function grantingNode(name: string, seedByte: number, extra: Partial<FabricNodeOptions> = {}) {
+    const dir = join(workdir, name)
+    await mkdir(dir, { recursive: true })
+    const seed = new Uint8Array(SEED_BYTES).fill(seedByte)
+    await writeFile(join(dir, IDENTITY_FILE), seed)
+    const identity = await identityFromSeed(seed)
+    const real = createPinnedHttpsPort({ ca: [ca.pem], tcpPort: server.port })
+    const targets: (PinnedAddress | null)[] = []
+    const node = await startNode(name, {
+      trustAnchors: [publisherKey, otherKey],
+      enrollment: { userPrivateKey: USER_SEED, providerAddr: provider.multiaddrs[0] ?? '' },
+      reachGrants: {
+        operatorKey,
+        chains: publisherChain(identity.nodeKey),
+        port: (url, init, target) => {
+          targets.push(target)
+          return real(url, init, target)
+        },
+        resolve: async () => [{ address: '127.0.0.1', family: 4 }],
+        addresses: { [REACH_HOST]: ['127.0.0.1'], [WILD_GRANTED]: ['127.0.0.1'], [WILD_ASKED]: ['127.0.0.1'] },
+      },
+      ...extra,
+    })
+    return { node, targets }
+  }
+
+  beforeAll(async () => {
+    ca = await createTestCa('o2 one fetch service CA')
+    server = await startLoopbackHttps(await ca.issueLeaf(LEAF_NAMES))
+    workdir = await mkdtemp(join(tmpdir(), 'o2-one-fetch-service-'))
+    appCid = await blockCid(APP_BYTES)
+    ;[provider, submitter] = await Promise.all([
+      startNode('provider', { issuesCertificates: 'issues-without-an-aggregate-budget' }),
+      startNode('submitter', {}),
+    ])
+    granting = await grantingNode('granting', 0x96)
+    expect(granting.node.offersNetworkReach).toBe(true)
+    await submitter.dial(granting.node.multiaddrs[0] ?? '')
+  }, 60_000)
+
+  afterAll(async () => {
+    await Promise.all(hosts.splice(0).map((host) => host.close().catch(() => {})))
+    for (const port of ports.splice(0)) port.close()
+    await Promise.all(running.splice(0).map((node) => node.stop().catch(() => {})))
+    await server?.close()
+    await rm(workdir, { recursive: true, force: true })
+  })
+
+  /** The app's record as a publisher signs it. */
+  function appRecord(signer: Uint8Array, fields: Partial<Parameters<typeof signName>[1]> = {}): NameRecord {
+    return signName(signer, {
+      name: 'cap04-app',
+      cid: appCid,
+      version: 1,
+      expiresAt: Date.now() + HOUR,
+      wantsNetworkReach: true,
+      wantedHosts: DECLARED,
+      ...fields,
+    })
+  }
+
+  /** A public task for `module`, signed by the publisher, declaring `DECLARED`. */
+  async function guestTask(node: FabricNode, module: Uint8Array<ArrayBuffer>): Promise<Task> {
+    const moduleCid = await node.store.put(module)
+    const inputCid = await node.store.put(new Uint8Array([0xa0]) as Uint8Array<ArrayBuffer>)
+    const moduleRecord = signName(PUBLISHER_PRIV, {
+      name: 'cap04-guest',
+      cid: moduleCid,
+      version: 1,
+      expiresAt: Date.now() + HOUR,
+      wantsNetworkReach: true,
+      wantedHosts: DECLARED,
+    })
+    return { moduleCid, inputCid, partitionIndex: 0, partitionCount: 1, label: 'public', moduleRecord }
+  }
+
+  /** What trusted page code hands the host, with the app's session when it has one. */
+  function capabilitiesOf(node: FabricNode, reach: FetchSession | undefined): HostRuntimeNode {
+    return {
+      peerId: node.peerId,
+      nodeKey: node.nodeKey,
+      ownerKey: node.certificate?.userKey ?? null,
+      openAppEndpoint: (protocol) => node.openAppEndpoint(protocol),
+      releaseAppEndpoint: (protocol) => node.releaseAppEndpoint(protocol),
+      maxMessageBytes: node.transport.maxMessageBytes,
+      blockstore: node.blockstore,
+      recordIndex: node.recordIndex,
+      verifyChain: (chain, options) => verifyChain(chain, { ...options, now: Date.now() }),
+      ...(reach === undefined ? {} : { reach }),
+    }
+  }
+
+  /** Open a host on `node` and return an `ask` that sends one v1 request and awaits its reply. */
+  async function runtimeOn(node: FabricNode, reach: FetchSession | undefined) {
+    const channel = new MessageChannel()
+    ports.push(channel.port1, channel.port2)
+    hosts.push(new HostRuntime(capabilitiesOf(node, reach), channel.port1))
+    const waiting = new Map<number, (reply: Record<string, unknown>) => void>()
+    channel.port2.addEventListener('message', (event: MessageEvent) => {
+      const reply = event.data as Record<string, unknown>
+      if (typeof reply['id'] === 'number') waiting.get(reply['id'])?.(reply)
+    })
+    channel.port2.start()
+    let next = 0
+    const ask = (fields: Record<string, unknown>): Promise<Record<string, unknown>> => {
+      const id = next++
+      const reply = new Promise<Record<string, unknown>>((resolve) => waiting.set(id, resolve))
+      channel.port2.postMessage({ ...fields, v: 1, id })
+      return reply
+    }
+    expect(await ask({ op: 'hello', name: 'cap04-runtime', version: '1' })).toMatchObject({ ok: true })
+    return ask
+  }
+
+  const sessionOf = (node: FabricNode, record: NameRecord): FetchSession => {
+    const opened = node.openReachSession(record)
+    if (!opened.ok) throw new Error(`no session: ${opened.refusal}: ${opened.reason}`)
+    return opened.session
+  }
+
+  const overRpc = (node: FabricNode, task: Task): Promise<ExecutionOutcome> =>
+    new RemoteExecutor(node.peerId, submitter.rpc, 'dispatches-unauthenticated').execute(task)
+
+  const fetchEntries = (node: FabricNode): readonly { to: string; bytes: number }[] =>
+    node.egress.manifest.entries.filter((entry) => entry.to.startsWith('https://'))
+
+  it('serves a guest fetch and a runtime fetch through the one FetchService the node built, both in its one manifest', async () => {
+    const { node, targets } = granting
+    const spy = vi.spyOn(FetchService.prototype, 'fetch')
+    try {
+      const requestsBefore = server.requests.length
+      const targetsBefore = targets.length
+      const entriesBefore = fetchEntries(node).length
+
+      const outcome = await overRpc(node, await guestTask(node, MODULE_FETCHES_ONCE))
+      expect(outcome.ok, outcome.ok ? '' : outcome.reason).toBe(true)
+
+      const ask = await runtimeOn(node, sessionOf(node, appRecord(PUBLISHER_PRIV)))
+      const reply = await ask({ op: 'fetch', request: fetchRequestBytes(`https://${REACH_HOST}/app`) })
+
+      // The target first: a fetch that took another path would show here before the outcome.
+      expect(server.requests.slice(requestsBefore).map((r) => [r.method, r.path, r.host])).toEqual([
+        ['GET', '/one', REACH_HOST],
+        ['GET', '/app', REACH_HOST],
+      ])
+      expect(targets.slice(targetsBefore)).toEqual([
+        { address: '127.0.0.1', family: 4 },
+        { address: '127.0.0.1', family: 4 },
+      ])
+      expect(spy.mock.calls.length).toBe(2)
+      expect(spy.mock.contexts[0]).toBeInstanceOf(FetchService)
+      expect(spy.mock.contexts[1]).toBe(spy.mock.contexts[0])
+      expect(fetchEntries(node).slice(entriesBefore)).toEqual([
+        { to: `https://${REACH_HOST}`, bytes: bareRequestBytes('GET', `https://${REACH_HOST}/one`) },
+        { to: `https://${REACH_HOST}`, bytes: bareRequestBytes('GET', `https://${REACH_HOST}/app`) },
+      ])
+
+      expect(reply).toMatchObject({ v: 1, ok: true, response: { status: 200 } })
+      const response = reply['response'] as { body: Uint8Array }
+      expect(new TextDecoder().decode(response.body)).toBe('reached /app')
+      expect(node.reachLog.some((line) => line.startsWith(`reach granted app=${appCid.toString()} `))).toBe(true)
+    } finally {
+      spy.mockRestore()
+    }
+  }, 60_000)
+
+  it('refuses a runtime fetch to a declared but ungranted host with the text a guest gets for it, before anything leaves', async () => {
+    const { node, targets } = granting
+    const requestsBefore = server.requests.length
+    const targetsBefore = targets.length
+    const entriesBefore = fetchEntries(node).length
+
+    const guest = await overRpc(node, await guestTask(node, FETCH_WILD))
+    const ask = await runtimeOn(node, sessionOf(node, appRecord(PUBLISHER_PRIV)))
+    const reply = await ask({ op: 'fetch', request: fetchRequestBytes(`https://${WILD_ASKED}/`) })
+
+    expect(server.requests.slice(requestsBefore)).toEqual([])
+    expect(targets.slice(targetsBefore)).toEqual([])
+    expect(fetchEntries(node).slice(entriesBefore)).toEqual([])
+    expect(guest.ok).toBe(false)
+    if (guest.ok) return
+    expect(guest.reason).toBe(`refused-by-node: network reach not granted on ${node.peerId}`)
+    expect(reply).toMatchObject({ ok: false, refusal: 'refused-by-node' })
+    expect(reply['reason']).toBe(guest.reason)
+    // The operator log tells the two apart; neither text names a granted host.
+    const refusals = node.reachLog.filter((line) => line.startsWith(`fetch refused (host-not-granted) host=${WILD_ASKED} `))
+    expect(refusals.length).toBe(2)
+    expect(String(reply['reason'])).not.toContain(WILD_GRANTED)
+  }, 60_000)
 })

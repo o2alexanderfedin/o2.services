@@ -287,8 +287,15 @@ describe('APP-02 - #61 acceptance criteria against a real FabricNode', () => {
     const empty = await atA.ask({ op: 'verifyChain', chain: [], ...base })
     expect(empty['verdict']).toMatchObject({ ok: false, failure: { kind: 'empty-chain' } })
 
-    // Until 47-19 the fetch op is refused by name.
-    expect(await atA.ask({ op: 'fetch', url: 'https://example.org/' })).toMatchObject({ ok: false, refusal: 'fetch-not-wired' })
+    // 47-19: page code attached no reach session here, so a fetch is refused as not granted, in
+    // the one text a guest reads (47-GAPS B12). `reach-fetch.node.test.ts` holds the granted path.
+    const request = encodeCanonical({ url: 'https://example.org/', method: 'GET', headers: {}, body: new Uint8Array() })
+    if (!request.ok) throw new Error('fixture did not encode')
+    expect(await atA.ask({ op: 'fetch', request: request.bytes })).toMatchObject({
+      ok: false,
+      refusal: 'refused-by-node',
+      reason: `refused-by-node: network reach not granted on ${a.peerId}`,
+    })
 
     assertNoSecretIn(atA)
     assertNoSecretIn(atB)

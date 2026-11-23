@@ -12,8 +12,12 @@
  *    names one is refused by name ({@link HostRuntimeRefusal} `secret-key-refused`). The node
  *    signs no delegation for a runtime in v1 (`delegate` is refused `not-offered-in-v1`).
  * 2. **Replaced by CAP-04** (one egress path): traffic a runtime sends through the node goes
- *    through the node's one egress tap and is in its one manifest. The `fetch` op is refused
- *    `fetch-not-wired` until 47-19 wires it to the one fetch service.
+ *    through the node's one egress tap and is in its one manifest. The `fetch` op (47-19) goes
+ *    through the session page code attached (`HostRuntimeNode.reach`), whose fetcher is the
+ *    node's ONE fetch service: the same grant check, the same egress record and the same
+ *    refusal text a WASM guest's fetch gets. Its one field is `request`, the guest's own
+ *    DAG-CBOR request bytes, decoded by the guest's own parser; any other field, a `label`
+ *    among them, is refused `malformed`, so a runtime can never choose its label.
  * 3. **The runtime identifies itself first.** `hello` with a provider name and version; the
  *    host records it before it answers anything else (`hello-required`).
  * 4. **Versioned and closed.** `v` is exactly {@link HOST_RUNTIME_PROTOCOL_VERSION}; an op not
@@ -34,14 +38,16 @@
  * it is not an integer, `unsupported-version` when it is another integer); `id` (`malformed`);
  * a value that is not plain data (`not-plain-data`); a field or op naming a secret key
  * (`secret-key-refused`); `op` missing (`malformed`); `delegate`/`publish`
- * (`not-offered-in-v1`); `fetch` (`fetch-not-wired`); an op not in the protocol
- * (`not-in-protocol`); a field of the op that does not validate (`malformed`). The host adds
+ * (`not-offered-in-v1`); an op not in the protocol
+ * (`not-in-protocol`); a field of the op that does not validate (`malformed`), except a `fetch`
+ * request over the guest's `MAX_FETCH_REQUEST_BYTES` (`body-too-large`). The host adds
  * the stateful ones after the codec: `duplicate-id`, `too-many-in-flight`, `hello-required`.
  *
  * Portable: no DOM or Node import. Every string here is ASCII.
  */
 
-import type { PublicKeyHex } from '@o2/core'
+import { MAX_FETCH_REQUEST_BYTES, parseGuestFetchRequest } from '@o2/core'
+import type { GuestFetchRequest, PublicKeyHex } from '@o2/core'
 import { CID } from 'multiformats/cid'
 
 /** The one protocol version this host speaks. A request with any other `v` is refused. */
@@ -70,7 +76,7 @@ export type HostRuntimeRefusal =
   | 'too-many-in-flight'
   | 'malformed'
   | 'not-offered-in-v1'
-  | 'fetch-not-wired'
+  | 'refused-by-node'
   | 'body-too-large'
   | 'app-not-open'
   | 'op-failed'
@@ -97,8 +103,11 @@ export function describeHostRuntimeRefusal(refusal: HostRuntimeRefusal): string 
       return 'the message does not have the shape its op requires'
     case 'not-offered-in-v1':
       return 'this operation is not offered in protocol v1'
-    case 'fetch-not-wired':
-      return 'fetch is not wired to the node fetch service yet'
+    // The kernel's own prefix for a node refusal (`describeGuestFetchRefusal`), so the reason a
+    // runtime reads, `refused-by-node: <detail>`, is byte for byte the text a guest's task
+    // outcome carries for the same request on the same node.
+    case 'refused-by-node':
+      return 'refused-by-node'
     case 'body-too-large':
       return 'the body is larger than the node message bound'
     case 'app-not-open':
@@ -142,6 +151,7 @@ export type HostRuntimeRequest =
   | { readonly id: number; readonly op: 'block.put'; readonly bytes: Uint8Array<ArrayBuffer> }
   | { readonly id: number; readonly op: 'providers'; readonly cid: CID }
   | { readonly id: number; readonly op: 'recordsFor'; readonly nodeKey: PublicKeyHex }
+  | { readonly id: number; readonly op: 'fetch'; readonly request: GuestFetchRequest }
   | {
       readonly id: number
       readonly op: 'verifyChain'
@@ -188,6 +198,7 @@ const FIELDS: { readonly [op in HostRuntimeOp]: readonly string[] } = {
   providers: ['cid'],
   recordsFor: ['nodeKey'],
   verifyChain: ['chain', 'ownerKey', 'ownerId', 'audience', 'ability'],
+  fetch: ['request'],
 }
 
 /**
@@ -342,7 +353,6 @@ export function parseHostRuntimeRequest(value: unknown): HostRuntimeParse {
   if (typeof op !== 'string' || op.length === 0) return refuse(id, 'malformed', 'op is a non-empty string')
   if (namesASecret(op)) return refuse(id, 'secret-key-refused', `op ${op}`)
   if (NOT_OFFERED_IN_V1.has(op)) return refuse(id, 'not-offered-in-v1', `op ${op}`)
-  if (op === 'fetch') return refuse(id, 'fetch-not-wired', 'op fetch')
   if (!isOpName(op)) return refuse(id, 'not-in-protocol', `op ${op.slice(0, 64)}`)
 
   const allowed = FIELDS[op]
@@ -413,6 +423,17 @@ export function parseHostRuntimeRequest(value: unknown): HostRuntimeParse {
       if (typeof audience !== 'string' || !HEX_KEY.test(audience)) return bad('audience is 64 lower-case hex digits')
       if (!isShortString(ability, 64)) return bad('ability is a string of 1 to 64 characters')
       return { ok: true, request: { id, op, chain: chain as readonly unknown[], ownerKey, ownerId, audience, ability } }
+    }
+    case 'fetch': {
+      const bytes = field('request')
+      if (!isBytes(bytes)) return bad('request is a Uint8Array holding a DAG-CBOR fetch request')
+      // The guest's own cap and the guest's own parser: one rule for both callers.
+      if (bytes.byteLength > MAX_FETCH_REQUEST_BYTES) {
+        return refuse(id, 'body-too-large', `a fetch request of ${bytes.byteLength} bytes against ${MAX_FETCH_REQUEST_BYTES}`)
+      }
+      const parsed = parseGuestFetchRequest(ownedCopy(bytes))
+      if (!parsed.ok) return bad(parsed.detail.replace(/[^\x20-\x7e]/g, '?'))
+      return { ok: true, request: { id, op, request: parsed.request } }
     }
   }
 }
