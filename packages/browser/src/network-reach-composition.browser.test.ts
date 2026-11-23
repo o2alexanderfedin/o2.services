@@ -433,9 +433,11 @@ describe('CAP-02 - a tab grants reach exactly as a server does', () => {
  * **Why a zero count can fail here.** The port answers anything, including an `http://` URL
  * or a name the grant does not cover, so with a refusal removed the port records the request.
  * The positive control reads one recorded request through the same helper in the same file.
- * On the three `reach-not-offered` shapes the tab has no fetch service, so zero is structural
- * there and the named reason with `offersNetworkReach === false` carries the row. The sovereign
- * row is CAP-01's guard, which writes no reach log.
+ * The unenrolled shape carries a valid chain to its own key, so a tab that built its fetch
+ * service without a certificate hands the port the request (watched: 47-16 SUMMARY). The
+ * unsigned shape and the shape without reach grants have no fetch service, so zero is
+ * structural there and the named reason carries the row. The sovereign row is CAP-01's guard,
+ * which writes no reach log; its presence half is the grant already in the tab's log.
  *
  * **Every row consults the requestor's text and the operator's log together** (Pitfall 4): the
  * reason holds no granted host, no delegation signature and no operator key, and `reachLog`
@@ -623,12 +625,12 @@ describe('CAP-02 - success criterion 2 at a real BrowserNode', () => {
     const at = await shape('fetch-rows', { grants: granted, anchors: 'pinned', enrolled: true })
 
     const undeclared = await dispatch(at, await taskFor(at.node, FETCH_UNDECLARED, [REACH_HOST]))
-    expect(refusedBeforeEgress(at, undeclared)).toContain(`host-not-declared: ${UNDECLARED} is not among the hosts the module declares`)
+    expect(refusedBeforeEgress(at, undeclared)).toBe(`refused-by-node: host-not-declared: ${UNDECLARED} is not among the hosts the module declares`)
     expect(undeclared.log.find((line) => line.startsWith('fetch refused (host-not-declared)'))).toContain(`host=${UNDECLARED}`)
 
     const wild = await dispatch(at, await taskFor(at.node, FETCH_WILD, ['*.wild.o2.test']))
     const wildReason = refusedBeforeEgress(at, wild)
-    expect(wildReason).toContain(`network reach not granted on ${at.node.peerId}`)
+    expect(wildReason).toBe(`refused-by-node: network reach not granted on ${at.node.peerId}`)
     expect(wildReason).not.toContain(WILD_ASKED)
     expect(wild.log.find((line) => line.startsWith('reach granted'))).toContain(`hosts=${WILD_GRANTED}`)
     const refused = wild.log.find((line) => line.startsWith('fetch refused (host-not-granted)')) ?? ''
@@ -636,12 +638,17 @@ describe('CAP-02 - success criterion 2 at a real BrowserNode', () => {
     expect(refused).toContain(`grant=chain 0 sig ${at.signatures[0]?.slice(0, 16)}`)
 
     const http = await dispatch(at, await taskFor(at.node, FETCH_HTTP, [REACH_HOST]))
-    expect(refusedBeforeEgress(at, http)).toContain('not-https: this node fetches over HTTPS only')
+    expect(refusedBeforeEgress(at, http)).toBe('refused-by-node: not-https: this node fetches over HTTPS only')
     expect(http.log.find((line) => line.startsWith('fetch refused (not-https)'))).toContain('scheme=http:')
   }, 60_000)
 
   it('refuses an unlabelled task as not-public and a sovereign one by CAP-01, before the guest runs', async () => {
     const at = await shape('labels', { grants: granted, anchors: 'pinned', enrolled: true })
+    // One granted dispatch first, so the operator's log holds the policy these two rows' requestor
+    // texts are checked against: the sovereign row's guard writes no reach line of its own.
+    expect((await dispatch(at, await taskFor(at.node, MODULE_FETCHES_ONCE, [REACH_HOST]))).requests).toEqual([`https://${REACH_HOST}/one`])
+    const policyInLog = (): boolean =>
+      at.node.reachLog.some((line) => line.includes(`sig ${at.signatures[0]?.slice(0, 16)}`) && line.includes(`hosts=${REACH_HOST}`))
 
     const unlabelled = await taskFor(at.node, MODULE_FETCHES_ONCE, [REACH_HOST], 'absent')
     const absent = await dispatch(at, unlabelled)
@@ -655,6 +662,7 @@ describe('CAP-02 - success criterion 2 at a real BrowserNode', () => {
         '(wantsNetworkReach), and the task is labelled sovereign — a module that wants the internet cannot run against sovereign data',
     )
     expect(sovereign.log).toEqual([])
+    expect(policyInLog()).toBe(true)
   }, 60_000)
 
   const NOT_OFFERED = [
@@ -666,11 +674,14 @@ describe('CAP-02 - success criterion 2 at a real BrowserNode', () => {
   for (const row of NOT_OFFERED) {
     it(`refuses a tab that cannot offer reach as reach-not-offered (${row.why}), by name, and a module that declares nothing still runs there`, async () => {
       const at = await shape(`not-offered-${row.why}`, row.options)
-      // No fetch service on this shape: the zero count is structural, the named reason carries it.
-      expect(at.node.offersNetworkReach).toBe(false)
       const task = await taskFor(at.node, MODULE_FETCHES_ONCE, [REACH_HOST])
+      // Dispatched before the offer is read, so a shape that wrongly offers reach reads as the
+      // request that landed. The unenrolled and unsigned shapes carry a valid chain to their own
+      // key; the shape without reach grants has no fetch service, so its zero is structural.
       const reading = await dispatch(at, task)
-      expect(refusedBeforeEgress(at, reading)).toBe(
+      const reason = refusedBeforeEgress(at, reading)
+      expect(at.node.offersNetworkReach).toBe(false)
+      expect(reason).toBe(
         `network reach refused on ${at.node.peerId}: module ${task.moduleCid.toString()} declares network reach, ` +
           `and this node does not offer it (${row.why}: ${row.text}): capability mismatch`,
       )

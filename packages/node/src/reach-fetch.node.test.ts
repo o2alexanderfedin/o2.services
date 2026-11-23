@@ -1252,11 +1252,13 @@ describe('CAP-02 - success criterion 1 at a real FabricNode', () => {
  * **Why the zero request count can fail here (47-GAPS B9(a)).** Every declaring module in this
  * block really calls `fetch`, at a host the rig answers for and the node's address listing
  * allows, so with the refusal removed the request lands at the server. The positive control
- * runs through the same helper in the same run and reads a request count of one. Two classes
- * of row are different, and are stated rather than hidden: on the three `reach-not-offered`
- * shapes the node has no fetch service at all, so zero is structural there and the named
- * reason with `offersNetworkReach === false` carries the row; and the sovereign row is
- * refused by CAP-01's guard, which writes no reach log, so it reads no log presence.
+ * runs through the same helper in the same run and reads a request count of one. The
+ * unenrolled shape carries a valid chain to its own key, so a node that built its fetch service
+ * without a certificate sends the request (watched: 47-16 SUMMARY). Two rows are different,
+ * and are stated rather than hidden: the shape without reach grants, and the unsigned shape, have
+ * no fetch service and no session, so zero is structural there and the named reason carries the
+ * row; and the sovereign row is refused by CAP-01's guard, which writes no reach log, so its
+ * presence half is the grant already in the operator's log.
  *
  * **The node shapes.** One granting node (a chain over the publisher, hosts `reach.o2.test`
  * and `api.wild.o2.test`, cleared for `alice`'s sovereign data) carries the positive control,
@@ -1483,6 +1485,15 @@ describe('CAP-02 - success criterion 2 at a real FabricNode', () => {
 
   let granting: Shape
 
+  /**
+   * Whether `at`'s reach log already names its own grant's signature reference and a granted
+   * host. The presence half for a row whose refusal writes no reach line of its own.
+   */
+  const policyInLog = (at: Shape): boolean =>
+    at.node.reachLog.some(
+      (line) => line.includes(`sig ${at.signatures[0]?.slice(0, 16)}`) && line.includes(`hosts=${REACH_HOST}`),
+    )
+
   it('the positive control: a declared and granted public task reaches the HTTPS host, once, through the same helper', async () => {
     granting = await shape('granting', 0xe4, {
       grants: (nodeKey) => [[publisherLink(nodeKey, Date.now() + HOUR)]],
@@ -1536,7 +1547,8 @@ describe('CAP-02 - success criterion 2 at a real FabricNode', () => {
     const reading = await dispatch(granting, task)
     const reason = refusedBeforeEgress(granting, reading)
     // The declaration is public, so naming the asked-for host tells the requestor nothing new.
-    expect(reason).toContain(`host-not-declared: ${UNDECLARED} is not among the hosts the module declares`)
+    // A refusal inside the guest's fetch ends the task with the kernel's `refused-by-node: ` prefix.
+    expect(reason).toBe(`refused-by-node: host-not-declared: ${UNDECLARED} is not among the hosts the module declares`)
     // The grant was made over the declared host; the service refused the undeclared one.
     expect(reading.log.some((line) => line.startsWith(`reach granted module=${task.moduleCid.toString()}`))).toBe(true)
     expect(reading.log.find((line) => line.startsWith('fetch refused (host-not-declared)'))).toContain(`host=${UNDECLARED}`)
@@ -1546,7 +1558,7 @@ describe('CAP-02 - success criterion 2 at a real FabricNode', () => {
     const task = await taskFor(granting.node, FETCH_WILD, [`*${WILDCARD_SUFFIX}`])
     const reading = await dispatch(granting, task)
     const reason = refusedBeforeEgress(granting, reading)
-    expect(reason).toContain(`network reach not granted on ${granting.node.peerId}`)
+    expect(reason).toBe(`refused-by-node: network reach not granted on ${granting.node.peerId}`)
     expect(reason).not.toContain(WILD_ASKED)
     // The effective set is the declared wildcard matched with the granted name: only that name.
     expect(reading.log.find((line) => line.startsWith('reach granted'))).toContain(`hosts=${WILD_GRANTED}`)
@@ -1559,7 +1571,7 @@ describe('CAP-02 - success criterion 2 at a real FabricNode', () => {
     const task = await taskFor(granting.node, FETCH_HTTP, [REACH_HOST])
     const reading = await dispatch(granting, task)
     const reason = refusedBeforeEgress(granting, reading)
-    expect(reason).toContain('not-https: this node fetches over HTTPS only')
+    expect(reason).toBe('refused-by-node: not-https: this node fetches over HTTPS only')
     expect(reading.log.find((line) => line.startsWith('fetch refused (not-https)'))).toContain('scheme=http:')
   }, 60_000)
 
@@ -1575,6 +1587,7 @@ describe('CAP-02 - success criterion 2 at a real FabricNode', () => {
     expect('label' in task).toBe(false)
     const overWire = refusedBeforeEgress(granting, await dispatch(granting, task))
     expect(overWire).toBe(`remote error from ${granting.node.peerId}: malformed request`)
+    expect(policyInLog(granting)).toBe(true)
 
     const reading = await dispatch(granting, task, 'executor')
     const reason = refusedBeforeEgress(granting, reading)
@@ -1592,8 +1605,10 @@ describe('CAP-02 - success criterion 2 at a real FabricNode', () => {
         '(wantsNetworkReach), and the task is labelled sovereign — a module that wants the internet cannot run against sovereign data',
     )
     expect(reason).not.toContain('sovereignty violation')
-    // CAP-01's guard sits outside the grant adapter and writes no reach log.
+    // CAP-01's guard sits outside the grant adapter and writes no reach log, so the presence half
+    // of this row is the policy the absence was checked against, already in the operator's log.
     expect(reading.log).toEqual([])
+    expect(policyInLog(granting)).toBe(true)
   }, 60_000)
 
   /** The three shapes that cannot offer reach, each failing exactly one condition. */
@@ -1624,13 +1639,14 @@ describe('CAP-02 - success criterion 2 at a real FabricNode', () => {
     it(`refuses ${row.title} as reach-not-offered (${row.why}), by name, and its log reads why`, async () => {
       const at = await shape(`not-offered-${row.why}`, row.seed, row.options)
       notOffered.set(row.why, at)
-      // No fetch service exists on this shape, so the zero request count is structural here;
-      // the named reason and this reading carry the row.
-      expect(at.node.offersNetworkReach).toBe(false)
       expect(at.node.certificate === null).toBe(row.why === 'holds-no-certificate')
       const task = await taskFor(at.node, MODULE_FETCHES_ONCE, [REACH_HOST])
+      // Dispatched before the offer is read, so a shape that wrongly offers reach reads as the
+      // request that landed. The unenrolled and unsigned shapes carry a valid chain to their own
+      // key; the shape without reach grants has no fetch service, so its zero is structural.
       const reading = await dispatch(at, task)
       const reason = refusedBeforeEgress(at, reading)
+      expect(at.node.offersNetworkReach).toBe(false)
       expect(reason).toBe(
         `network reach refused on ${at.node.peerId}: module ${task.moduleCid.toString()} declares network reach, ` +
           `and this node does not offer it (${row.why}: ${reasonFor(row.why)}): capability mismatch`,
