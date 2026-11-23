@@ -59,8 +59,9 @@ import { request as httpsRequest } from 'node:https'
 import type { IncomingHttpHeaders } from 'node:http'
 import { BlockList, isIP } from 'node:net'
 import { Readable } from 'node:stream'
-import { foldListedHost } from '@o2/net'
+import { foldListedHost, listedHostGrantRefusal } from '@o2/net'
 import type { AddressPin, AddressPinner, FetchPort, PinnedAddress } from '@o2/net'
+import type { Delegation } from '@o2/core'
 
 /** One refused range: the CIDR and the name an operator line prints. */
 export interface NamedRange {
@@ -181,6 +182,25 @@ export interface AddressPinnerOptions {
   readonly addresses?: Readonly<Record<string, readonly string[]>>
   /** The resolver. Defaults to the operating system's; a test injects a hermetic one. */
   readonly resolve?: Resolve
+}
+
+/**
+ * 47-GAPS B22 - refuse, at start and by name, an address listing that names a host no chain
+ * could grant (`listedHostGrantRefusal`). Called by `FabricNode.start` before anything is
+ * acquired, whether or not the node will build a fetch service, so a programmatic listing is
+ * held to the rule the agent's file decoder applies. A key the pinner could never be asked for
+ * is refused for that first, by the decoder's own rule.
+ */
+export function refuseUngrantedListing(
+  addresses: Readonly<Record<string, readonly string[]>>,
+  chains: readonly (readonly Delegation[])[],
+): void {
+  for (const key of Object.keys(addresses)) {
+    const folded = foldListedHost(key)
+    if (!folded.ok) throw new ReachAddressConfigError(key, { reason: folded.reason })
+    const why = listedHostGrantRefusal(folded.host, chains)
+    if (why !== null) throw new ReachAddressConfigError(key, { reason: why })
+  }
 }
 
 /**

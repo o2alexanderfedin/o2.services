@@ -206,6 +206,22 @@ export function verifyReachGrant(input: VerifyReachGrantInput): ReachGrantVerdic
   return { ok: false, reasons }
 }
 
+/**
+ * 47-GAPS B22 - whether some chain could ever grant `host`: a pattern of the chain's granted
+ * set (the intersection over its links' `hosts`, as `checkChain` folds it) matches it. Shape
+ * only: no signature, audience, subject or expiry is read, because the question is asked at
+ * start about the operator's own address listing, and a listed host no chain could grant is a
+ * typo, not a grant that lapsed. A chain with a link that carries no `hosts` grants nothing.
+ */
+export function chainsCouldGrantHost(chains: readonly (readonly Delegation[])[], host: string): boolean {
+  return chains.some((chain) => {
+    if (chain.some((link) => link.hosts === undefined)) return false
+    const [first, ...onward] = chain
+    const granted = onward.reduce((set, link) => intersectHostPatterns(set, link.hosts ?? []), first?.hosts ?? [])
+    return granted.some((pattern) => hostMatchesPattern(host, pattern))
+  })
+}
+
 /** Whether a node offers reach, and with what. */
 export type ReachOffer =
   | {

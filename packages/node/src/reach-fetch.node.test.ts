@@ -134,6 +134,16 @@ const REACH_HOST = 'reach.o2.test'
 const WILDCARD_SUFFIX = '.wild.o2.test'
 const LEAF_NAMES = [REACH_HOST, `*${WILDCARD_SUFFIX}`] as const
 
+/**
+ * 47-GAPS B22: what a harness resolver answers for a name the operator's listing does not name.
+ * A node now refuses to start with a listing that names a host no chain could grant, so a rig
+ * can no longer list every name a row asks for. A publicly routable answer keeps a zero count
+ * able to fail instead: the pinner lets it through, and the harness port records the target and
+ * refuses it before any socket opens, so a request the policy let through shows in `targets`.
+ * Never connected to.
+ */
+const UNLISTED_PUBLIC_ANSWER: ResolvedAddress = { address: '1.1.1.1', family: 4 }
+
 const KEY_ALGORITHM = { name: 'ECDSA', namedCurve: 'P-256' } as const
 const SIGNING_ALGORITHM = { name: 'ECDSA', hash: 'SHA-256' } as const
 const DAY_MS = 24 * 60 * 60 * 1000
@@ -941,10 +951,44 @@ describe('CAP-04 - a node offers network reach only when it can', () => {
     expect(node.offersNetworkReach).toBe(false)
   }, 60_000)
 
+  /** A reach link over `REACH_HOST`. Shape only: the start check reads hosts, never a signature. */
+  const reachHostLink = delegate(new Uint8Array(32).fill(0xb4), {
+    audience: 'cd'.repeat(32),
+    ownerId: 'ab'.repeat(32),
+    abilities: ['reach'],
+    expiresAt: Date.now() + 3_600_000,
+    hosts: [REACH_HOST],
+    subject: { publisher: 'ef'.repeat(32) },
+  })
+
   it('refuses to start with a malformed address listing, by name', async () => {
+    // 47-GAPS B22: a chain grants the listed host, so the entry is what is refused.
     await expect(
       startNode('bad-listing', {
-        reachGrants: { ...grants, addresses: { [REACH_HOST]: ['10.0.0.0/33'] } },
+        reachGrants: { ...grants, chains: [[reachHostLink]], addresses: { [REACH_HOST]: ['10.0.0.0/33'] } },
+        ...enrolled(),
+      }),
+    ).rejects.toThrow(`reachGrants.addresses["${REACH_HOST}"]: "10.0.0.0/33" is not an IP address or CIDR range`)
+  }, 60_000)
+
+  it('[47-GAPS B22] refuses to start, by name, with a listed host no configured chain could grant, enrolled or not', async () => {
+    // The control: the same listing, granted by the chain, starts.
+    const control = await startNode('listing-granted', {
+      reachGrants: { ...grants, chains: [[reachHostLink]], addresses: { [REACH_HOST]: ['127.0.0.1'] } },
+    })
+    expect(control.offersNetworkReach).toBe(false)
+    const typo = 'reach.o2.tset'
+    const refusal = `reachGrants.addresses["${typo}"] names "${typo}", which no configured chain grants, so the listing would pin nothing`
+    // No certificate, so no fetch service and no pinner is ever built: the check is the start's own.
+    await expect(
+      startNode('listing-typo', { reachGrants: { ...grants, chains: [[reachHostLink]], addresses: { [typo]: ['127.0.0.1'] } } }),
+    ).rejects.toThrow(refusal)
+    await expect(
+      startNode('listing-no-chain', { reachGrants: { ...grants, addresses: { [REACH_HOST]: ['127.0.0.1'] } } }),
+    ).rejects.toThrow(`reachGrants.addresses["${REACH_HOST}"] names "${REACH_HOST}", which no configured chain grants`)
+    await expect(
+      startNode('listing-typo-enrolled', {
+        reachGrants: { ...grants, chains: [[reachHostLink]], addresses: { [typo]: ['127.0.0.1'] } },
         ...enrolled(),
       }),
     ).rejects.toThrow(ReachAddressConfigError)
@@ -1044,13 +1088,16 @@ describe('CAP-02 - success criterion 1 at a real FabricNode', () => {
   /**
    * An enrolled node pinned to the publisher, whose reach grants are built from its own key.
    * `listed` adds 127.0.0.1 to the operator's address listing for the test host; without it,
-   * the pinner refuses the loopback answer (47-GAPS A15).
+   * the pinner refuses the loopback answer (47-GAPS A15). `answer` is what the resolver gives:
+   * loopback by default, or {@link UNLISTED_PUBLIC_ANSWER} for a node with no listing whose zero
+   * count must still be able to fail (47-GAPS B22).
    */
   async function reachingNode(
     name: string,
     seedByte: number,
     chainsFor: (nodeKey: PublicKeyHex) => readonly (readonly Delegation[])[],
     listed: boolean,
+    answer: ResolvedAddress = { address: '127.0.0.1', family: 4 },
   ): Promise<ReachingNode> {
     const dir = join(workdir, name)
     await mkdir(dir, { recursive: true })
@@ -1072,7 +1119,7 @@ describe('CAP-02 - success criterion 1 at a real FabricNode', () => {
           }
           return real(url, init, target)
         },
-        resolve: async () => [{ address: '127.0.0.1', family: 4 }],
+        resolve: async () => [answer],
         ...(listed ? { addresses: { [REACH_HOST]: ['127.0.0.1'] } } : {}),
       },
     })
@@ -1161,7 +1208,8 @@ describe('CAP-02 - success criterion 1 at a real FabricNode', () => {
   }, 60_000)
 
   it('refuses the same task on a node whose grants cover nothing: the requestor reads only not-granted, the log reads why', async () => {
-    const { node, targets } = await reachingNode('ungranted', 0xce, () => [], true)
+    // 47-GAPS B22: no chain, so no listing; the resolver's public answer keeps `targets` able to fail.
+    const { node, targets } = await reachingNode('ungranted', 0xce, () => [], false, UNLISTED_PUBLIC_ANSWER)
     const task = await declaringTask(node, MODULE_FETCHES_ONCE)
     const before = server.requests.length
 
@@ -1236,7 +1284,7 @@ describe('CAP-02 - success criterion 1 at a real FabricNode', () => {
   }, 60_000)
 
   it('bounds the node-level reach log at REACH_LOG_LIMIT, on a node with a fetch service and on one without', async () => {
-    const { node } = await reachingNode('log-bound', 0xd5, () => [], true)
+    const { node } = await reachingNode('log-bound', 0xd5, () => [], false)
     const task = await declaringTask(node, MODULE_FETCHES_ONCE)
     const dispatches = REACH_LOG_LIMIT + 6
     for (let i = 0; i < dispatches; i++) {
@@ -1394,6 +1442,7 @@ describe('CAP-02 - success criterion 2 at a real FabricNode', () => {
     const targets: (PinnedAddress | null)[] = []
     const chains = options.grants === 'absent' ? [] : options.grants(identity.nodeKey)
     const loopback = ['127.0.0.1']
+    const listed: readonly string[] = chains.length === 0 ? [] : GRANTED_HOSTS
     const node = await startNode(name, {
       trustAnchors: options.anchors === 'pinned' ? [publisherKey] : 'runs-unsigned-artifacts',
       sovereignty: { ownerId: 'alice', ownerKey: OWNER_KEY, canExecuteSovereign: true },
@@ -1413,9 +1462,12 @@ describe('CAP-02 - success criterion 2 at a real FabricNode', () => {
                 }
                 return real(url, init, target)
               },
-              resolve: async () => [{ address: '127.0.0.1', family: 4 }],
-              // Every name a row asks for is listed, so a request the policy let through would land.
-              addresses: { [REACH_HOST]: loopback, [WILD_GRANTED]: loopback, [WILD_ASKED]: loopback, [UNDECLARED]: loopback },
+              // 47-GAPS B22: only a name some chain grants may be listed, so the granted names are
+              // listed and land; every other name resolves to a public address the port records
+              // and refuses, so a request the policy let through still shows in `targets`.
+              resolve: async (host: string) =>
+                listed.includes(host) ? [{ address: '127.0.0.1', family: 4 }] : [UNLISTED_PUBLIC_ANSWER],
+              ...(chains.length === 0 ? {} : { addresses: Object.fromEntries(listed.map((host) => [host, loopback])) }),
             },
           }),
     })
@@ -1873,10 +1925,17 @@ describe('CAP-04 - one fetch service serves a guest and a runtime', () => {
         chains: publisherChain(identity.nodeKey),
         port: (url, init, target) => {
           targets.push(target)
+          // 47-GAPS B22: a name the listing does not hold resolves to a public address, recorded
+          // here and refused before any socket.
+          if (target?.address !== '127.0.0.1') {
+            return Promise.reject(new TypeError('fetch failed', { cause: new Error(`harness: no socket to ${target?.address}`) }))
+          }
           return real(url, init, target)
         },
-        resolve: async () => [{ address: '127.0.0.1', family: 4 }],
-        addresses: { [REACH_HOST]: ['127.0.0.1'], [WILD_GRANTED]: ['127.0.0.1'], [WILD_ASKED]: ['127.0.0.1'] },
+        // 47-GAPS B22: only the names the chain grants may be listed.
+        resolve: async (host) =>
+          host === REACH_HOST || host === WILD_GRANTED ? [{ address: '127.0.0.1', family: 4 }] : [UNLISTED_PUBLIC_ANSWER],
+        addresses: { [REACH_HOST]: ['127.0.0.1'], [WILD_GRANTED]: ['127.0.0.1'] },
       },
       ...extra,
     })

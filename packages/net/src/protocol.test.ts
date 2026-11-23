@@ -924,6 +924,13 @@ describe('CAP-04 - a reach-grants file is decoded by the wire\'s own delegation 
     hosts: ['api.example.com'],
     subject: { moduleCid: moduleCid.toString() },
   })
+  /** A grant over a wildcard, for listings under `corp.example` (47-GAPS B22). */
+  const corpGrant = {
+    abilities: ['reach' as const],
+    expiresAt: EXPIRES,
+    hosts: ['*.corp.example'],
+    subject: { moduleCid: moduleCid.toString() },
+  }
   /** The file text, as an operator would write it: plain JSON. */
   const fileOf = (value: unknown): string => JSON.stringify(value)
   const valid = { operatorKey: operator.pub, chains: [[link]], addresses: { 'api.example.com': ['10.0.0.0/8'] } }
@@ -967,14 +974,17 @@ describe('CAP-04 - a reach-grants file is decoded by the wire\'s own delegation 
   })
 
   it('[47-REVIEW WR-02] folds each listing key to the form the pinner looks up, and refuses a key no granted host can be', () => {
+    // 47-GAPS B22: a second chain grants `*.corp.example`, so every folded key below is a host
+    // some chain could grant, and only the folding rule is read.
+    const corp = delegate(operator.priv, { ...corpGrant, audience: node.pub, ownerId: operator.pub })
     const keysOf = (addresses: { readonly [k: string]: unknown }): readonly string[] | ReachGrantsFileFailure => {
-      const decoded = decodeReachGrantsFile(fileOf({ ...valid, addresses }))
+      const decoded = decodeReachGrantsFile(fileOf({ ...valid, chains: [[link], [corp]], addresses }))
       return decoded.ok ? Object.keys(decoded.grants.addresses ?? {}) : decoded.failure
     }
     // Folded: lower case, and one trailing dot, so the key is the `URL.hostname` the pinner reads.
     expect(keysOf({ 'API.Corp.Example': ['203.0.113.10'] })).toStrictEqual(['api.corp.example'])
     expect(keysOf({ 'api.corp.example.': ['203.0.113.10'] })).toStrictEqual(['api.corp.example'])
-    const folded = decodeReachGrantsFile(fileOf({ ...valid, addresses: { 'API.corp.example.': ['203.0.113.10'] } }))
+    const folded = decodeReachGrantsFile(fileOf({ ...valid, chains: [[link], [corp]], addresses: { 'API.corp.example.': ['203.0.113.10'] } }))
     expect(folded.ok && folded.grants.addresses?.['api.corp.example']).toStrictEqual(['203.0.113.10'])
     // Refused, by name: a key the grant check never passes to the pinner would silently widen
     // that host to "any public address".
@@ -992,6 +1002,44 @@ describe('CAP-04 - a reach-grants file is decoded by the wire\'s own delegation 
     expect(describeReachGrantsFileFailure(wild)).toBe(
       'addresses["*.corp.example"] is a wildcard; an address listing names exact hosts',
     )
+  })
+
+  it('[47-GAPS B22] refuses, by name, a listed host no configured chain could grant, and keeps one some chain grants', () => {
+    const corp = delegate(operator.priv, { ...corpGrant, audience: node.pub, ownerId: operator.pub })
+    const decode = (chains: unknown, addresses: { readonly [k: string]: unknown }): readonly string[] | ReachGrantsFileFailure => {
+      const decoded = decodeReachGrantsFile(fileOf({ ...valid, chains, addresses }))
+      return decoded.ok ? Object.keys(decoded.grants.addresses ?? {}) : decoded.failure
+    }
+    // The control: granted exactly by the first chain, and under the second chain's wildcard.
+    expect(decode([[link], [corp]], { 'api.example.com': ['10.0.0.1'], 'api.corp.example': ['203.0.113.10'] })).toStrictEqual([
+      'api.example.com',
+      'api.corp.example',
+    ])
+    // A typo of a granted host: the listing would pin nothing, so the host meant is unpinned.
+    const typo = decode([[link], [corp]], { 'api.crop.example': ['203.0.113.10'] })
+    expect(typo).toStrictEqual({ kind: 'ungranted-address-host', host: 'api.crop.example', folded: 'api.crop.example' })
+    expect(describeReachGrantsFileFailure(typo as ReachGrantsFileFailure)).toBe(
+      'addresses["api.crop.example"] names "api.crop.example", which no configured chain grants, so the listing would pin nothing',
+    )
+    // Named as written, matched as folded; and the apex of a wildcard is not under it.
+    expect(decode([[corp]], { 'API.Example.com.': ['10.0.0.1'] })).toMatchObject({ kind: 'ungranted-address-host', host: 'API.Example.com.' })
+    expect(decode([[corp]], { 'corp.example': ['10.0.0.1'] })).toMatchObject({ kind: 'ungranted-address-host' })
+    // A chain's granted set is the intersection over its links: an onward link that narrows
+    // away the host leaves that chain granting nothing for it.
+    const narrowed = delegate(node.priv, {
+      audience: operator.pub,
+      ownerId: operator.pub,
+      abilities: ['reach'],
+      expiresAt: EXPIRES,
+      hosts: ['other.example.com'],
+      subject: { moduleCid: moduleCid.toString() },
+    })
+    expect(decode([[link, narrowed]], { 'api.example.com': ['10.0.0.1'] })).toMatchObject({ kind: 'ungranted-address-host' })
+    // A malformed key is named for that first, even when another key is ungranted.
+    expect(decode([[link]], { 'api.crop.example': ['10.0.0.1'], '*.corp.example': ['10.0.0.1'] })).toMatchObject({
+      kind: 'bad-address-host',
+      host: '*.corp.example',
+    })
   })
 
   it('agrees with the wire about every link edit: refused in a frame exactly when refused in the file', () => {

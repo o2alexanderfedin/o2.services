@@ -224,7 +224,7 @@ import {
   loadOrCreateSealedSeed,
   saveCertificate,
 } from './identity-store.ts'
-import { createAddressPinner, createPinnedHttpsPort } from './reach-address.ts'
+import { createAddressPinner, createPinnedHttpsPort, refuseUngrantedListing } from './reach-address.ts'
 import type { Resolve } from './reach-address.ts'
 import type { ReservationWatcher } from './reservation-watch.ts'
 import { workerThread } from './worker-thread.ts'
@@ -2252,6 +2252,11 @@ export class FabricNode {
     options: FabricNodeOptions,
     undo: (() => Promise<void> | void)[],
   ): Promise<FabricNode> {
+    // 47-GAPS B22: first, before anything is acquired, and whether or not this node will build
+    // a fetch service: an address listing naming a host no chain could grant pins nothing, so
+    // the host the operator meant may resolve to any public address. Refused by name.
+    const listing = options.reachGrants?.addresses
+    if (listing !== undefined) refuseUngrantedListing(listing, options.reachGrants?.chains ?? [])
     // SCHED-01 — the local-only tier, wrapped so the provider announcer learns what this
     // node comes to hold. **It announces nothing here**, and cannot: `libp2p.services.dht`
     // does not exist until `createLibp2p` below, which needs the identity that is read

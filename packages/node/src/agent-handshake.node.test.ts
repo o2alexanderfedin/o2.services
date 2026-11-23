@@ -394,6 +394,8 @@ describe('CAP-04 - an agent reads its reach grants from the file --reach-grants 
       ['bad-address', { operatorKey, chains: [[link]], addresses: { 'api.example.com': ['10.0.0.0/33'] } }, /--reach-grants \S+ reachGrants\.addresses\["api\.example\.com"\]: "10\.0\.0\.0\/33" is not an IP address or CIDR range/],
       // 47-REVIEW WR-02: a key the pinner is never asked for is refused by the decoder, by name.
       ['wildcard-address-host', { operatorKey, chains: [[link]], addresses: { '*.example.com': ['203.0.113.10'] } }, /--reach-grants \S+ addresses\["\*\.example\.com"\] is a wildcard; an address listing names exact hosts/],
+      // 47-GAPS B22: a canonical key no chain could grant (a typo of the granted host) pins nothing.
+      ['ungranted-address-host', { operatorKey, chains: [[link]], addresses: { 'api.exmaple.com': ['203.0.113.10'] } }, /--reach-grants \S+ addresses\["api\.exmaple\.com"\] names "api\.exmaple\.com", which no configured chain grants, so the listing would pin nothing/],
     ]
     for (const [name, value, message] of cases) {
       const path = await grantsFile(name, value)

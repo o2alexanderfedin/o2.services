@@ -64,6 +64,7 @@ import { CID } from 'multiformats/cid'
 import {
   CEREMONY_NONCE_BYTES,
   MAX_COMBINE_INPUTS,
+  chainsCouldGrantHost,
   NotEncodableError,
   START_FAILURES,
   compareExtensionIds,
@@ -1271,6 +1272,8 @@ export type ReachGrantsFileFailure =
   | { readonly kind: 'bad-address-host'; readonly host: string; readonly reason: string }
   /** 47-REVIEW WR-02: two keys that fold to one host. Refused, never merged. */
   | { readonly kind: 'duplicate-address-host'; readonly host: string; readonly folded: string }
+  /** 47-GAPS B22: a listed host no configured chain could grant, so the listing pins nothing. */
+  | { readonly kind: 'ungranted-address-host'; readonly host: string; readonly folded: string }
 
 export type ReachGrantsFileResult =
   | { readonly ok: true; readonly grants: ReachGrantsFile }
@@ -1309,6 +1312,20 @@ export function foldListedHost(key: string): ListedHost {
     return { ok: false, reason: `is not a host an address listing can name: ${describeHostListRefusal(canonical.refusal)}` }
   }
   return { ok: true, host }
+}
+
+/**
+ * 47-GAPS B22 - why an operator's listed `host` (already folded) pins nothing, or `null` when
+ * some chain could grant it. The pinner is asked only for a granted host, so a listed host no
+ * chain could grant is never looked up, and the host the operator meant (`api.corp.example`
+ * written `api.crop.example`) may then resolve to any public address. Refused at start rather
+ * than logged: the chains are fixed at start, so the mismatch is knowable before any fetch.
+ * Used by the file decoder and by the Node tier's start, so a programmatic listing is held to it.
+ */
+export function listedHostGrantRefusal(host: string, chains: readonly (readonly Delegation[])[]): string | null {
+  return chainsCouldGrantHost(chains, host)
+    ? null
+    : `names ${JSON.stringify(host)}, which no configured chain grants, so the listing would pin nothing`
 }
 
 /** Decode a reach-grants file. See {@link ReachGrantsFile}. */
@@ -1366,6 +1383,15 @@ export function decodeReachGrantsFile(text: string): ReachGrantsFileResult {
     }
     Object.defineProperty(addresses, folded.host, { value: [...entries], enumerable: true })
   }
+  // 47-GAPS B22 (orchestrator ruling 2026-11-23, fail closed; the owner may override): a key
+  // no chain could grant is refused by name. Read after every key folded, so a malformed or
+  // duplicated key is named for that first.
+  for (const host of Object.keys(listing)) {
+    const folded = foldListedHost(host)
+    if (folded.ok && listedHostGrantRefusal(folded.host, chains) !== null) {
+      return refuse({ kind: 'ungranted-address-host', host, folded: folded.host })
+    }
+  }
   return { ok: true, grants: { operatorKey, chains, addresses } }
 }
 
@@ -1396,6 +1422,8 @@ export function describeReachGrantsFileFailure(failure: ReachGrantsFileFailure):
       return `addresses[${JSON.stringify(failure.host)}] ${failure.reason}`
     case 'duplicate-address-host':
       return `addresses[${JSON.stringify(failure.host)}] names ${JSON.stringify(failure.folded)}, which an earlier key already names`
+    case 'ungranted-address-host':
+      return `addresses[${JSON.stringify(failure.host)}] names ${JSON.stringify(failure.folded)}, which no configured chain grants, so the listing would pin nothing`
   }
 }
 

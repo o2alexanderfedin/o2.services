@@ -5729,6 +5729,54 @@ export const MUTATIONS: readonly Mutation[] = [
     signatureSource: 'test-title',
     project: 'node',
   },
+  {
+    id: 'B22a',
+    why:
+      '47-GAPS B22 (47-REVIEW WR-02, second half): a listed host no configured chain could grant ' +
+      'is never looked up, so the host the operator meant (a typo away) may resolve to any public ' +
+      'address. Without this refusal the file decodes and the agent starts with a listing that pins nothing.',
+    file: 'packages/net/src/protocol.ts',
+    find: '    if (folded.ok && listedHostGrantRefusal(folded.host, chains) !== null) {',
+    replace: '    if (false as boolean) {',
+    caughtBy: ['packages/net/src/protocol.test.ts'],
+    // Observed by hand 2026-11-23: EXIT=1, `Tests  1 failed | 42 passed (43)`, `expected [
+    // 'api.crop.example' ] to strictly equal { Object (kind, host, ...) }`. Restored by the
+    // surgical inverse; `cmp` exit 0.
+    signature: '[47-GAPS B22] refuses, by name, a listed host no configured chain could grant, and keeps one some chain grants',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
+  {
+    id: 'B22b',
+    why:
+      "47-GAPS B22: B22a's rule at the agent. Without the decoder's refusal the agent does not exit 2 " +
+      'naming the field; the node start refuses it instead (B22c), with no operator-facing name.',
+    file: 'packages/net/src/protocol.ts',
+    find: '    if (folded.ok && listedHostGrantRefusal(folded.host, chains) !== null) {',
+    replace: '    if (false as boolean) {',
+    caughtBy: ['packages/node/src/agent-handshake.node.test.ts'],
+    // Observed by hand 2026-11-23: EXIT=1, `Tests  1 failed | 6 passed (7)`, `expected 'the
+    // agent exited early with 1: agent.…' to match /exited early with 2/`. Restored; `cmp` 0.
+    signature: 'exits 2 naming --reach-grants and the first bad field for a malformed file',
+    signatureSource: 'test-title',
+    project: 'agents',
+  },
+  {
+    id: 'B22c',
+    why:
+      '47-GAPS B22: a programmatic `reachGrants.addresses` never passes the file decoder, and a ' +
+      'node with no certificate never builds a pinner. Without the start check such a node starts ' +
+      'with a listing that pins nothing.',
+    file: 'packages/node/src/fabric-node.ts',
+    find: '    if (listing !== undefined) refuseUngrantedListing(',
+    replace: '    if (false as boolean) refuseUngrantedListing(',
+    caughtBy: ['packages/node/src/reach-fetch.node.test.ts'],
+    // Observed by hand 2026-11-23 (`-t B22`): EXIT=1, `Tests  1 failed | 66 skipped (67)`, the
+    // start resolved where a rejection was expected. Restored by the surgical inverse; `cmp` 0.
+    signature: '[47-GAPS B22] refuses to start, by name, with a listed host no configured chain could grant, enrolled or not',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
 ]
 
 /**
