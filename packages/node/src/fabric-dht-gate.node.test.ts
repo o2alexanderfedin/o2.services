@@ -3,6 +3,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { peerIdFromString } from '@libp2p/peer-id'
 import { multiaddr } from '@multiformats/multiaddr'
+import { ed25519 } from '@noble/curves/ed25519.js'
+import { toHex } from '@o2/core'
 import type { PublicKeyHex } from '@o2/core'
 import { SEED_BYTES, identityFromSeed } from '@o2/libp2p'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
@@ -25,6 +27,7 @@ import type { FabricNodeOptions } from './fabric-node.ts'
  */
 
 const ISSUER = '63'.repeat(32) as PublicKeyHex
+const PUBLISHER = toHex(ed25519.getPublicKey(new Uint8Array(32).fill(0x62))) as PublicKeyHex
 
 let workdir: string
 const nodes: FabricNode[] = []
@@ -43,7 +46,9 @@ async function start(options: Partial<FabricNodeOptions>): Promise<FabricNode> {
     relayAdmission: 'admits-any-peer',
     startReporting: 'reports-its-own-start',
     listen: ['/ip4/127.0.0.1/tcp/0'],
-    trustAnchors: 'runs-unsigned-artifacts',
+    // A pinned publisher key, not the opt-out: this node runs no artifact, and the opt-out is
+    // counted by `trust-anchors.node.test.ts`.
+    trustAnchors: [PUBLISHER],
     ...options,
   })
   nodes.push(node)

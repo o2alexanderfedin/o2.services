@@ -789,6 +789,14 @@ describe('each edge class is load-bearing — one ablation per class', () => {
     // loses it. The full node lane named it, verbatim: `expected [ 'core/buildFetchImports',
     // …(13) ] to strictly equal [ 'core/buildFetchImports', …(12) ]`, the one added row
     // `"libp2p/AppProtocolRefusedError"`.
+    //
+    // **`libp2p/DhtGateHookMissing` joined on 2026-11-23 (47-GAPS B24).** It is constructed only
+    // inside `FabricDhtGate.install`, a static method both factories call as
+    // `FabricDhtGate.install(...)`, which is a member expression, so the ablation loses it. The
+    // full node lane named it, verbatim: `expected [ 'core/buildFetchImports', …(14) ] to
+    // strictly equal [ 'core/buildFetchImports', …(13) ]`, the one added row
+    // `"libp2p/DhtGateHookMissing"`. `FabricDhtGate` and `ADMITS_NO_PEER` are absent, which is
+    // the check: both are named directly at their call sites.
     expect(lost.toSorted()).toStrictEqual([
       'core/buildFetchImports',
       'core/checkMemoryCap',
@@ -798,6 +806,7 @@ describe('each edge class is load-bearing — one ablation per class', () => {
       'core/memoryPages',
       'core/readDeclaredMemories',
       'libp2p/AppProtocolRefusedError',
+      'libp2p/DhtGateHookMissing',
       'libp2p/holdsReservations',
       'libp2p/publishRecords',
       'libp2p/reservedPeerIds',
