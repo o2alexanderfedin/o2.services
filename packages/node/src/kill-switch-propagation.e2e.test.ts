@@ -130,7 +130,14 @@ let workerPeerId: string
  * loses that connection was NOT found: client-side aborts and a 15 s `SIGSTOP` of the user
  * worker, each tried on a standalone instance, did not reproduce it.
  *
- * This does not make the death survivable. It makes it named and immediate: the arm rejects
+ * **CORRECTED 2026-11-23 (47-GAPS B19b).** A trigger WAS found, and the death is survivable since
+ * `wrangler` 4.158.0. On a standalone `wrangler dev` of this worker, seven clients each held an
+ * open WebSocket and sent a body-bearing POST every 4.9-5.1 s. On 4.125.0 the dev server exited
+ * with code 1 after an empty `[ERROR]` in 5 of 5 runs. Two of the five debug logs flushed
+ * `Error inside ProxyWorker` / `Network connection lost.` before the exit. On 4.158.0, 5 of 5 ran
+ * 60 s with every request answered. Upstream fixed it in workers-sdk PR #15252 (issues #15451 and
+ * #16741): `ProxyController` now logs that error as non-fatal, and the dev server continues.
+ * The race below stays, so that any other exit is still named and immediate: the arm rejects
  * with the exit and the dev server's last stderr, instead of a tab's dial error or a timeout.
  */
 let workerDied: Promise<never> = new Promise<never>(() => {})
