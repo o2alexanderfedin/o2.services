@@ -1255,9 +1255,20 @@ const NODE_MEASUREMENT = {
    * (47-GAPS A14, `4a4e1abd`), `child-teardown.node.test.ts` (A22, `f509c732`) and
    * `worker-thread-fetch.node.test.ts` (A17, `4bfa4324`). Confirmed by the full node lane of the
    * same day, `Test Files 251 passed | 4 skipped (255)`, EXIT=0, read directly.
+   *
+   * **`tests` 4055 -> 4492 on 2026-11-23 (47-GAPS A12), read off two full-lane runs of this
+   * plan, both on the tree that carries every Phase 47 edit.** `npx vitest run --project node`:
+   * `Test Files 251 passed | 4 skipped (255)`, `Tests 4297 passed | 38 skipped (4335)`, EXIT=0,
+   * `real` 68.13 s at `(user+sys)/real` 12.72, 1-minute load 17.68 at start and 44.39 at end
+   * (32 cores). `npx vitest run --project agents`: `Test Files 30 passed | 1 skipped (31)`,
+   * `Tests 153 passed | 4 skipped (157)`, EXIT=0, `real` 587.31 s at `(user+sys)/real` 2.11, load
+   * 18.74 at start and 20.91 at end. This field counts the two projects together (the A14 note
+   * above), so `4335 + 157 = 4492`. The 4055 it replaces was already two behind on 2026-11-20
+   * (47-01's note) and was never moved during the phase, on purpose, so the gap is the whole
+   * phase's cases plus those two, not one plan's.
    */
   files: 286,
-  tests: 4055,
+  tests: 4492,
   /**
    * Sum of the per-file costs the table below records, over **every** file of **both**
    * projects: 1 098 805 ms for the `node` project's 198 files by the accounted window, plus
@@ -1861,9 +1872,17 @@ const NODE_MEASUREMENT = {
    * `fs-blockstore`, `hosted-identity`). So `excludedInNode` moves 86 -> 97 and `286 - 97 =
    * 189`; the same command reads 188 in `node` plus 1 in `agents` with the edit in place, and
    * the sorted diff against the earlier list is exactly those eleven paths.
+   *
+   * **`unitTests` 3280 -> 3458 on 2026-11-23 (47-GAPS A12), read off two runs after the table
+   * edit above.** `O2_UNIT_ONLY=1 npx vitest run --project node`: `Test Files 184 passed | 4
+   * skipped (188)`, `Tests 3407 passed | 37 skipped (3444)`, EXIT=0, `real` 10.66 s, load 19.73 to
+   * 21.21. `O2_UNIT_ONLY=1 npx vitest run --project agents`: `Test Files 1 passed (1)`, `Tests 14
+   * passed (14)`, EXIT=0, `real` 28.31 s. `3444 + 14 = 3458`, the same two-project population
+   * `unitFiles` counts. `unitWallClockMs` below was not retaken: neither run is the `test:unit`
+   * script's own shape (it runs `node` and `aot` together, then `agents`).
    */
   unitFiles: 189,
-  unitTests: 3280,
+  unitTests: 3458,
   // 10.24 s against the 2026-08-25 layer's 6.95 s, on the same contended host as the
   // run above and for the same reason — a fast loop is where a foreign core shows most.
   unitWallClockMs: 10_240,
