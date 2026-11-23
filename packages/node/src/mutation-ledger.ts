@@ -5777,6 +5777,38 @@ export const MUTATIONS: readonly Mutation[] = [
     signatureSource: 'test-title',
     project: 'node',
   },
+  {
+    id: 'WR03e',
+    why:
+      '47-REVIEW WR-03, its stated limit: the `live:` thunk the Node factory passes to ' +
+      '`grantNetworkReach`. A thunk that never reads the stopping cell leaves a reaching task ' +
+      'still running after `stop()` began fetching from the network, and `live` is required, so ' +
+      'only a plant can tell a constant from the real read.',
+    file: 'packages/node/src/fabric-node.ts',
+    find: '                live: () => !lifecycle.stopping,',
+    replace: '                live: () => true,',
+    caughtBy: ['packages/node/src/reach-fetch.node.test.ts'],
+    // Observed by hand 2026-11-23: EXIT=1, `Tests  1 failed | 67 passed (68)`, `expected {
+    // Object (ok, output, ...) } to strictly equal { ok: false, …(1) }` (the WASI guest's
+    // fetch reached the port). Restored by the surgical inverse; `cmp` exit 0.
+    signature: '[47-REVIEW WR-03] a task session on a stopping node sends nothing: the live thunk the factory passes is read',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
+  {
+    id: 'WR03f',
+    why: "47-REVIEW WR-03, its stated limit: the tab factory's `live:` thunk, as WR03e is the Node tier's.",
+    file: 'packages/browser/src/browser-node.ts',
+    find: '                live: () => !lifecycle.stopping,',
+    replace: '                live: () => true,',
+    caughtBy: ['packages/browser/src/network-reach-composition.browser.test.ts'],
+    // Observed by hand 2026-11-23: EXIT=1, `Tests  3 failed | 60 passed (63)`, one per engine,
+    // `expected { Object (ok, output, ...) } to strictly equal { ok: false, …(1) }`. Restored by
+    // the surgical inverse; `cmp` exit 0.
+    signature: '[47-REVIEW WR-03] a task session on a stopping tab sends nothing: the live thunk the factory passes is read',
+    signatureSource: 'test-title',
+    project: 'browser',
+  },
 ]
 
 /**

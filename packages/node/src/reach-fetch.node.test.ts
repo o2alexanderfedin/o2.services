@@ -1207,6 +1207,41 @@ describe('CAP-02 - success criterion 1 at a real FabricNode', () => {
     expect(node.reachLog.find((line) => line.startsWith('reach granted'))).toContain('grant=chain 1 ')
   }, 60_000)
 
+  /**
+   * 47-REVIEW WR-03, the stated limit closed here: the `live:` thunk the Node factory passes to
+   * `grantNetworkReach`, isolated. A task's fetch session reads it at every request, so a reaching
+   * task that is still running when `stop()` begins sends nothing more. The case reads it through
+   * `node.executor`, which sits below the exec refusal (`refusesWhileStopping`), on the WASI arm,
+   * which runs inline and is not ended by `stop()`'s `terminate()`: so the only thing between the
+   * guest's request and the port is the session's own `live()` check. Planted as `() => true`,
+   * the request reaches the port and the task succeeds.
+   */
+  it('[47-REVIEW WR-03] a task session on a stopping node sends nothing: the live thunk the factory passes is read', async () => {
+    const { node, targets } = await reachingNode(
+      'stopping-session',
+      0xd7,
+      (nodeKey) => [[reachLink(nodeKey, { publisher: publisherKey })]],
+      true,
+    )
+    const task = await declaringTask(node, wasiFetch)
+    const before = server.requests.length
+    // The control: on the running node the same task, through the same entry, reaches the host.
+    const control = await node.executor.execute(task)
+    expect(control.ok, control.ok ? '' : control.reason).toBe(true)
+    expect(server.requests.length).toBe(before + 1)
+    expect(targets).toHaveLength(1)
+
+    await node.stop()
+    const outcome = await node.executor.execute(task)
+    expect(outcome).toStrictEqual({ ok: false, reason: `refused-by-node: network reach not granted on ${node.peerId}` })
+    expect(server.requests.length).toBe(before + 1)
+    expect(targets).toHaveLength(1)
+    expect(fetchEntries(node)).toHaveLength(1)
+    expect(node.reachLog.at(-1)).toMatch(
+      new RegExp(`^reach refused module=${wasiCid.toString()} node=${node.peerId}: the node is stopping at=\\d+$`),
+    )
+  }, 60_000)
+
   it('refuses the same task on a node whose grants cover nothing: the requestor reads only not-granted, the log reads why', async () => {
     // 47-GAPS B22: no chain, so no listing; the resolver's public answer keeps `targets` able to fail.
     const { node, targets } = await reachingNode('ungranted', 0xce, () => [], false, UNLISTED_PUBLIC_ANSWER)

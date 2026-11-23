@@ -15,6 +15,8 @@ import { IDENTITY_STORE, IdbIdentityStore, SEED_KEY } from './idb-identity-store
 // whose fixture this file reuses rather than inventing a second one.
 import TaskExecutorWorker from './task-executor.worker.ts?worker'
 import { PROBE_EMITS_TEN } from './wasm-probes.ts'
+// Test-only relative import, as `certificatePayload` above: the WASI arm's fetching fixture.
+import { wasiFetch } from '../../aot/src/fixtures/wasi-fixtures.ts'
 
 /**
  * CAP-01's browser-tier composition, proven the way `M28`'s own reasoning requires: a
@@ -311,7 +313,11 @@ describe('CAP-02 - a tab grants reach exactly as a server does', () => {
   const REACH_HOST = 'reach.o2.test'
   const operator = keypair(44)
 
-  async function grantingTab(label: string, grants: (nodeKey: string, moduleCid: string) => readonly (readonly Delegation[])[]): Promise<{
+  async function grantingTab(
+    label: string,
+    grants: (nodeKey: string, moduleCid: string) => readonly (readonly Delegation[])[],
+    module: Uint8Array<ArrayBuffer> = MODULE_FETCHES_ONCE,
+  ): Promise<{
     node: BrowserNode
     requests: string[]
     task: Task
@@ -319,7 +325,7 @@ describe('CAP-02 - a tab grants reach exactly as a server does', () => {
     const blockstoreName = `o2-cap02-${label}-${seq++}-${Math.trunc(performance.now() * 1000)}`
     const nodeKey = await placeCertificate(blockstoreName)
     // The module's CID does not depend on the tab, so the grant can name it before the start.
-    const moduleCid = (await blockCid(MODULE_FETCHES_ONCE)).toString()
+    const moduleCid = (await blockCid(module)).toString()
     const requests: string[] = []
     const node = await BrowserNode.start({
       relayAddrs: [],
@@ -341,7 +347,7 @@ describe('CAP-02 - a tab grants reach exactly as a server does', () => {
     })
     started.push(node)
     expect(node.offersNetworkReach).toBe(true)
-    const stored = await node.store.put(MODULE_FETCHES_ONCE)
+    const stored = await node.store.put(module)
     expect(stored.toString()).toBe(moduleCid)
     const inputCid = await node.store.put(new Uint8Array([0xa0]) as Uint8Array<ArrayBuffer>)
     const moduleRecord = signName(publisher.priv, {
@@ -402,6 +408,43 @@ describe('CAP-02 - a tab grants reach exactly as a server does', () => {
     expect(requests).toEqual([])
     expect(node.egress.manifest.entries.filter((entry) => entry.to.startsWith('https://'))).toEqual([])
     expect(node.reachLog).toEqual([])
+  }, 60_000)
+
+  /**
+   * 47-REVIEW WR-03, the stated limit closed here: the `live:` thunk the tab factory passes to
+   * `grantNetworkReach`, isolated, as `reach-fetch.node.test.ts` isolates the Node tier's. Read
+   * through `node.executor`, below the exec refusal, on the WASI arm: it runs inline, so
+   * `stop()`'s `worker.terminate()` does not end it, and the session's own `live()` check is the
+   * only thing between the guest's request and the port. Planted as `() => true`, the port
+   * records the request and the task succeeds.
+   *
+   * **Ordering, stated:** `stop()` sets the stopping cell before its first await, so it is set
+   * before this task's first block read. `stop()` closes the tab's IndexedDB blockstore after
+   * libp2p, and measured on all three engines that close lands before this task's reads
+   * (`InvalidStateError ... The database connection is closing`). So the case defers that one
+   * close until the task has settled, and then makes it: the instrument orders the close, and
+   * nothing the case reads depends on the blockstore being open or closed.
+   */
+  it('[47-REVIEW WR-03] a task session on a stopping tab sends nothing: the live thunk the factory passes is read', async () => {
+    const { node, requests, task } = await grantingTab('stopping-session', reachChain, wasiFetch)
+    // The control: on the running tab the same task, through the same entry, reaches the port.
+    const control = await node.executor.execute(task)
+    expect(control.ok, control.ok ? '' : control.reason).toBe(true)
+    expect(requests).toEqual([`https://${REACH_HOST}/wasi`])
+
+    const idb = node.store.inner
+    const closeIdb = idb.close.bind(idb)
+    let running: Promise<unknown> = Promise.resolve()
+    idb.close = () => void running.finally(closeIdb)
+    const stopping = node.stop()
+    running = node.executor.execute(task)
+    const outcome = await running
+    await stopping
+    expect(outcome).toStrictEqual({ ok: false, reason: `refused-by-node: network reach not granted on ${node.peerId}` })
+    expect(requests).toEqual([`https://${REACH_HOST}/wasi`])
+    expect(node.reachLog.at(-1)).toMatch(
+      new RegExp(`^reach refused module=${task.moduleCid.toString()} node=${node.peerId}: the node is stopping at=\\d+$`),
+    )
   }, 60_000)
 
   it('refuses the same task on a tab whose grants cover nothing, as not-granted, with nothing sent', async () => {
