@@ -106,6 +106,7 @@ import {
   FetchSessions,
   LocalCapacity,
   MemoryBlockstore,
+  NETWORK_REACH_FEATURE,
   SelfRecordIndex,
   SignedNameResolver,
   StartOutcomeLedger,
@@ -1405,13 +1406,16 @@ async function resolveCertificate(parts: {
  * `AgentOptions.egress.sovereignInputs` already states, for the same reason, which is why
  * the argument is `store`.
  *
- * **`features: []` is honest, not a stub.** No feature-detection dependency exists in this
- * repository — `wasm-feature-detect` is recommended in `CLAUDE.md` and is not installed,
- * and `packages/browser/src/wasm-probes.ts` builds probe modules and detects no engine
- * features. `discoverExecutors` only excludes on features a caller actually asked for
- * (`core/src/discovery.ts:279-285`), so an empty list excludes nobody. Populating it
- * belongs with Phase 18's `discoverExecutors` wiring, which is the first thing that reads
- * the field.
+ * **`features` carries one string, `network-reach`, and only on a node that offers it.**
+ * CAP-04 (47-17): a node publishes {@link NETWORK_REACH_FEATURE} exactly when it built a
+ * fetch service, so advertisement follows the same construction rule as the
+ * `reach-not-offered` refusal and the two cannot disagree. No engine probe decides it (owner
+ * decision 2026-11-20: under trap-and-replay every engine supplies the guest's waiting
+ * mechanism). Every other node publishes `[]`, the payload it signed before the string
+ * existed, so the change is additive. No other feature is published: no feature-detection
+ * dependency exists in this repository (`wasm-feature-detect` is recommended in `CLAUDE.md`
+ * and is not installed), and `discoverExecutors` only excludes on features a caller asked
+ * for (`core/src/discovery.ts`, `missing-features`).
  *
  * **`sovereignFor` carries `certificate.userKey`, never `sovereignty.ownerId`**, and the
  * reason has to be written down or somebody will "simplify" it back.
@@ -1458,12 +1462,13 @@ function recordsFrom(
   certificate: NodeCertificate | null,
   identity: NodeIdentity,
   canExecuteSovereign: boolean,
+  offersNetworkReach: boolean,
 ): NodeRecords | 'holds-no-records' {
   if (certificate === null) return 'holds-no-records'
   return {
     certificate,
     capabilities: publishCapabilities(identity.seed, {
-      features: [],
+      features: offersNetworkReach ? [NETWORK_REACH_FEATURE] : [],
       sovereignFor: canExecuteSovereign ? [certificate.userKey] : [],
       issuedAt: certificate.issuedAt,
       expiresAt: certificate.expiresAt,
@@ -1480,6 +1485,7 @@ function ownRecords(
   canExecuteSovereign: boolean,
   store: Blockstore,
   withhold: SelfRecordIndexOptions['withhold'],
+  offersNetworkReach: boolean,
 ): SelfRecordIndex {
   return new SelfRecordIndex({
     nodeKey: identity.nodeKey,
@@ -1487,7 +1493,7 @@ function ownRecords(
     // A thunk, not a value — AUTH-04 renewal. `SelfRecordIndexOptions.records` carries the
     // argument in full; the short form is that this node's certificate changes under this
     // index while it is running, and a snapshot would go on serving the expired one.
-    records: () => recordsFrom(holder.current, identity, canExecuteSovereign),
+    records: () => recordsFrom(holder.current, identity, canExecuteSovereign, offersNetworkReach),
     withhold,
   })
 }
@@ -2857,6 +2863,36 @@ export class FabricNode {
         : await FsSovereignCids.open(options.blockstoreDir)
     const egressDisposition = { guard: egress, sovereignInputs: store, sovereignCids }
 
+    // CAP-04 - the one fetch service, built only on a node that can honestly offer network
+    // reach: the operator configured `reachGrants`, the node verifies signed artifacts, and it
+    // holds a certificate, so what it fetched is signed by a node a requestor can name. Over
+    // THIS node's `egress`, never a second guard, so fetch traffic is in the one manifest.
+    // In the factory body rather than a private member, so the reachability walk traces the
+    // construction from `FabricNode.start`. Built before `ownRecords` (47-17), because the
+    // records publish `network-reach` exactly when this is not `null`.
+    const reach = options.reachGrants
+    const anchors = options.trustAnchors
+    //
+    // One condition per line, so the mutation ledger (FR1) can plant the certificate condition
+    // on a line that does not name the provenance opt-out, which `trust-anchors.node.test.ts`
+    // keeps out of every production file but the factories.
+    const fetchService =
+      reach !== undefined &&
+      anchors !== 'runs-unsigned-artifacts' &&
+      certificate !== null
+        ? new FetchService({
+            egress,
+            port: reach.port ?? createPinnedHttpsPort(),
+            // 47-GAPS A15: the address is checked and pinned at connect time, not only the name.
+            pin: createAddressPinner({
+              ...(reach.addresses === undefined ? {} : { addresses: reach.addresses }),
+              ...(reach.resolve === undefined ? {} : { resolve: reach.resolve }),
+            }),
+            now: () => Date.now(),
+            logLimit: REACH_LOG_LIMIT,
+          })
+        : null
+
     // AUTH-01 / SCHED-01 — what this node answers a peer's `records` *and* `providers`
     // requests with. See `ownRecords` for the five decisions it carries. Unconditional
     // since owner ruling D1: a node holding no certificate still holds blocks, and
@@ -2877,6 +2913,7 @@ export class FabricNode {
       sovereignty.canExecuteSovereign,
       store,
       withholdingFrom(egressDisposition),
+      fetchService !== null,
     )
 
     // AUTH-02 — per-peer verdicts, computed offline against the pinned issuer keys.
@@ -3009,9 +3046,8 @@ export class FabricNode {
     // resolver accepted and whose CID matches the task — never from an unverified one
     // (`reach-grant.ts`'s docblock). The unsigned branch has no verified record to grant
     // from, so it refuses every declaring task by name and reaches no grant code. The
-    // closures read `fetchService`, `fetchSessions` and `writeReach`, declared below, and
+    // closures read `fetchService` (declared above), `fetchSessions` and `writeReach` (below), and
     // run only when `provenance` is applied, after all three exist.
-    const anchors = options.trustAnchors
     const provenance =
       anchors === 'runs-unsigned-artifacts'
         ? (inner: Executor): Executor =>
@@ -3048,33 +3084,6 @@ export class FabricNode {
               },
             )
 
-    // CAP-04 - the one fetch service, built only on a node that can honestly offer network
-    // reach: the operator configured `reachGrants`, the node verifies signed artifacts, and it
-    // holds a certificate, so what it fetched is signed by a node a requestor can name. Over
-    // THIS node's `egress`, never a second guard, so fetch traffic is in the one manifest.
-    // In the factory body rather than a private member, so the reachability walk traces the
-    // construction from `FabricNode.start`.
-    const reach = options.reachGrants
-    //
-    // One condition per line, so the mutation ledger (FR1) can plant the certificate condition
-    // on a line that does not name the provenance opt-out, which `trust-anchors.node.test.ts`
-    // keeps out of every production file but the factories.
-    const fetchService =
-      reach !== undefined &&
-      anchors !== 'runs-unsigned-artifacts' &&
-      certificate !== null
-        ? new FetchService({
-            egress,
-            port: reach.port ?? createPinnedHttpsPort(),
-            // 47-GAPS A15: the address is checked and pinned at connect time, not only the name.
-            pin: createAddressPinner({
-              ...(reach.addresses === undefined ? {} : { addresses: reach.addresses }),
-              ...(reach.resolve === undefined ? {} : { resolve: reach.resolve }),
-            }),
-            now: () => Date.now(),
-            logLimit: REACH_LOG_LIMIT,
-          })
-        : null
 
     // CAP-02 - the grant adapter's operator lines go into the fetch service's ring when there
     // is one, so `reachLog` is one ring in one order; on a node with none, into a ring of the
@@ -3284,6 +3293,7 @@ export class FabricNode {
               certificates.current,
               identity,
               sovereignty.canExecuteSovereign,
+              fetchService !== null,
             )
             return held === 'holds-no-records' ? undefined : held
           })

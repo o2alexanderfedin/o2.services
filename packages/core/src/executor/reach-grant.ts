@@ -62,6 +62,22 @@ import {
 import type { NetworkReachRefusal, ReachNotOfferedWhy } from './network-reach-guard.ts'
 
 /**
+ * CAP-04 - the feature string a node publishes in its signed `CapabilityRecord.features`
+ * exactly when it offers network reach, that is, exactly when it built a fetch service
+ * (`reachGrants` configured, signed artifacts verified, a certificate held). A requestor that
+ * needs reach asks for it through `discoverExecutors`' `requiredFeatures`, which already
+ * excludes a node missing it as `missing-features`.
+ *
+ * Owner decisions 2026-11-20: under trap-and-replay every engine supplies the guest's waiting
+ * mechanism, so the feature follows only from the fetch service's existence, never from an
+ * engine probe; and it is additive: a node with no fetch service publishes no feature and
+ * signs the capability payload it signed before the string existed. The refusal that agrees
+ * with an absent feature is {@link refuseDeclaredReach}'s and `grantNetworkReach`'s
+ * `reach-not-offered`.
+ */
+export const NETWORK_REACH_FEATURE = 'network-reach'
+
+/**
  * What one task may reach. Structurally identical to `@o2/net`'s `FetchScope`, and defined
  * here because `@o2/core` imports no other `@o2` package.
  */

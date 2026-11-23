@@ -180,6 +180,7 @@ export type { NetworkReachRefusal } from './executor/network-reach-guard.ts'
 // does not follow, so a barrel line would name them unreached.
 export { grantNetworkReach, refuseDeclaredReach } from './executor/reach-grant.ts'
 export type { ReachFetcher, ReachLogEntry, ReachScope } from './executor/reach-grant.ts'
+export { NETWORK_REACH_FEATURE } from './executor/reach-grant.ts'
 
 // Leg 3's wrapper, beside leg 1's above. Composed nowhere until Plan 19-15.
 export { attestResults } from './executor/attesting-executor.ts'
