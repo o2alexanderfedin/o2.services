@@ -18,9 +18,9 @@ affects:
 actuals:
   size_chars_over_4: 2443  # measured: `git diff 42e9b2b5..ddf72414 | wc -c` = 9773, before this SUMMARY; key renamed because the vocabulary guard refuses the template's word
   tasks: 2
-  commits: 3  # 1 register commit, 1 GAPS commit, 1 SUMMARY commit
+  commits: 5  # 2 register commits, 1 GAPS commit, 2 SUMMARY commits (the second carries the GAPS count fix)
 plan_head_before: 42e9b2b5
-plan_head_after: ddf72414  # before this SUMMARY
+plan_head_after: e9ecef1e  # last code commit; the SUMMARY commits follow
 tech-stack:
   added: []
   patterns:
@@ -33,7 +33,7 @@ key-files:
 decisions:
   - "No row deleted, no ceiling moved: none of the three ceilings had slack, and no row was stale"
   - "Phase 47 rows kept: each has a production caller that no entry point reaches (or, for HostRuntime, none in-tree), and each reason was read true against the tree"
-  - "acceptWebSocket not deleted here: its 15 spec cases use it as their driver, so deletion rewrites a Phase 30 spec; routed as B15"
+  - "acceptWebSocket not deleted here: 8 of the 12 cases of its spec use it as their driver (the owner test for deletion counts tests, and a spec uses it), so deletion rewrites a Phase 30 spec; routed as B15"
   - "The three host-runtime codec functions not taken off the barrel: 47-14's plan put them there for #61's external providers; routed as B16"
 ---
 
@@ -140,7 +140,15 @@ No `DISPOSITIONS` row names Phase 47. Every Phase 47 row is named by some SUMMAR
   `cloudflare/hostedCapabilities`, `cloudflare/acceptWebSocket`, `core/honoursKeyCommitment`,
   `core/signNameDelegation`. Each reason was read. `hostedCapabilities` waits on hosted enrolment,
   `honoursKeyCommitment` on key rotation, and `signNameDelegation` has a real caller in
-  `sign-kernel.ts`, outside the corpus. **`acceptWebSocket`'s closing condition is false** (below).
+  `packages/demo/scripts/sign-kernel.ts`. That row says build scripts are "outside the walked
+  corpus entirely". Measured, this is imprecise but its effect is true: `sign-kernel.ts` IS in the
+  graph's `files` (so it is on the orphan list), but `tsconfig.json`'s `include` does not cover
+  `packages/*/scripts`, so `buildCallGraph` gets no source file for it (`if (sourceFile ===
+  undefined) continue`) and records no import and no call edge from it. So `callers: 'none'` is
+  the right reading, for a slightly different cause than the row states. The `publish-check.ts`
+  orphan note ("its importers are that script") is true of the source, and the graph sees no
+  importer for the same reason. Neither text was edited: the verdict each gives is right.
+  **`acceptWebSocket`'s closing condition is false** (below).
 - **No other file names the symbol.** For each of the 126 symbols I grepped for other files
   outside specs and barrels. 33 have none. I opened the four with no spec reference either
   (`cidDefect`, `GrantedEnrolment`, `InsecureOriginError`, `startReportFromCounts`). Each is called
@@ -151,7 +159,7 @@ row above", which is a deploy. That is false. The listener that landed is `accep
 (`hibernatable-socket.ts:252`), called from `BootstrapObject` (`worker.ts:1183`). It adopts the
 socket through `state.acceptWebSocket` and never calls this function. `hibernatable-socket.ts`
 records the `socket.accept()` path that this function takes being aborted after six idle minutes.
-So this is the superseded path. Its only callers are the 15 cases of `websocket-connection.test.ts`,
+So this is the superseded path. Its only callers are 8 of the 12 cases of `websocket-connection.test.ts`,
 through their `connect()` helper. The row is kept, because the guard still reports the symbol, and
 it carries a dated correction. Deleting it would rewrite a Phase 30 spec, so that goes to the
 owner as **47-GAPS B15**.
@@ -159,8 +167,9 @@ owner as **47-GAPS B15**.
 ## Task 2: edits
 
 - **No row removed. No ceiling lowered.** No ceiling had slack and no row was stale.
-- **One prose correction**, on `cloudflare/acceptWebSocket` (`3a587618`). It went through the
-  pre-commit hook: cheap guards 9 files, 504 tests passed.
+- **One prose correction**, on `cloudflare/acceptWebSocket` (`3a587618`, then `e9ecef1e` to fix a
+  case count I had read with `grep -c "it("`, which miscounted: the spec has 12 cases and 8 of them
+  use `connect()`). Both went through the pre-commit hook: cheap guards 9 files, 504 tests passed.
 - **Gaps routed** (`ddf72414`): B15 (above), and B16. B16 asks whether the three host-runtime codec
   functions stay on `@o2/net`'s barrel for #61's external providers. If they come off, three rows go
   and the ceiling drops by 3.
@@ -168,12 +177,12 @@ owner as **47-GAPS B15**.
 **Verify run after the edit:** `npx vitest run --project node
 packages/node/src/reachability-guard.node.test.ts packages/node/src/vocabulary.node.test.ts
 packages/node/src/purity.node.test.ts packages/node/src/mutation-guard.node.test.ts`, **EXIT=0**,
-4 files, 381 tests passed. **Second count run** at `ddf72414`: 126 / 73 / 41, each equal to its
-ceiling.
+4 files, 381 tests passed, at `ddf72414` and again at `e9ecef1e`. **Count runs** at `ddf72414` and
+`e9ecef1e`: 126 / 73 / 41, each equal to its ceiling.
 
 ## Before / after
 
-| | Before (`42e9b2b5`) | After (`ddf72414`) |
+| | Before (`42e9b2b5`) | After (`e9ecef1e`) |
 |---|---|---|
 | Guard | 35/35, EXIT=0 | 35/35, EXIT=0 |
 | `UNREACHABLE_CEILING` / measured | 126 / 126 | 126 / 126 |
@@ -184,12 +193,12 @@ ceiling.
 
 ## Lane readings
 
-- `npm run typecheck` after the code commit: **EXIT=0**.
+- `npm run typecheck` after each code commit (`3a587618`, `e9ecef1e`): **EXIT=0** both times.
 - No `npm run build` was needed: no barrel line changed.
 - Full node lane, after the last code commit (`/usr/bin/time -p npx vitest run --project node`):
-  **EXIT=0**. 251 files passed and 4 skipped. 4276 tests passed and 38 skipped. real 68.44 s,
-  user 696.60 s, sys 168.24 s, so `(user+sys)/real` = 12.6. Load per core was 0.52 before and 1.27
-  after (32 cores).
+  at `e9ecef1e`, **EXIT=0**. 251 files passed and 4 skipped. 4276 tests passed and 38 skipped.
+  real 68.64 s, user 700.77 s, sys 169.46 s, so `(user+sys)/real` = 12.7. Load per core was 0.54
+  before and 1.48 after (32 cores). An earlier run at `ddf72414` read the same counts, EXIT=0.
 - No browser, agents or e2e spec was affected: the only code edit is a string in a node-lane spec.
 
 ## Plant readings
@@ -199,12 +208,16 @@ and a plant on prose would prove nothing.
 
 ## Not met / open
 
-- **B15** (owner): delete `acceptWebSocket` and re-drive its 15 spec cases, or keep it as a tested
+- **B15** (owner): delete `acceptWebSocket` and re-drive the 8 spec cases that use it, or keep it as a tested
   alternative listener. Until then, the ceiling stays at 126 with a row whose correction says why.
 - **B16** (owner): the three host-runtime codec functions on the barrel.
 - **The whole-register triage used checks, not a full re-read.** I did not re-read the 120
   pre-Phase-47 reasons sentence by sentence. A false reason that names an existing file, gives a
   plausible closing condition, and has callers is not caught by the three checks above.
+- **The plan's truth 5 and its prohibition "a false reason on it is recorded, not edited" were
+  overridden** by the owner instruction for this run (a kept row needs "a dated, true reason").
+  The `acceptWebSocket` reason was edited by appending a dated correction. No row was added and no
+  ceiling raised, so the other prohibitions hold.
 - The SUMMARY lists were cross-checked against the guard's output and the registers. The traced
   paths that 47-11 quotes (the BFS chains) were not re-traced. Only their consequence was
   checked: the symbols are not reported.
@@ -213,6 +226,8 @@ and a plant on prose would prove nothing.
 
 - `3a587618` test(47-25): cloudflare/acceptWebSocket's closing condition corrected, dated
 - `ddf72414` docs(47-25): gaps B15 and B16
-- this SUMMARY's commit
+- `7f8336e3` docs(47-25): summary
+- `e9ecef1e` test(47-25): acceptWebSocket correction counts its spec cases right (8 of 12)
+- this SUMMARY correction's commit, which also carries B15's case count
 
 ## Self-Check: PASSED
