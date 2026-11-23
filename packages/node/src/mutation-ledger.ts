@@ -2920,7 +2920,12 @@ export const MUTATIONS: readonly Mutation[] = [
     find: '      if (entry === undefined) return // late or duplicate reply',
     replace: "      if (entry === undefined) throw new Error('late reply')",
     caughtBy: ['packages/node/src/late-combine.node.test.ts'],
-    signature: "expected [ 'Error: late reply' ] to deeply equal []",
+    // RE-READ 2026-11-22 (47-GAPS B8), the first run in the `agents` lane since 47.1 moved
+    // `late-combine.node.test.ts` there. The same case goes red on the same assertion, and
+    // the rendered array holds one late reply per late duplicate: two readings gave
+    // `[ 'Error: late reply', …(1) ]` and `[ 'Error: late reply', …(2) ]`. So the signature
+    // is the prefix every count renders, not the one-reply form.
+    signature: "expected [ 'Error: late reply'",
     signatureSource: 'rendered-at-runtime',
     project: 'agents',
   },
