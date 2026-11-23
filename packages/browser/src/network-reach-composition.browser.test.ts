@@ -383,6 +383,27 @@ describe('CAP-02 - a tab grants reach exactly as a server does', () => {
     expect(node.reachLog.some((line) => line.startsWith(`reach granted module=${task.moduleCid.toString()}`))).toBe(true)
   }, 60_000)
 
+  it('[T-47-30] never grants from an unverified record: a record no pinned anchor signed is refused by provenance, and no grant is made', async () => {
+    const { node, requests, task } = await grantingTab('unverified', reachChain)
+    // The same fields, signed by a key this tab does not pin. The chain names the module by CID,
+    // so a grant decided before provenance would cover it.
+    const forged = signName(keypair(45).priv, {
+      name: 'cap02-browser-reaches',
+      cid: task.moduleCid,
+      version: 1,
+      expiresAt: Date.now() + 3_600_000,
+      wantsNetworkReach: true,
+      wantedHosts: [REACH_HOST],
+    })
+    const outcome = await node.executor.execute({ ...task, moduleRecord: forged })
+    expect(outcome.ok).toBe(false)
+    if (outcome.ok) return
+    expect(outcome.reason).toContain('module provenance refused')
+    expect(requests).toEqual([])
+    expect(node.egress.manifest.entries.filter((entry) => entry.to.startsWith('https://'))).toEqual([])
+    expect(node.reachLog).toEqual([])
+  }, 60_000)
+
   it('refuses the same task on a tab whose grants cover nothing, as not-granted, with nothing sent', async () => {
     const { node, requests, task } = await grantingTab('ungranted', () => [])
     const outcome = await node.executor.execute(task)
