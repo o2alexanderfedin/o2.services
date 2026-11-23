@@ -4786,6 +4786,112 @@ export const MUTATIONS: readonly Mutation[] = [
     signatureSource: 'test-title',
     project: 'node',
   },
+  {
+    id: 'RQ1',
+    why:
+      'CAP-04 (47-18). `requiredFeaturesFor` is what makes a declaring job ask for `network-reach`. ' +
+      'Inverting its test asks for the feature on plain records and never on declaring ones, so a ' +
+      'declaring module is offered to nodes that can only refuse it.',
+    file: 'packages/net/src/discover-candidates.ts',
+    find: '  return record?.wantsNetworkReach === true ? [NETWORK_REACH_FEATURE] : []',
+    replace: '  return record?.wantsNetworkReach === false ? [NETWORK_REACH_FEATURE] : []',
+    caughtBy: ['packages/net/src/discover-candidates.test.ts'],
+    // Observed 2026-11-22: EXIT=1, `Tests  2 failed | 9 passed (11)`,
+    // `expected [ 'peer-1', 'peer-0' ] to strictly equal [ 'peer-0' ]`. Restored by the
+    // surgical inverse; `cmp` exit 0.
+    signature: 'returns only the advertising node for a declaring record, and both for a plain one',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
+  {
+    id: 'RQ2',
+    why:
+      'CAP-04 (47-18). No shipped record declares reach, so dropping the argument at a caller is ' +
+      'invisible to every behavioural test; the source census is what notices it, per call site.',
+    file: 'packages/node/src/bin/agent.ts',
+    find: '        requiredFeatures: requiredFeaturesFor(PRIMES_RECORD),',
+    replace: '        requiredFeaturesX: requiredFeaturesFor(PRIMES_RECORD),',
+    caughtBy: ['packages/node/src/reach-feature-callers.node.test.ts'],
+    // Observed 2026-11-22: EXIT=1, `Tests  1 failed | 3 passed (4)`. Restored; `cmp` exit 0.
+    // The title is a template over the file; its literal tail is the checkable half.
+    signature: 'passes requiredFeatures: requiredFeaturesFor(...) in each query',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
+  {
+    id: 'RQ3',
+    why: 'CAP-04 (47-18). As RQ2, at the benchmark driver\'s call.',
+    file: 'packages/node/src/bin/bench.ts',
+    find: '          requiredFeatures: requiredFeaturesFor(moduleRecord),',
+    replace: '          requiredFeaturesX: requiredFeaturesFor(moduleRecord),',
+    caughtBy: ['packages/node/src/reach-feature-callers.node.test.ts'],
+    // Observed 2026-11-22: EXIT=1, `Tests  1 failed | 3 passed (4)`. Restored; `cmp` exit 0.
+    // The title is a template over the file; its literal tail is the checkable half.
+    signature: 'passes requiredFeatures: requiredFeaturesFor(...) in each query',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
+  {
+    id: 'RQ4',
+    why: 'CAP-04 (47-18). As RQ2, at the demo page\'s call, which serves a visitor\'s own record.',
+    file: 'packages/browser/demo/main.ts',
+    find: '        requiredFeatures: requiredFeaturesFor(record),',
+    replace: '        requiredFeaturesX: requiredFeaturesFor(record),',
+    caughtBy: ['packages/node/src/reach-feature-callers.node.test.ts'],
+    // Observed 2026-11-22: EXIT=1, `Tests  1 failed | 3 passed (4)`. Restored; `cmp` exit 0.
+    // The title is a template over the file; its literal tail is the checkable half.
+    signature: 'passes requiredFeatures: requiredFeaturesFor(...) in each query',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
+  {
+    id: 'RG1',
+    why:
+      'CAP-02/CAP-04 (47-18). The reach-grants file must parse each link with the wire\'s own ' +
+      '`parseDelegation`, or the file and an exec frame disagree about what a reach link is: a ' +
+      'link the wire refuses (an unsorted host list) would be admitted from the file.',
+    file: 'packages/net/src/protocol.ts',
+    find: '      const parsedLink = parseDelegation(value as CanonicalValue)',
+    replace: '      const parsedLink = value as Delegation | null',
+    caughtBy: ['packages/net/src/protocol.test.ts'],
+    // Observed 2026-11-22: EXIT=1, `Tests  2 failed | 39 passed (41)`,
+    // `expected 'hosts unsorted: file admitted' to be 'hosts unsorted: file refused'`.
+    // Restored; `cmp` exit 0.
+    signature: 'agrees with the wire about every link edit: refused in a frame exactly when refused in the file',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
+  {
+    id: 'RG2',
+    why:
+      'CAP-04 (47-18), o2 #63. The decoded grants must reach `FabricNode.start`. Dropping the spread ' +
+      'leaves `reachGrants: configured` on the start report while the node builds no fetch service.',
+    file: 'packages/node/src/bin/agent.ts',
+    find: '  ...(reachGrants === undefined ? {} : { reachGrants }),',
+    replace: '  ...(true ? {} : { reachGrants }),',
+    caughtBy: ['packages/node/src/agent-handshake.node.test.ts'],
+    // Observed 2026-11-22: EXIT=1, `Tests  1 failed | 2 passed | 4 skipped (7)`,
+    // `expected false to be true`. Restored; `cmp` exit 0.
+    signature: 'hands a valid file to the node: an enrolled agent with grants offers network reach, and without them does not',
+    signatureSource: 'test-title',
+    project: 'agents',
+  },
+  {
+    id: 'RG3',
+    why:
+      'CAP-04 (47-18), o2 #63. The node builds its address pinner only when it holds a certificate, ' +
+      'so the agent checks the listing before start. Without the check an unenrolled agent with a ' +
+      'malformed listing starts and says nothing.',
+    file: 'packages/node/src/bin/agent.ts',
+    find: '      createAddressPinner({ addresses: decoded.grants.addresses })',
+    replace: '      void createAddressPinner',
+    caughtBy: ['packages/node/src/agent-handshake.node.test.ts'],
+    // Observed 2026-11-22: EXIT=1, `Tests  1 failed | 2 passed | 4 skipped (7)`,
+    // `expected 'started' to match /exited early with 2/`. Restored; `cmp` exit 0.
+    signature: 'exits 2 naming --reach-grants and the first bad field for a malformed file',
+    signatureSource: 'test-title',
+    project: 'agents',
+  },
   // ── CL1, RETIRED 2026-08-24 ───────────────────────────────────────────────────────────
   //
   // It planted `export { Subject } from './cert-lifecycle.ts'` onto `@o2/core`'s barrel and was
