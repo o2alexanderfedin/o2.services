@@ -19,11 +19,11 @@ affects:
   - "47-25 (barrel audit: list below)"
   - "o2alexanderfedin/photo-compression#19 (first consumer)"
 actuals:
-  size_chars_over_4: 22510  # 90040 chars of `git diff ae4917f0..fb95ee5e` / 4; key renamed because the vocabulary guard refuses the template's word
+  size_chars_over_4: 30223  # 120893 chars of `git diff ae4917f0..42dbff99` / 4; key renamed because the vocabulary guard refuses the template's word
   tasks: 2
-  commits: 5  # two task commits, the stored-value register fix, the 47-GAPS B10 row, and this SUMMARY
+  commits: 7  # two task commits, the stored-value register fix, the 47-GAPS B10 row, the gap-closing commit, and two SUMMARY commits
 plan_head_before: ae4917f00d2b69d9cb1216c2ab512f43ca4ac414
-plan_head_after: fb95ee5e51b1cde763fdb479a3730541c976c202
+plan_head_after: 42dbff993f8c8e1fbc28d4f6ff6ad8fac9c2cdb2
 tech-stack:
   added: []
   patterns:
@@ -64,6 +64,8 @@ carries the owner seed.
 | `a8037f28` | test | Task 2: the codec spec (node and browser lanes), the real-node cases, `close()` keeps app endpoints with a refusing handler, `vitest.config.ts` counts and span row |
 | `f31643bd` | docs | 47-GAPS B10: a node cannot release an app endpoint |
 | `fb95ee5e` | test | `stored-value-guard.node.test.ts`: register entry for `host-runtime.ts`, `STORE_CEILING` 53 -> 54, `PERSIST_SITE_CEILING` 76 -> 77 |
+| `94b9a0cd` | docs | first SUMMARY |
+| `42dbff99` | test | closes the gaps the first SUMMARY listed inside this plan's files: the host closes when the runtime closes its end; the incoming bound, the incoming timeout and the remote non-bytes / remote-error paths are driven; a body at the bound and a zero-byte put into the real store are pinned |
 
 Every commit went through `.githooks/pre-commit` (9 cheap guards passed each time), was made with
 explicit paths, and `git show --stat` listed only the intended files. `npm run typecheck` exited 0
@@ -124,13 +126,16 @@ Task 2 added no barrel line.
 - Refusals: `unsupported-version`, `not-in-protocol`, `secret-key-refused`, `not-plain-data`, `hello-required`, `duplicate-id`, `too-many-in-flight`, `malformed`, `not-offered-in-v1`, `fetch-not-wired`, `body-too-large`, `app-not-open`, `op-failed`, `closed`. `describeHostRuntimeRefusal` is exhaustive with no default arm and ASCII-only.
 - Precedence, first match wins, stated in the module docblock and held by a case: object; `v`; `id`; plain data; secret names; `op` present; `delegate`/`publish`; `fetch`; op in the protocol; the op's fields. Then the host's stateful checks: `duplicate-id`, `too-many-in-flight`, `hello-required`.
 - `HOST_RUNTIME_MAX_IN_FLIGHT = 64`, a stated choice (16 times the per-peer inbound bound of 4). The same number bounds unanswered `app.incoming` requests, which also time out after `DEFAULT_RPC_TIMEOUT_MS`.
+- The host closes itself when the port fires `close` (the runtime closed its end). Node fires it; Chromium, Firefox and WebKit in the browser lane did not (measured), so in a page, page code calls `close()`.
+- A body over `maxMessageBytes` is refused `body-too-large` before sending. A body AT the bound passes that check; its frame is over the bound, so the receiving node's transport resets the stream and the runtime reads `op-failed` naming the reset (observed: `... reset the stream carrying a 8388629-byte framed message before accepting it`).
 
 ## Tests and plants
 
-`packages/net/src/host-runtime-protocol.test.ts`, 18 cases in two describes
+`packages/net/src/host-runtime-protocol.test.ts`, 22 cases in three describes
 (`APP-02 - the host-runtime codec refuses by name (o2 #61)`, `APP-02 - the host refuses by state:
-hello, ids, in-flight bound, close (o2 #61)`), the second over a fake `HostRuntimeNode` whose
-`block.get` settles when the test says. `packages/node/src/host-runtime.node.test.ts`, 6 cases in
+hello, ids, in-flight bound, close (o2 #61)`, `APP-02 - app requests through the host, over an
+in-process network (o2 #61)`), over a fake `HostRuntimeNode` whose `block.get` settles when the
+test says and whose app endpoints are real `RpcEndpoint`s on a `MemoryNetwork`. `packages/node/src/host-runtime.node.test.ts`, 6 cases in
 `APP-02 - #61 acceptance criteria against a real FabricNode`.
 
 Each plant was one edit, restored by the surgical inverse and checked with `cmp` (0) against a
@@ -153,6 +158,11 @@ snapshot taken immediately before planting.
 | R2 whoami leaks the owner seed as `ownerKey` | node spec helper | `puts and gets a block, ...` (the scan) and the hello/whoami case | `expected [ Array(1) ] to deeply equal []` |
 | R3 `body-too-large` check off in `app.request` | host | `refuses an app body over the node message bound ...` | `expected { v: 1, id: 2, ok: false, …(2) } to match object { Object (ok, refusal) }` |
 | R5 close does not settle unanswered incoming requests | host | `on close, ... settles an unanswered incoming one ...` | `RpcFailure: rpc to 12D3KooW... timed out after 30000ms` (30 211 ms) |
+| N1 unanswered-incoming bound off | host | `holds 64 unanswered app requests and answers one more by name` | `Error: Test timed out in 5000ms.` |
+| N2 unanswered-incoming timeout does not reject | host | `fails an app request the runtime does not answer in time ...` | `Error: Test timed out in 5000ms.` |
+| N3 a non-bytes remote reply returned as an empty body | host | `names a remote app that replies with something other than bytes, and one that throws` | `expected { body: Uint8Array[], v: 1, …(2) } to match object { id: 2, ok: false, …(1) }` |
+| N4 a remote `{ error }` not named | host | same case | `expected 'the node could not complete the opera…' to contain 'the remote app failed: the photo woul…'` |
+| N5 no `close` listener on the port | host | `closes when the runtime closes its end ...` (node lane) | `Error: Test timed out in 5000ms.` |
 | S1/S2 stored-value ceilings back to 53 / 76 | stored-value guard | `cannot grow silently past its stated size` | `the register holds 54 stores against a ceiling of 53 ...`; `expected 77 to be less than or equal to 76` |
 | V1/V2 `unitFiles` back to 195; span row removed | `vitest.config.ts` | slow-specs `states figures consistent with the table they came from` | `expected 195 to be 196`; `expected 196 to be 197` |
 
@@ -171,18 +181,21 @@ by hand, `cmp` 0.
 | Reading | Result |
 |---------|--------|
 | Task 1 verify: host-runtime, reachability-guard | EXIT=0 (guard 35/35; spec 2/2) |
-| Task 2 verify: host-runtime-protocol, host-runtime, slow-specs, reachability-guard (+ reachability) | EXIT=0, 111 passed |
-| purity, vocabulary, mutation-guard, app-endpoint | EXIT=0, 317 passed |
-| browser lane, `host-runtime-protocol.test.ts` | EXIT=0, 54 passed (chromium, firefox, webkit). One earlier run read EXIT=1, webkit `Failed to import test file` after `Vite unexpectedly reloaded a test` (first run after a new `multiformats/bases/base58` import); two runs after it EXIT=0 |
+| Task 2 verify, final tree, `--reporter=verbose`: host-runtime-protocol, host-runtime, slow-specs, reachability-guard | EXIT=0, 78 passed. The output holds the describe title `APP-02 - #61 acceptance criteria against a real FabricNode` (6 lines) and `APP-02 - the host-runtime codec refuses by name (o2 #61)` (12 lines) |
+| purity, vocabulary, stored-value-guard, reachability (final tree) | EXIT=0, 149 passed. At `a8037f28`: purity, vocabulary, mutation-guard, app-endpoint EXIT=0, 317 passed |
+| browser lane, `host-runtime-protocol.test.ts`, final tree | EXIT=0, `63 passed / 3 skipped (66)`: the port-close case skips on chromium, firefox and webkit, because none fires `close` (probed in the case). Earlier, on the 18-case file: one run EXIT=1, webkit `Failed to import test file` right after `Vite unexpectedly reloaded a test`, the first browser run after the new `multiformats/bases/base58` import (`packages/core/src/capability.test.ts` already imports it in the same lane); the next three runs EXIT=0 |
 | `npm run typecheck` | EXIT=0 after each code commit |
 | Full node lane at `a8037f28` | EXIT=1, `1 failed / 4189 passed / 38 skipped (4228)`: `stored-value-guard` named `packages/net/src/host-runtime.ts`. Fixed in `fb95ee5e` |
-| **Full node lane at `fb95ee5e` (final)** | **EXIT=0, `Test Files 250 passed / 4 skipped (254)`, `Tests 4190 passed / 38 skipped (4228)`**, real 68.27 s, user 680.31, sys 156.31, `(user+sys)/real` 12.25; 1-minute load 26.85 before, 45.06 after (32 cores) |
+| Full node lane at `fb95ee5e` | EXIT=0, `Tests 4190 passed / 38 skipped (4228)` |
+| **Full node lane at `42dbff99` (final)** | **EXIT=0, `Test Files 250 passed / 4 skipped (254)`, `Tests 4194 passed / 38 skipped (4232)`**, real 68.20 s, user 680.27, sys 156.47, `(user+sys)/real` 12.27; 1-minute load 19.27 before, 33.84 after (32 cores) |
 
 ### `vitest.config.ts`
 
 - `npx vitest list --project node --filesOnly`: 252 at the base (47-12's reading), 254 now; the two new paths are this plan's specs. `files` 280 -> 282.
 - `host-runtime.node.test.ts` is a `MEASURED_NODE_SPANS` row at **3 908 ms**: module-lifecycle instrument, three solo runs 4 001, 3 889 and 3 908 ms, `(user+sys)/real` 1.07 each, 1-minute load 17.81 to 18.51. `sumOfFileSpansMs` 2 451 097 -> 2 455 005.
-- `host-runtime-protocol.test.ts` is a unit file: 700, 768 and 730 ms by the same instrument. `unitFiles` 195 -> 196 (`O2_UNIT_ONLY=1 ... --filesOnly` read 199 before the span row and 198 with it).
+- `host-runtime.node.test.ts` retaken on the final tree: 3 753, 3 735 and 3 745 ms. The row was left at 3 908 (about 4 % off, same class).
+- `host-runtime-protocol.test.ts` is a unit file: 700, 768 and 730 ms by the same instrument, and 798, 783 and 781 ms with its final 22 cases (vitest `Duration` 964, 945, 947 ms). `unitFiles` 195 -> 196 (`O2_UNIT_ONLY=1 ... --filesOnly` read 199 before the span row and 198 with it).
+- The `files` note's base figure is derived (254 less the two new paths is 47-12's 252), not listed at the base commit.
 - `tests`/`unitTests` not moved, for the reason 47-01 gives.
 
 ## Deviations from Plan
@@ -192,18 +205,17 @@ by hand, `cmp` 0.
 3. **[Rule 1] `close()` does not close the app endpoints.** The first version called `rpc.close()`. That also dropped the replies to the incoming requests it had just failed, and B waited out its 30 s timeout (observed red: `RpcFailure: rpc to ... timed out after 30000ms`). Each endpoint now keeps a handler that refuses at once by name. A node cannot release an app id, so that half is 47-GAPS B10.
 4. **Discovery is asked from B's port, not A's.** A node's asking index excludes itself (`DhtRecordIndexOptions.self`, `dht-record-index.ts:245`), so A's own runtime would never list A. The case opens a second host on B. A is enrolled with B so that A holds records to find.
 5. **[census, outside `files_modified`] `stored-value-guard.node.test.ts`.** `block.put` is a write site, and the full node lane named it. Per the brief's census rule, this was fixed with dated notes and planted ceilings (S1, S2).
-6. **`hello` fields are top-level (`name`, `version`), as the plan's behavior text writes them.** A second `hello` is refused `malformed`.
-7. **The plain-data walk is bounded and cycle-safe:** depth 16, 4096 values in all. `undefined`, non-finite numbers, `bigint`, functions, any non-plain prototype (including a `MessagePort`, `ArrayBuffer`, other typed arrays and `Date`) are each `not-plain-data`. Bytes are opaque and are not scanned for secret names.
+6. **[Rule 2] The host closes when the port fires `close`.** Without this, a runtime that went away left the app requests waiting on it to time out. Added in `42dbff99`; `HostRuntimePort` gains the `close` event type.
+7. **`hello` fields are top-level (`name`, `version`), as the plan's behavior text writes them.** A second `hello` is refused `malformed`.
+8. **The plain-data walk is bounded and cycle-safe:** depth 16, 4096 values in all. `undefined`, non-finite numbers, `bigint`, functions, any non-plain prototype (including a `MessagePort`, `ArrayBuffer`, other typed arrays and `Date`) are each `not-plain-data`. Bytes are opaque and are not scanned for secret names.
 
 ## What was NOT met, and what is unmeasured
 
 - **APP-02 is not complete.** The reference Worker, its browser spec and the real-tab run of #61's first criterion are 47-24's. The fetch op is 47-19's. The ledger's bypass-the-tap plant is 47-22's (R1 above is the hand reading, not a ledger entry). None of this plan's plants is a mutation-ledger entry: `mutation-ledger.ts` is not in this plan's files.
 - **47-GAPS B10 (open):** a node cannot release an app endpoint, so a closed host's app ids stay held, refused by name, until the node stops. A second host on the same node gets `already-open`.
-- **The runtime closing its own end is not observed.** The host does not listen for a port `close` event, because browsers do not reliably fire one. Page code calls `HostRuntime.close()`.
-- **The `app.incoming` bound of 64, and its 30 s timeout, are unmeasured.** No case leaves 65 incoming requests unanswered or waits out the timeout.
+- **The runtime closing its own end is proved in the node lane only.** None of the browser lane's engines fires `close` on a port, so the case skips there. In a page, page code must call `HostRuntime.close()`. The real-tab Worker run that would exercise this is 47-24's.
 - **The secret scan's needle is A's owner seed only.** A node's own private key is not reachable from the test, so that key is not scanned for directly. `HostRuntimeNode` holds no key, which is the structural half of T-47-34.
-- **`app.request` to a remote reply that is not bytes, and a remote `{ error }`, are coded but not driven by a case.**
-- **Browser lane:** one run of three read EXIT=1 (webkit import failure after a Vite reload). It was not re-attributed beyond that line.
+- **The webkit import failure** (one run, on the 18-case file) is read as Vite's first-run dependency reload: the run printed `Vite unexpectedly reloaded a test`, and the four browser runs after it were green. It was not reproduced cold, so it is attributed, not proved.
 
 ## Open items for the owner
 
@@ -220,10 +232,10 @@ by hand, `cmp` 0.
 | T-47-35 Elevation (runtime mints a reach grant) | Mitigated. `delegate` is refused `not-offered-in-v1` |
 | T-47-36 Information Disclosure (bypass the tap) | Mitigated. App ops go only through `openAppEndpoint`, and the runtime's frame is in A's manifest (R1) |
 | T-47-37 Tampering (malformed / non-plain) | Mitigated. Every field is parsed. The walk is bounded and cycle-safe (P3, P13b, P14c, P15b) |
-| T-47-38 DoS (in-flight per port) | Mitigated. 64 per port, one more refused by name (P5). The unanswered-incoming bound is unmeasured |
+| T-47-38 DoS (in-flight per port) | Mitigated. 64 per port, one more refused by name (P5). 64 unanswered incoming app requests, one more answered by name (N1), and each times out (N2) |
 
 ## Self-Check: PASSED
 
 - FOUND: packages/net/src/host-runtime-protocol.ts, packages/net/src/host-runtime.ts, packages/net/src/host-runtime-protocol.test.ts, packages/node/src/host-runtime.node.test.ts
-- FOUND: a2a5a36c, a8037f28, f31643bd, fb95ee5e (each an ancestor of HEAD)
+- FOUND: a2a5a36c, a8037f28, f31643bd, fb95ee5e, 94b9a0cd, 42dbff99 (each an ancestor of HEAD)
 - `.planning/STATE.md`, `ROADMAP.md`, `REQUIREMENTS.md` and `config.json` were not touched
