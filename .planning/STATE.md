@@ -474,7 +474,7 @@ progress:
   total_phases: 3
   completed_phases: 2
   total_plans: 36
-  completed_plans: 24
+  completed_plans: 25
   percent: 67
 ---
 

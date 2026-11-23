@@ -3110,7 +3110,7 @@ choice 2026-11-20** as APP-01 and APP-02. Decisions are in `47-CONTEXT.md`.
   7. Each new guard has a mutation-ledger entry whose signature was read off a real planted run.
      Each plant is restored by surgical inverse and verified with `cmp`.
 **Depends on:** Phase 46
-**Plans:** 13/25 plans executed in 11 waves
+**Plans:** 14/25 plans executed in 11 waves
 
 Plans:
 - [x] `47-01-PLAN.md` — install, the per-plan worktree decision, and the hermetic HTTPS harness with its decision rule (wave 1)
@@ -3126,7 +3126,7 @@ Plans:
 - [x] `47-11-PLAN.md` — CAP-04: WASI guests on the same `o2` fetch namespace; its barrel exports registered in the commit that adds them (wave 3)
 - [x] `47-12-PLAN.md` — CAP-04: the one fetch service, every refusal before egress, audience split; built only where reach can be offered (wave 3)
 - [x] `47-13-PLAN.md` — CAP-02: the grant inside provenance on both tiers, and success criterion 1 at a real FabricNode (wave 4)
-- [ ] `47-14-PLAN.md` — APP-02: the versioned host-runtime protocol and the host, proved at real FabricNodes; its barrel exports registered in the commit that adds them (wave 4)
+- [x] `47-14-PLAN.md` — APP-02: the versioned host-runtime protocol and the host, proved at real FabricNodes; its barrel exports registered in the commit that adds them (wave 4)
 - [ ] `47-15-PLAN.md` — CAP-04: one replay's cost on a Javy guest, behind a human checkpoint for the binary (wave 4)
 - [ ] `47-16-PLAN.md` — success criterion 2's refusal matrix at real nodes on both tiers (wave 5)
 - [ ] `47-17-PLAN.md` — CAP-04: `network-reach` advertised exactly when a fetch service exists (wave 5)
