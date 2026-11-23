@@ -5516,6 +5516,24 @@ export const MUTATIONS: readonly Mutation[] = [
     signatureSource: 'test-title',
   },
   {
+    id: 'CR01c',
+    why:
+      '47-REVIEW CR-01, the live half: the peer `block` branch also scans its reply against the ' +
+      'holds of sovereign tasks running now (`refusedReason`). Without the scan, a runtime reads ' +
+      'bytes a running sovereign task holds that are not in the durable set.',
+    file: 'packages/net/src/host-runtime.ts',
+    find: 'if (bytes !== undefined && node.egress.violationIn(bytes) !== null) {',
+    replace: 'if (bytes !== undefined && (false as boolean)) {',
+    caughtBy: ['packages/node/src/host-runtime.node.test.ts'],
+    // Observed by hand 2026-11-23: EXIT=1, `Tests  1 failed | 7 passed (8)`, at :332 `expected
+    // { …(4) } to match object { ok: false, …(1) }`. Restored by the surgical inverse; `cmp` 0.
+    // (CR01b's reading at :333 predates this case; its line is now later in the same case.)
+    signature:
+      '[47-REVIEW CR-01] refuses block.get of a sovereign block by name, and of every block on a node that forgets sovereignty',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
+  {
     id: 'WR01a',
     why:
       '47-REVIEW WR-01: a node with no durable sovereign set cannot refuse a sovereign input a ' +

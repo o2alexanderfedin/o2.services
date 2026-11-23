@@ -64,6 +64,7 @@ function capabilitiesOf(node: FabricNode): HostRuntimeNode {
     maxMessageBytes: node.transport.maxMessageBytes,
     blockstore: node.blockstore,
     sovereignCids: node.sovereignCids,
+    egress: node.egress,
     recordIndex: node.recordIndex,
     verifyChain: (chain, options) => verifyChain(chain, { ...options, now: Date.now() }),
   }
@@ -321,6 +322,18 @@ describe('APP-02 - #61 acceptance criteria against a real FabricNode', () => {
     const needle = new TextDecoder().decode(bytes)
     const replies = runtime.replies.slice(-1)
     expect(JSON.stringify(replies)).not.toContain(needle)
+
+    // The live half (47-REVIEW CR-01, as the peer branch's `refusedReason`): bytes under a
+    // running sovereign task's hold are refused while the hold lasts, though not durably recorded.
+    const held = new TextEncoder().encode('bytes a running sovereign task holds, 47-REVIEW CR-01')
+    const heldCid = String((await runtime.ask({ op: 'block.put', bytes: held }))['cid'])
+    const hold = a.egress.guard('a running sovereign task', held)
+    const live = await runtime.ask({ op: 'block.get', cid: heldCid })
+    expect(live).toMatchObject({ ok: false, refusal: 'refused-by-node' })
+    expect(String(live['reason'])).toBe(`refused-by-node: egress refused: ${heldCid} on ${a.peerId}`)
+    hold.release()
+    // The control: the hold released, the same block is read back.
+    expect([...((await runtime.ask({ op: 'block.get', cid: heldCid }))['bytes'] as Uint8Array)]).toEqual([...held])
 
     // A node with no durable sovereign set cannot tell, so it refuses every block by the same text.
     const forgets = await startNode('forgets', { blockstoreDir: undefined })

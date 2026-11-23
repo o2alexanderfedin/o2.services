@@ -25,6 +25,7 @@ import {
 import type { HostRuntimeOutbound, HostRuntimePort, HostRuntimeRefusal, HostRuntimeRequest } from './host-runtime-protocol.ts'
 import { DEFAULT_RPC_TIMEOUT_MS, RpcFailure } from './rpc.ts'
 import type { RpcEndpoint } from './rpc.ts'
+import type { EgressGuard } from './egress.ts'
 import type { SovereignCids } from './sovereign-egress.ts'
 
 /**
@@ -55,6 +56,13 @@ export interface HostRuntimeNode {
    * (`'forgets-sovereignty-between-jobs'`) cannot tell, so it refuses every `block.get`.
    */
   readonly sovereignCids: SovereignCids | 'forgets-sovereignty-between-jobs'
+  /**
+   * 47-REVIEW CR-01, the live half: the node's egress guard, whose holds name the payloads of
+   * sovereign tasks running now. The peer `block` branch scans its reply against them
+   * (`refusedReason`); `block.get` does the same, so bytes held by a running sovereign task are
+   * refused while the hold lasts, even when they are not in the durable set.
+   */
+  readonly egress: Pick<EgressGuard, 'violationIn'>
   readonly recordIndex: RecordIndex
   /** `verifyChain` with the clock supplied by the page, never by the runtime. */
   verifyChain(chain: readonly Delegation[], options: Omit<VerifyOptions, 'now'>): ChainResult
@@ -288,6 +296,9 @@ export class HostRuntime {
           return { ok: false, refusal: 'refused-by-node', detail: `egress refused: ${cid} on ${node.peerId}` }
         }
         const bytes = await node.blockstore.get(request.cid)
+        if (bytes !== undefined && node.egress.violationIn(bytes) !== null) {
+          return { ok: false, refusal: 'refused-by-node', detail: `egress refused: ${cid} on ${node.peerId}` }
+        }
         return { ok: true, fields: { bytes: bytes ?? null } }
       }
       case 'block.put': {

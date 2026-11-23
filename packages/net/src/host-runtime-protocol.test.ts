@@ -323,6 +323,7 @@ function fakeNode(network?: MemoryNetwork): {
     blockstore,
     // Holds nothing sovereign: these cases are about the codec and in-flight bookkeeping.
     sovereignCids: { add: async () => {}, has: () => false },
+    egress: { violationIn: () => null },
     recordIndex,
     verifyChain: () => ({ ok: false, failure: { kind: 'empty-chain' }, reason: 'empty' }),
   }

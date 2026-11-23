@@ -103,7 +103,7 @@ import type {
   Transport,
 } from '@o2/core'
 import { SEED_BYTES, identityFromSeed } from '@o2/libp2p'
-import { EgressGuard, FetchService, HostRuntime, RemoteExecutor, blockCid } from '@o2/net'
+import { EgressGuard, FetchService, HostRuntime, RemoteExecutor, RpcRecordIndex, blockCid } from '@o2/net'
 import type { CID } from 'multiformats/cid'
 // Test-only relative imports, as `fabric-node.node.test.ts` takes the fixtures.
 import { wasiFetch } from '../../aot/src/fixtures/wasi-fixtures.ts'
@@ -1733,6 +1733,9 @@ describe('CAP-02 - success criterion 2 at a real FabricNode', () => {
     expect(node.certificate).not.toBeNull()
     expect(node.offersNetworkReach).toBe(false)
     await submitter.dial(node.multiaddrs[0] ?? '')
+    // What it PUBLISHES, read over the wire from the node: no `network-reach` feature.
+    const published = await new RpcRecordIndex(submitter.rpc, () => [node.peerId]).recordsFor(node.nodeKey)
+    expect(published?.capabilities.features).toStrictEqual([])
     const at: Shape = { node, targets: [], signatures: [] }
     const task = await taskFor(node, MODULE_FETCHES_ONCE, [REACH_HOST])
     const reading = await dispatch(at, task)
@@ -1941,6 +1944,7 @@ describe('CAP-04 - one fetch service serves a guest and a runtime', () => {
       maxMessageBytes: node.transport.maxMessageBytes,
       blockstore: node.blockstore,
       sovereignCids: node.sovereignCids,
+      egress: node.egress,
       recordIndex: node.recordIndex,
       verifyChain: (chain, options) => verifyChain(chain, { ...options, now: Date.now() }),
       ...(reach === undefined ? {} : { reach }),

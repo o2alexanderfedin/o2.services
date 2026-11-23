@@ -408,7 +408,9 @@ export class FetchService {
           // Inclusive limit: exactly the cap is delivered, one byte more is not, and the read
           // stops here rather than draining the rest.
           if (total > MAX_FETCH_RESPONSE_BYTES) {
-            await reader.cancel().catch(() => {})
+            // Not awaited, as in the read above (47-REVIEW WR-05): a port that ignores the
+            // signal may never settle a cancel.
+            void reader.cancel().catch(() => {})
             return this.#refuse({ ...base, kind: 'response-too-large', limit: MAX_FETCH_RESPONSE_BYTES })
           }
           chunks.push(value)
