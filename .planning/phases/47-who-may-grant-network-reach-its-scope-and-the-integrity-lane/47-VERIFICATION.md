@@ -130,3 +130,91 @@ lane after it.
 
 _Verified: 2026-11-23_
 _Verifier: Claude (gsd-verifier)_
+
+---
+
+## Re-verification, 2026-11-23 (closure pass, after the report above)
+
+The original report above is not edited. **How the findings are numbered here:** this file does
+not number its findings, so this section uses one explicit numbering and covers every finding.
+- H1-H5 are the five `human_verification` items, in frontmatter order.
+- A1-A6 are the six rows of "Anti-patterns and findings", in table order.
+- K is the "Bookkeeping, not code" paragraph.
+
+The closure brief's "finding 4" (#61 rule 3) is H5 and A1 in this numbering.
+
+**Code commits in this pass:**
+- `d771f345` B22
+- `e2635435` WR-03 `live:` isolation
+- `e19e9f77` #61 rule 3, node-local half
+
+Every later commit is docs only. `npm run typecheck` gave EXIT=0 after each code commit.
+
+### Lanes at `e19e9f77`
+
+| Lane | EXIT | Files | Tests | `real` / `user` / `sys` (s) | `(user+sys)/real` | 1-min load start -> end (32 cores) |
+|------|------|-------|-------|------------------------------|-------------------|--------------------------------------|
+| node | 0 | 251 passed, 4 skipped (255) | 4332 passed, 38 skipped (4370) | 68.55 / 703.63 / 171.45 | 12.77 | 17.44 -> 37.72 |
+| agents | 0 | 30 passed, 1 skipped (31) | 156 passed, 3 skipped (159) | 501.24 / 849.13 / 212.21 | 2.12 | 35.74 -> 15.72 |
+| browser | 0 | 459 passed (459) | 8190 passed, 12 skipped (8202) | 74.84 / 595.04 / 106.17 | 9.37 | 15.68 -> 41.77 |
+| e2e | 0 | 75 passed, 1 skipped (76) | 383 passed, 3 skipped (386) | 1520.58 / 1755.43 / 440.48 | 1.44 | 37.88 -> 20.34 |
+
+Each lane ran alone, one after another, with `npx vitest run --project <lane>` at HEAD `e19e9f77`, and
+EXIT was read on the next line (the e2e lane with the coturn prefix on `PATH`). No spec was red, so
+nothing had to be re-run alone. Every commit after `e19e9f77` changes docs only.
+
+### Mutation ledger at `e19e9f77`
+
+`npm run test:mutations -- --only=<147 ids>` on a clean tree at `e19e9f77`: **EXIT=0, 147 caught, 0
+survived, 0 wrong-signature, 0 drifted, 0 not-restored.** The script reported `git status --porcelain
+is empty`. `real` 3582.04 s, `user` 2221.70, `sys` 721.71. Load 10.24 at the start and 17.93 at the end.
+The ids are every ledger entry added since `120550c1` (115) plus every entry whose text changed since
+then (32). The added entries include V1a-c, NF1-NF19, NR3-NR10, RF1/4/5, NA1, RA1-5, FS1-4, FR1-2,
+AR1-5(b), SD1-4(b), HC1, AD1(b)/AD2, NG1, RQ1-4(e), RG1-3, AS1-8(b), AE1-5(b), HR1, STB1, B18a,
+CR01a-c, WR01a, WR02a/b, IN04a, WR03a-f, WR04a, WR05a, B22a-c and HR3a/b. The changed entries are
+M3a/b, M13, M27, M40, M42-45, M50-52, M63, M67, M68, M72, M74, R1, X1/X2, O1/O3/O6/O7, K1/K7, G1/G2
+and SB1-4. The entries cover the node, agents, browser, e2e and aot lanes. **Not re-observed,
+because they are not ledger entries:** W1, AR3e, NG1's browser half, 47-16's browser refusal plants
+and the P-series hand readings.
+
+### Each finding
+
+| # | Finding | Now | Evidence |
+|---|---------|-----|----------|
+| H1 | B2, no public-suffix list | **Still open (owner)** | Not touched. It is a policy question and needs no code |
+| H2 | B3, B6 and B21 stand on orchestrator rulings | **Still open (owner)** | Not touched. B21's row still says "owner may override". B22 is also closed by an orchestrator ruling (fail closed), and its row says so |
+| H3 | No full e2e or agents lane after `f1867c4d` | **Met** | e2e EXIT=0 (75 files, 383 tests) and agents EXIT=0 (30 files, 156 tests), each run alone at `e19e9f77`, which carries `f1867c4d`. Node and browser lanes are also green at the same SHA |
+| H4 | The Phase 47 ledger plants are on record only | **Met for every ledger entry** | 147 of 147 caught, tree clean afterwards, no other writer in the tree. This includes AE1 (#60's plant, `node.rpc` reused), AE5 (#61's plant, the tap bypassed), NR3-NR10, NF1-NF19, RF1/4/5, NA1, AE1-AE5b, HR1, STB1, RQ4e, AD1b, HC1, NG1, AR1-AR5b, SD1-SD4 and B18a. **Not re-observed, because they are not ledger entries:** W1, AR3e, NG1's browser half, 47-16's browser refusal plants and the P-series |
+| H5 | #61 rule 3: provider name and version in the start report and telemetry | **Half built. The other half is an owner question (47-GAPS B23)** | `e19e9f77`: `HostRuntimeNode.hostedRuntimes` is required. The host records each accepted `hello` there. Both `FabricNode` and `BrowserNode` expose a bounded `HostedRuntimes` that the operator reads as `hostedRuntimes.providers`. Cases: `host-runtime.node.test.ts`, `host-runtime.browser.test.ts` (three engines), `host-runtime-protocol.test.ts` (dedupe and bound). Plants HR3a/HR3b removed the record call: Node `expected [] to deeply equal [ { name: 'o2-node-lane', …(1) } ]`; the tab test was red on each engine. Both were restored by the surgical inverse, `cmp` 0. **Why the start report and telemetry do not carry it:** the BROW-01 start row is recorded at construction and served to peers, before any runtime can attach. A runtime-supplied string sent to peers or to the frozen-schema telemetry funnel is new disclosed data. **The agent (`bin/agent.ts`) hosts no runtime** (no production code constructs `HostRuntime`), so its start handshake has nothing to report |
+| A1 | `host-runtime.ts`: `.provider` is read by nothing outside tests | **Closed in part** | Same as H5. The node now reads the `hello` into its own record |
+| A2 | `f1867c4d` had no full e2e or agents lane after it | **Met** | Same as H3 |
+| A3 | `reach-fetch` no-reach-grants row, and `two-tabs`/`demo-byo` B9a negatives: the zero count is structural | **Unchanged, by design (Info)** | That node has no fetch service, so no request can exist, and the row's named `reach-not-offered` refusal carries the claim. Related: B22 removed the matrix listings for hosts that no chain grants. Those hosts now resolve to a public address, which the harness port records and refuses. So the zero-target assertions of the undeclared, not-covered and no-delegation rows still go red on a leak, instead of becoming structural |
+| A4 | `:1714` "runs a module that declares nothing": `requests = []` cannot fail | **Unchanged (Info)** | `MODULE_WRITES_PARTITION` never fetches, and the case's claim is carried by its other assertions, as the report says |
+| A5 | 47-16 browser refusal rows had no plant watched | **Not re-observed (Info)** | They are not ledger entries, so `test:mutations` does not plant them. The guard code is shared, and the node-tier rows are ledger entries and were caught. This pass's own browser plants (WR03f, HR3b) were watched red on all three engines |
+| A6 | Debt markers | **None added** | No `TODO`/`FIXME`/`TBD`/`XXX`/`HACK` in this pass's diffs |
+| K | REQUIREMENTS.md unticked; VALIDATION draft; 47-23-SUMMARY `checkpoint` | **VALIDATION and 47-23 updated; REQUIREMENTS left to the orchestrator** | `47-VALIDATION.md`: `status: validated`, `nyquist_compliant: true`, `wave_0_complete: true`, and each row names its spec. `47-23-SUMMARY.md`: `status: complete`, with a dated addendum (B18 `c21eb061`/`1480448d`, B19 `28940294`/`deb1b407`, B19b `1d371333`, B20 `f1867c4d`/`5a8402f6`, and the lanes above). This pass may not edit REQUIREMENTS.md, ROADMAP.md or STATE.md |
+
+### Also closed in this pass
+
+- **B22** (`d771f345`). A listed host that no chain could grant is refused at start, by name.
+  - The agent exits 2 with `--reach-grants <path> addresses["api.exmaple.com"] names
+    "api.exmaple.com", which no configured chain grants, so the listing would pin nothing`.
+  - `FabricNode.start` throws `ReachAddressConfigError` before it acquires anything, enrolled or not.
+  - Plants: B22a (protocol test, `expected [ 'api.crop.example' ] to strictly equal { Object (kind,
+    host, ...) }`), B22b (agents, `expected 'the agent exited early with 1: …' to match /exited
+    early with 2/`) and B22c (the start resolved).
+- **47-REVIEW WR-03's stated limit** (`e2635435`).
+  - A reaching WASI task run through `node.executor` after `stop()` began is refused with the one
+    not-granted text. The log says `the node is stopping`, and nothing reaches the port.
+  - Plant `live: () => true`: WR03e on Node (`expected { Object (ok, output, ...) } to strictly
+    equal { ok: false, …(1) }`) and WR03f on the tab (red on chromium, firefox and webkit).
+  - On the tab, the case defers the IndexedDB close until the task settles. Without that, `stop()`
+    closed the store before the task's reads, measured on all three engines. The case's docblock
+    says this.
+
+**Status after re-verification:** every success criterion is VERIFIED.
+- Criterion 7 is now observed, not only on record: 147 of 147 caught.
+- Criterion 6's plants, AE1 and AE5, were caught.
+- Still waiting for the owner: B2, B23, and the confirmation of the orchestrator rulings on B3,
+  B6, B21 and B22.
+

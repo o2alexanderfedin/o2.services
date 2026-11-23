@@ -2,7 +2,7 @@
 phase: 47-who-may-grant-network-reach-its-scope-and-the-integrity-lane
 plan: 23
 subsystem: phase gate (lanes, vitest.config.ts counts and spans, criteria map)
-status: checkpoint  # node, agents and browser lanes green; the e2e lane is red on one pre-Phase-47 spec (47-GAPS B19)
+status: complete  # 2026-11-23 addendum: B18, B19, B19b and B20 closed; node, agents, browser and e2e lanes each green at e19e9f77
 tags: [phase-gate, a12, b1, b9c, b13, b18, b19, slow-specs]
 requires:
   - phase: 47-15
@@ -256,3 +256,58 @@ coturn. Javy (47-15) is a local binary, not a service.
 - `unitWallClockMs` was not retaken.
 - The span table was not retaken as a whole project.
 - The aot lane was not run as a whole.
+
+## Addendum, 2026-11-23: the gate re-read after the closure pass
+
+This addendum supersedes the "Not met" list above. The original text is kept.
+
+**Closed since this SUMMARY was written:**
+- **B18:** `c21eb061`. A sovereign `network-attested` shard never makes a job complete. 47-REVIEW
+  WR-04 (`1480448d`) added the requestor's refusal before placement.
+- **B19:** shape 2 at `28940294`; shape 1 named at `deb1b407`.
+- **B19b:** `1d371333` (wrangler bump).
+- **B20:** `f1867c4d` (with `5a8402f6`).
+- **B21** is a stated limit by orchestrator ruling (A14 cluster), and the owner may override it.
+
+**This pass (closure executor):**
+- **B22:** `d771f345`, fail closed. A listed host that no configured chain could grant is refused
+  at start, by name.
+- **47-REVIEW WR-03's stated limit:** `e2635435`. The `live:` thunk of each factory is isolated
+  (WR03e for Node, WR03f for the tab).
+- **#61 rule 3, the node-local half:** `e19e9f77` (`hostedRuntimes`, HR3a/HR3b). The start-report and
+  telemetry half is 47-GAPS B23, an owner question.
+
+**Lanes on the final code tree:**
+
+| Lane | EXIT | Files | Tests | `real` / `user` / `sys` (s) | `(user+sys)/real` | 1-min load start -> end (32 cores) |
+|------|------|-------|-------|------------------------------|-------------------|--------------------------------------|
+| node | 0 | 251 passed, 4 skipped (255) | 4332 passed, 38 skipped (4370) | 68.55 / 703.63 / 171.45 | 12.77 | 17.44 -> 37.72 |
+| agents | 0 | 30 passed, 1 skipped (31) | 156 passed, 3 skipped (159) | 501.24 / 849.13 / 212.21 | 2.12 | 35.74 -> 15.72 |
+| browser | 0 | 459 passed (459) | 8190 passed, 12 skipped (8202) | 74.84 / 595.04 / 106.17 | 9.37 | 15.68 -> 41.77 |
+| e2e | 0 | 75 passed, 1 skipped (76) | 383 passed, 3 skipped (386) | 1520.58 / 1755.43 / 440.48 | 1.44 | 37.88 -> 20.34 |
+
+Each lane ran alone, one after another, with `npx vitest run --project <lane>` at HEAD `e19e9f77`, and
+EXIT was read on the next line (the e2e lane with the coturn prefix on `PATH`). No spec was red, so
+nothing had to be re-run alone. Every commit after `e19e9f77` changes docs only.
+
+**Mutation ledger re-observation:** `npm run test:mutations -- --only=<147 ids>` on a clean tree at `e19e9f77`: **EXIT=0, 147 caught, 0
+survived, 0 wrong-signature, 0 drifted, 0 not-restored.** The script reported `git status --porcelain
+is empty`. `real` 3582.04 s, `user` 2221.70, `sys` 721.71. Load 10.24 at the start and 17.93 at the end.
+The ids are every ledger entry added since `120550c1` (115) plus every entry whose text changed since
+then (32). The added entries include V1a-c, NF1-NF19, NR3-NR10, RF1/4/5, NA1, RA1-5, FS1-4, FR1-2,
+AR1-5(b), SD1-4(b), HC1, AD1(b)/AD2, NG1, RQ1-4(e), RG1-3, AS1-8(b), AE1-5(b), HR1, STB1, B18a,
+CR01a-c, WR01a, WR02a/b, IN04a, WR03a-f, WR04a, WR05a, B22a-c and HR3a/b. The changed entries are
+M3a/b, M13, M27, M40, M42-45, M50-52, M63, M67, M68, M72, M74, R1, X1/X2, O1/O3/O6/O7, K1/K7, G1/G2
+and SB1-4. The entries cover the node, agents, browser, e2e and aot lanes. **Not re-observed,
+because they are not ledger entries:** W1, AR3e, NG1's browser half, 47-16's browser refusal plants
+and the P-series hand readings.
+
+**Still not met:**
+- B2 and B23 wait for the owner.
+- B3, B6 and B21 rest on orchestrator rulings.
+- `unitWallClockMs`, the whole-project span table and the whole aot lane were not retaken. The one
+  aot ledger entry in the mutation set was caught.
+- The `tests` count in `vitest.config.ts` (4492) was not moved. The node and agents lanes now
+  collect 4370 + 159 = 4529, which includes the four node-lane cases this pass added. No guard
+  read the stale count red.
+
