@@ -117,6 +117,24 @@ let server: ViteDevServer
 let baseUrl: string
 let browser: Browser
 let workerPeerId: string
+
+/**
+ * The local relay's own death, as a rejection the test races its arms against — 47-GAPS B19.
+ *
+ * Measured 2026-11-23 under host saturation: `wrangler dev` 4.125.0's proxy worker reported
+ * `Error: Network connection lost.` on a request it was forwarding to the user worker, its
+ * `ProxyController` treated that as fatal, and the dev server exited after printing an `[ERROR]`
+ * with an empty message. Every tab started after that point failed with *"no relay could be
+ * reached"* — true, and pointing at the tab rather than at the harness; and a death after the
+ * last tab started left the observation wait running out its whole deadline (~200 s). What
+ * loses that connection was NOT found: client-side aborts and a 15 s `SIGSTOP` of the user
+ * worker, each tried on a standalone instance, did not reproduce it.
+ *
+ * This does not make the death survivable. It makes it named and immediate: the arm rejects
+ * with the exit and the dev server's last stderr, instead of a tab's dial error or a timeout.
+ */
+let workerDied: Promise<never> = new Promise<never>(() => {})
+const workerStderrTail: string[] = []
 const contexts: BrowserContext[] = []
 
 async function readSelf(): Promise<Record<string, unknown>> {
@@ -188,8 +206,26 @@ beforeAll(async () => {
   )
   worker.stderr?.on('data', (chunk: Buffer) => {
     const text = chunk.toString()
+    workerStderrTail.push(text)
+    if (workerStderrTail.length > 20) workerStderrTail.shift()
     if (text.includes('ERROR')) process.stdout.write(`[workerd] ${text}`)
   })
+  const spawned = worker
+  workerDied = new Promise<never>((_, reject) => {
+    spawned.once('exit', (code, signal) => {
+      reject(
+        new Error(
+          `the local \`wrangler dev\` on port ${String(PORT)} exited (code ${String(code)}, signal ` +
+            `${String(signal)}) while an arm was running, so the relay every tab dials is gone. ` +
+            `This is the harness's relay dying, not a tab failing — 47-GAPS B19. Last stderr:\n` +
+            workerStderrTail.join(''),
+        ),
+      )
+    })
+  })
+  // Attached now so an exit while no arm is racing it — afterAll's own SIGTERM — is not an
+  // unhandled rejection. Racing it below still observes the rejection.
+  workerDied.catch(() => {})
   workerPeerId = await waitForReady(120_000)
 
   server = await createServer({ root: ROOT, logLevel: 'error', server: { port: 0 }, cacheDir: fixtureViteCacheDir(ROOT) })
@@ -336,8 +372,8 @@ async function measureArm(intervalMs: number): Promise<ArmReading> {
 
 describe('RUN-02 criterion 3 — how long a halt takes to reach the last tab', () => {
   it('measures the window at two poll intervals and compares them inside one run', async () => {
-    const shortArm = await measureArm(SHORT_INTERVAL_MS)
-    const productionArm = await measureArm(ADMISSION_POLL_INTERVAL_MS)
+    const shortArm = await Promise.race([measureArm(SHORT_INTERVAL_MS), workerDied])
+    const productionArm = await Promise.race([measureArm(ADMISSION_POLL_INTERVAL_MS), workerDied])
 
     for (const arm of [shortArm, productionArm]) {
       console.log(
