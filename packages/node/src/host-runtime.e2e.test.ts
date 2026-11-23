@@ -137,6 +137,7 @@ async function openTab(name: string, extra: string = '{}'): Promise<Tab> {
       egress: node.egress,
       recordIndex: node.recordIndex,
       verifyChain: (chain, options) => core.verifyChain(chain, { ...options, now: Date.now() }),
+      hostedRuntimes: node.hostedRuntimes,
     }
     const state = {
       node,

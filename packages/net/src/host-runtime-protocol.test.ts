@@ -12,7 +12,7 @@ import {
   parseHostRuntimeRequest,
 } from './host-runtime-protocol.ts'
 import type { HostRuntimeRefusal } from './host-runtime-protocol.ts'
-import { HostRuntime } from './host-runtime.ts'
+import { HostRuntime, HostedRuntimes } from './host-runtime.ts'
 import type { HostRuntimeNode } from './host-runtime.ts'
 import { DEFAULT_RPC_TIMEOUT_MS, RpcEndpoint } from './rpc.ts'
 
@@ -326,6 +326,7 @@ function fakeNode(network?: MemoryNetwork): {
     egress: { violationIn: () => null },
     recordIndex,
     verifyChain: () => ({ ok: false, failure: { kind: 'empty-chain' }, reason: 'empty' }),
+    hostedRuntimes: new HostedRuntimes(),
   }
   return { node, release: (cid, bytes) => waitFor(cid).resolve(bytes) }
 }
@@ -383,6 +384,25 @@ function harness(network?: MemoryNetwork): {
 async function cidOf(label: string): Promise<string> {
   return (await blockCid(new TextEncoder().encode(label))).toString()
 }
+
+describe('#61 rule 3 - a node keeps a bounded record of the runtimes it hosts', () => {
+  it('records each provider once, oldest first, and drops the oldest past the bound', () => {
+    const hosted = new HostedRuntimes()
+    hosted.record({ name: 'a', version: '1' })
+    hosted.record({ name: 'a', version: '1' })
+    hosted.record({ name: 'a', version: '2' })
+    expect(hosted.providers).toEqual([
+      { name: 'a', version: '1' },
+      { name: 'a', version: '2' },
+    ])
+    for (let i = 0; i < HostedRuntimes.LIMIT; i++) hosted.record({ name: `r${i}`, version: '1' })
+    expect(hosted.providers).toHaveLength(HostedRuntimes.LIMIT)
+    expect(hosted.providers[0]).toEqual({ name: 'r0', version: '1' })
+    // A copy: what a reader holds does not change the record.
+    ;(hosted.providers as { name: string; version: string }[]).length = 0
+    expect(hosted.providers).toHaveLength(HostedRuntimes.LIMIT)
+  })
+})
 
 describe('APP-02 - the host refuses by state: hello, ids, in-flight bound, close (o2 #61)', () => {
   it('refuses before hello, then a second hello, and replies id null to an unreadable id', async () => {

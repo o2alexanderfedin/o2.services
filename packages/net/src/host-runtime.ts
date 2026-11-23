@@ -74,12 +74,46 @@ export interface HostRuntimeNode {
    * refused as not granted. The runtime cannot set it, and nothing it sends carries a label.
    */
   readonly reach?: FetchSession
+  /**
+   * #61 rule 3 ("a runtime provider identifies itself; its name and version go into the node's
+   * start report and telemetry"): the node's own record of the runtimes it hosts, told each
+   * runtime's `hello` as it is accepted. Both factories expose one as `hostedRuntimes`. Required,
+   * so an adapter cannot leave a hosted runtime out of the node's record.
+   */
+  readonly hostedRuntimes: Pick<HostedRuntimes, 'record'>
 }
 
 /** What a runtime said about itself in `hello` (#61 rule 3). */
 export interface HostRuntimeProvider {
   readonly name: string
   readonly version: string
+}
+
+/**
+ * #61 rule 3 - the runtimes a node has hosted, by the name and version each gave in `hello`,
+ * distinct and oldest first, at most {@link HostedRuntimes.LIMIT}. The node-local half of the
+ * rule: a runtime attaches after the node started, so the start row (BROW-01, recorded at
+ * construction and served to peers) cannot carry it, and a runtime-supplied string sent to a
+ * peer or to the telemetry funnel would be a new disclosure, which is the owner's to rule on
+ * (47-GAPS B23). Read by the operator through the node.
+ */
+export class HostedRuntimes {
+  /** Bounded, because page code may open a runtime per tab or per app, without end. */
+  static readonly LIMIT = 16
+  readonly #providers: HostRuntimeProvider[] = []
+
+  /** Record `provider` once; past the bound the oldest leaves first. */
+  record(provider: HostRuntimeProvider): void {
+    const seen = this.#providers.some((one) => one.name === provider.name && one.version === provider.version)
+    if (seen) return
+    this.#providers.push({ name: provider.name, version: provider.version })
+    if (this.#providers.length > HostedRuntimes.LIMIT) this.#providers.shift()
+  }
+
+  /** A copy, oldest first. */
+  get providers(): readonly HostRuntimeProvider[] {
+    return this.#providers.map((one) => ({ ...one }))
+  }
 }
 
 /** A result the host replies with, or a refusal with its detail. */
@@ -231,6 +265,7 @@ export class HostRuntime {
       case 'hello': {
         if (this.#provider !== null) return { ok: false, refusal: 'malformed', detail: 'hello was already sent' }
         this.#provider = { name: request.name, version: request.version }
+        node.hostedRuntimes.record(this.#provider)
         return { ok: true, fields: { protocolVersion: HOST_RUNTIME_PROTOCOL_VERSION } }
       }
       case 'whoami':

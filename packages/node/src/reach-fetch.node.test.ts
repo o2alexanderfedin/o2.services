@@ -2041,6 +2041,7 @@ describe('CAP-04 - one fetch service serves a guest and a runtime', () => {
       egress: node.egress,
       recordIndex: node.recordIndex,
       verifyChain: (chain, options) => verifyChain(chain, { ...options, now: Date.now() }),
+      hostedRuntimes: node.hostedRuntimes,
       ...(reach === undefined ? {} : { reach }),
     }
   }

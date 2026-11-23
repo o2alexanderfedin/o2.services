@@ -264,6 +264,7 @@ describe('47-GAPS B10 - BrowserNode.releaseAppEndpoint', () => {
       egress: tab.egress,
       recordIndex: tab.recordIndex,
       verifyChain: (chain, options) => verifyChain(chain, { ...options, now: Date.now() }),
+      hostedRuntimes: tab.hostedRuntimes,
     }
     const openHost = (): { readonly host: HostRuntime; readonly ask: (fields: object) => Promise<Record<string, unknown>> } => {
       const channel = new MessageChannel()

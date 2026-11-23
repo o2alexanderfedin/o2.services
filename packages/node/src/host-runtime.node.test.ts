@@ -67,6 +67,7 @@ function capabilitiesOf(node: FabricNode): HostRuntimeNode {
     egress: node.egress,
     recordIndex: node.recordIndex,
     verifyChain: (chain, options) => verifyChain(chain, { ...options, now: Date.now() }),
+    hostedRuntimes: node.hostedRuntimes,
   }
 }
 
@@ -151,10 +152,13 @@ describe('APP-02 - #61 acceptance criteria against a real FabricNode', () => {
     const a = await startNode('a')
     const { host, runtime } = open(a)
     expect(host.provider).toBeNull()
+    expect(a.hostedRuntimes.providers).toEqual([])
 
     const hello = await runtime.ask({ op: 'hello', name: 'o2-node-lane', version: '1' })
     expect(hello).toEqual({ v: 1, id: 0, ok: true, protocolVersion: 1 })
     expect(host.provider).toEqual({ name: 'o2-node-lane', version: '1' })
+    // #61 rule 3: the node's own record of the runtimes it hosts, which its operator reads.
+    expect(a.hostedRuntimes.providers).toEqual([{ name: 'o2-node-lane', version: '1' }])
 
     const who = await runtime.ask({ op: 'whoami' })
     expect(who).toEqual({ v: 1, id: 1, ok: true, peerId: a.peerId, nodeKey: a.nodeKey, ownerKey: null })
@@ -168,6 +172,7 @@ describe('APP-02 - #61 acceptance criteria against a real FabricNode', () => {
     expect(before['refusal']).toBe('hello-required')
     expect(before['peerId']).toBeUndefined()
     expect(host.provider).toBeNull()
+    expect(a.hostedRuntimes.providers).toEqual([])
   })
 
   it('carries app request and response both ways through the port, and the runtime frame is in the manifest', async () => {

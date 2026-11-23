@@ -161,7 +161,7 @@ export type {
   HostRuntimeRefusal,
   HostRuntimeRequest,
 } from './host-runtime-protocol.ts'
-export { HostRuntime } from './host-runtime.ts'
+export { HostRuntime, HostedRuntimes } from './host-runtime.ts'
 export type { HostRuntimeNode, HostRuntimeProvider } from './host-runtime.ts'
 export { takeSovereignHold, withholdingFrom } from './sovereign-egress.ts'
 export type { EgressDisposition, SovereignEgressOptions, SovereignCids } from './sovereign-egress.ts'

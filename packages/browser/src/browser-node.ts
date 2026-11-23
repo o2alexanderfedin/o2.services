@@ -130,6 +130,7 @@ import {
   FetchService,
   FetchingBlockstore,
   GovernedExecutor,
+  HostedRuntimes,
   RpcBlockSource,
   RpcEndpoint,
   RpcRecordIndex,
@@ -1836,6 +1837,13 @@ export class BrowserNode {
   get offersNetworkReach(): boolean {
     return this.#fetchService !== null
   }
+
+  /**
+   * #61 rule 3 - the host runtimes this tab has hosted, by the name and version each gave in
+   * `hello`, distinct and bounded. Page code hands it to a `HostRuntime` as
+   * `HostRuntimeNode.hostedRuntimes`; the operator reads `hostedRuntimes.providers`.
+   */
+  readonly hostedRuntimes: HostedRuntimes = new HostedRuntimes()
 
   /**
    * CAP-04 / CAP-02 - this tab's reach decisions, newest last, bounded at

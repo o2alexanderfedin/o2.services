@@ -86,6 +86,7 @@ function capabilitiesOf(node: BrowserNode, reach?: FetchSession): HostRuntimeNod
     egress: node.egress,
     recordIndex: node.recordIndex,
     verifyChain: (chain, options) => verifyChain(chain, { ...options, now: Date.now() }),
+    hostedRuntimes: node.hostedRuntimes,
     ...(reach === undefined ? {} : { reach }),
   }
 }
@@ -138,8 +139,10 @@ describe('APP-02 - the reference provider speaks the host-runtime protocol (o2 #
 
     const hello = await provider.ask('hello', { name: 'o2-reference', version: '1' })
     expect(hello).toEqual({ v: 1, id: 0, ok: true, protocolVersion: 1 })
-    // #61 rule 3: recorded by the time the first reply reached the Worker.
+    // #61 rule 3: recorded by the time the first reply reached the Worker, on the host and in the
+    // tab's own record of the runtimes it hosts.
     expect(host.provider).toEqual({ name: 'o2-reference', version: '1' })
+    expect(node.hostedRuntimes.providers).toEqual([{ name: 'o2-reference', version: '1' }])
 
     const who = await provider.ask('whoami')
     expect(who).toEqual({ v: 1, id: 1, ok: true, peerId: node.peerId, nodeKey: nodeKeyForPeerId(node.peerId), ownerKey: null })
@@ -153,6 +156,7 @@ describe('APP-02 - the reference provider speaks the host-runtime protocol (o2 #
     expect(before).toMatchObject({ v: 1, id: 0, ok: false, refusal: 'hello-required' })
     expect(before['peerId']).toBeUndefined()
     expect(host.provider).toBeNull()
+    expect(node.hostedRuntimes.providers).toEqual([])
 
     // The refusal is not sticky: hello then whoami still work on the same port.
     expect(await provider.ask('hello', { name: 'o2-reference', version: '1' })).toMatchObject({ ok: true })

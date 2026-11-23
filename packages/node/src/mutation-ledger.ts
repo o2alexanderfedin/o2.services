@@ -5809,6 +5809,36 @@ export const MUTATIONS: readonly Mutation[] = [
     signatureSource: 'test-title',
     project: 'browser',
   },
+  {
+    id: 'HR3a',
+    why:
+      "#61 rule 3: a runtime provider identifies itself, and its name and version go into the node. " +
+      'Without this call the host keeps the `hello` on itself only, and the node it runs on has no ' +
+      'record of what its runtimes were.',
+    file: 'packages/net/src/host-runtime.ts',
+    find: '        node.hostedRuntimes.record(this.#provider)\n',
+    replace: '',
+    caughtBy: ['packages/node/src/host-runtime.node.test.ts'],
+    // Observed by hand 2026-11-23: EXIT=1, `Tests  1 failed | 7 passed (8)`, `expected [] to
+    // deeply equal [ { name: 'o2-node-lane', …(1) } ]`. Restored by the surgical inverse; `cmp` 0.
+    signature: 'answers hello and then whoami with the node identity, and records the provider',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
+  {
+    id: 'HR3b',
+    why: "#61 rule 3 on the tab tier, as HR3a is the Node tier's: the same call, read through a real tab.",
+    file: 'packages/net/src/host-runtime.ts',
+    find: '        node.hostedRuntimes.record(this.#provider)\n',
+    replace: '',
+    caughtBy: ['packages/browser/src/host-runtime.browser.test.ts'],
+    // Observed by hand 2026-11-23: EXIT=1, `Tests  3 failed`, one per engine, `expected [] to
+    // deeply equal [ { name: 'o2-reference', …(1) } ]`. Restored by the surgical inverse; `cmp` 0.
+    signature:
+      'says hello first, then learns who the node is, and the host reports the provider before it answers anything else',
+    signatureSource: 'test-title',
+    project: 'browser',
+  },
 ]
 
 /**
