@@ -59,6 +59,7 @@ import {
   publishCapabilities,
   openSecret,
   openWithKey,
+  reachSessionForRecord,
   refuseDeclaredReach,
   requestEnrollment,
   sealedUnderSameKey,
@@ -80,7 +81,11 @@ import type {
   NodeSovereignty,
   Offer,
   PublicKeyHex,
+  NameRecord,
   ReachLogEntry,
+  ReachOffer,
+  ReachSessionResult,
+  ResolveResult,
   RecordIndex,
   ResultAttestor,
   SealedSecret,
@@ -170,6 +175,14 @@ export interface BrowserReachGrantsOption {
 
 /** How many fetch-service decisions a tab keeps, newest last. The Node tier's figure. */
 export const REACH_LOG_LIMIT = 64
+
+/** APP-02 / CAP-04 (47-19) - what `BrowserNode.openReachSession` builds a session from. */
+interface AppReach {
+  readonly accept: (record: NameRecord, now: number) => ResolveResult
+  readonly offer: ReachOffer
+  readonly nodeKey: PublicKeyHex
+  readonly log: (entry: ReachLogEntry) => void
+}
 
 export interface BrowserNodeOptions {
   /** Relays to reserve on. At least one is required to be addressable at all. */
@@ -1766,6 +1779,7 @@ export class BrowserNode {
     relayFailures: readonly RelayDialFailure[]
     fetchService: FetchService | null
     declinedReach: readonly string[]
+    appReach: AppReach
   }) {
     this.libp2p = parts.libp2p
     this.transport = parts.transport
@@ -1795,12 +1809,15 @@ export class BrowserNode {
     this.#relayFailures = parts.relayFailures
     this.#fetchService = parts.fetchService
     this.#declinedReach = parts.declinedReach
+    this.#appReach = parts.appReach
   }
 
   /** CAP-04 - this tab's one fetch service, or `null`. The grant adapter fetches through it. */
   readonly #fetchService: FetchService | null
   /** CAP-02 - the grant adapter's lines on a tab with no fetch service. See `FabricNode`. */
   readonly #declinedReach: readonly string[]
+  /** APP-02 / CAP-04 (47-19) - what {@link openReachSession} builds an app session from. */
+  readonly #appReach: AppReach
 
   /** CAP-04 - see `FabricNode.offersNetworkReach`: the same rule, the same answer. */
   get offersNetworkReach(): boolean {
@@ -1814,6 +1831,29 @@ export class BrowserNode {
    */
   get reachLog(): readonly string[] {
     return this.#fetchService?.log ?? [...this.#declinedReach]
+  }
+
+  /**
+   * APP-02 / CAP-04 (47-19) - a fetch session for an app a host runtime runs in this tab, over
+   * the tab's ONE fetch service. Page code calls it with the app's signed `NameRecord` and hands
+   * the session to `HostRuntime` as `HostRuntimeNode.reach`. The record is accepted by the
+   * resolver provenance uses, and checked against the operator's reach grants with its own CID
+   * as the module CID; the label is public by construction. See `FabricNode.openReachSession`:
+   * the same rule, the same refusals, the same reach log. A session sends nothing once
+   * {@link stop} has begun.
+   */
+  openReachSession(record: NameRecord): ReachSessionResult {
+    const reach = this.#appReach
+    return reachSessionForRecord({
+      record,
+      accept: reach.accept,
+      offer: reach.offer,
+      nodeKey: reach.nodeKey,
+      nodeId: this.peerId,
+      now: () => Date.now(),
+      log: reach.log,
+      live: () => !this.#stopping,
+    })
   }
 
   /** AUTH-02 — per-peer verdicts. See {@link BrowserNodeOptions.trustedIssuers}. */
@@ -2382,6 +2422,10 @@ export class BrowserNode {
     // declaring task by name. The closures read `fetchService`, `fetchSessions`, `writeReach`
     // and `nodeId`, declared below, and run only when `provenance` is applied.
     const anchors = options.trustAnchors
+    // APP-02 / CAP-04 (47-19): one resolver for the tab, which provenance and
+    // `openReachSession` both accept records with, as in `fabric-node.ts`. On a tab that runs
+    // unsigned artifacts it pins no anchor, and the offer below is not made.
+    const resolver = new SignedNameResolver(anchors === 'runs-unsigned-artifacts' ? [] : anchors)
     const provenance =
       anchors === 'runs-unsigned-artifacts'
         ? (inner: Executor): Executor =>
@@ -2394,15 +2438,7 @@ export class BrowserNode {
         : (inner: Executor): Executor =>
             guardModuleProvenance(
               grantNetworkReach(inner, {
-                offer:
-                  fetchService === null || reach === undefined
-                    ? { offered: false, why: reach === undefined ? 'no-reach-grants' : 'holds-no-certificate' }
-                    : {
-                        offered: true,
-                        operatorKey: reach.operatorKey,
-                        chains: reach.chains,
-                        fetcher: (request, scope) => fetchService.fetch(request, scope),
-                      },
+                offer: reachOffer,
                 nodeKey: audience,
                 nodeId,
                 sessions: fetchSessions,
@@ -2410,7 +2446,7 @@ export class BrowserNode {
                 log: writeReach,
               }),
               {
-                resolver: new SignedNameResolver(anchors),
+                resolver,
                 // A thunk, never a captured number — see `ModuleProvenance.now`. A tab that
                 // read the clock here would keep running an expired record for as long as
                 // it stayed open, which for a tab is potentially days.
@@ -2504,6 +2540,26 @@ export class BrowserNode {
             logLimit: REACH_LOG_LIMIT,
           })
         : null
+    // The tab's one offer, read by the grant adapter (above, inside `provenance`) and by
+    // `openReachSession` (47-19), so an app session and a task are checked against the same
+    // grants and fetch through the same service.
+    const reachOffer: ReachOffer =
+      fetchService === null || reach === undefined
+        ? {
+            offered: false,
+            why:
+              anchors === 'runs-unsigned-artifacts'
+                ? 'unsigned-artifacts'
+                : reach === undefined
+                  ? 'no-reach-grants'
+                  : 'holds-no-certificate',
+          }
+        : {
+            offered: true,
+            operatorKey: reach.operatorKey,
+            chains: reach.chains,
+            fetcher: (request, scope) => fetchService.fetch(request, scope),
+          }
 
     // CAP-02 - the grant adapter's lines go into the fetch service's ring when there is one,
     // so `reachLog` is one ring in one order; on a tab with none, into a ring of the same
@@ -3060,6 +3116,12 @@ export class BrowserNode {
       relayFailures,
       fetchService,
       declinedReach,
+      appReach: {
+        accept: (record, now) => resolver.accept(record, now),
+        offer: reachOffer,
+        nodeKey: audience,
+        log: writeReach,
+      },
     })
     serveAgent({
       rpc,

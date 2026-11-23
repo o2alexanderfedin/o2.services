@@ -1,10 +1,16 @@
 import { ed25519 } from '@noble/curves/ed25519.js'
-import { toHex, verifyChain } from '@o2/core'
-import { nodeKeyForPeerId } from '@o2/libp2p'
-import { HostRuntime } from '@o2/net'
+import { delegate, signName, toHex, verifyChain } from '@o2/core'
+import type { FetchSession, NodeCertificate } from '@o2/core'
+import { generateSeed, identityFromSeed, nodeKeyForPeerId } from '@o2/libp2p'
+import { HostRuntime, blockCid } from '@o2/net'
 import type { HostRuntimeNode } from '@o2/net'
+import { openDB } from 'idb'
 import { afterEach, describe, expect, it } from 'vitest'
+// Test-only relative imports, the ones `network-reach-composition.browser.test.ts` takes.
+import { certificatePayload } from '../../core/src/enrollment.ts'
+import { fetchRequestBytes } from '../../core/src/executor/fixtures.ts'
 import { BrowserNode } from './browser-node.ts'
+import { IDENTITY_STORE, IdbIdentityStore, SEED_KEY } from './idb-identity-store.ts'
 import TaskExecutorWorker from './task-executor.worker.ts?worker'
 
 /**
@@ -65,7 +71,7 @@ async function startTab(label: string): Promise<BrowserNode> {
 }
 
 /** What page code hands the host: the node's capabilities, never its keys. */
-function capabilitiesOf(node: BrowserNode): HostRuntimeNode {
+function capabilitiesOf(node: BrowserNode, reach?: FetchSession): HostRuntimeNode {
   const nodeKey = nodeKeyForPeerId(node.peerId)
   if (nodeKey === null) throw new Error('a BrowserNode peer id names an Ed25519 key')
   return {
@@ -78,6 +84,7 @@ function capabilitiesOf(node: BrowserNode): HostRuntimeNode {
     blockstore: node.blockstore,
     recordIndex: node.recordIndex,
     verifyChain: (chain, options) => verifyChain(chain, { ...options, now: Date.now() }),
+    ...(reach === undefined ? {} : { reach }),
   }
 }
 
@@ -90,9 +97,9 @@ interface Provider {
  * Open a host on `node`, build the reference Worker from its URL, and hand it the host's other
  * port. The port is the only thing the Worker is given.
  */
-async function provide(node: BrowserNode): Promise<{ readonly host: HostRuntime; readonly provider: Provider }> {
+async function provide(node: BrowserNode, reach?: FetchSession): Promise<{ readonly host: HostRuntime; readonly provider: Provider }> {
   const channel = new MessageChannel()
-  const host = new HostRuntime(capabilitiesOf(node), channel.port1)
+  const host = new HostRuntime(capabilitiesOf(node, reach), channel.port1)
   hosts.push(host)
   const worker = new Worker(new URL('./host-runtime.worker.ts', import.meta.url), { type: 'module' })
   workers.push(worker)
@@ -148,5 +155,165 @@ describe('APP-02 - the reference provider speaks the host-runtime protocol (o2 #
     // The refusal is not sticky: hello then whoami still work on the same port.
     expect(await provider.ask('hello', { name: 'o2-reference', version: '1' })).toMatchObject({ ok: true })
     expect(await provider.ask('whoami')).toMatchObject({ ok: true, peerId: node.peerId })
+  }, 60_000)
+})
+
+/**
+ * The browser lane starts no provider peer, so a granting tab's certificate is placed, not
+ * enrolled for: a plaintext seed the tab adopts and a certificate over its node key, the pattern
+ * `network-reach-composition.browser.test.ts` uses. Returns the tab's node key.
+ */
+async function placeCertificate(blockstoreName: string): Promise<string> {
+  const seed = generateSeed()
+  const dbName = `${blockstoreName}-identity`
+  const db = await openDB(dbName, 1, {
+    upgrade(database) {
+      if (!database.objectStoreNames.contains(IDENTITY_STORE)) database.createObjectStore(IDENTITY_STORE)
+    },
+  })
+  try {
+    await db.put(IDENTITY_STORE, seed, SEED_KEY)
+  } finally {
+    db.close()
+  }
+  const issuerSeed = generateSeed()
+  const unsigned: Omit<NodeCertificate, 'signature'> = {
+    nodeKey: (await identityFromSeed(seed)).nodeKey,
+    userKey: toHex(ed25519.getPublicKey(issuerSeed)),
+    operatorId: 'phase-47-app02-fetch',
+    discoverability: 'via-relay',
+    relayIds: [],
+    issuedAt: Date.now() - 1000,
+    expiresAt: Date.now() + 3_600_000,
+    issuer: toHex(ed25519.getPublicKey(issuerSeed)),
+  }
+  const certificate = { ...unsigned, signature: toHex(ed25519.sign(certificatePayload(unsigned), issuerSeed)) }
+  const store = await IdbIdentityStore.open(dbName)
+  try {
+    await store.saveCertificate(certificate)
+  } finally {
+    store.close()
+  }
+  return unsigned.nodeKey
+}
+
+/**
+ * APP-02's fetch, in one tab on each engine: the reference Worker sends `fetch` and the tab's
+ * ONE fetch service answers it, through the session trusted test code (playing the page) got
+ * from `node.openReachSession(appRecord)`.
+ *
+ * **What the injected port proves, and what it does not (47-01 decision).** The port records
+ * each request and answers it in-process. It proves the policy path: the record accepted by the
+ * tab's resolver, the operator's grant, the fetch service's checks and the egress record. It
+ * does NOT prove a TLS handshake and says nothing about CORS: no request leaves the browser.
+ * `packages/node/src/reach-fetch.node.test.ts` holds the same path over a real TLS socket.
+ */
+describe('APP-02 - the reference provider fetches through the node', () => {
+  const REACH_HOST = 'reach.o2.test'
+  const PUBLISHER_PRIV = new Uint8Array(32).fill(0x61)
+  const OPERATOR_PRIV = new Uint8Array(32).fill(0x62)
+  const OPERATOR_PUB = toHex(ed25519.getPublicKey(OPERATOR_PRIV))
+  const APP_BYTES = new TextEncoder().encode('the reference app, as its publisher signed it') as Uint8Array<ArrayBuffer>
+
+  async function grantingTab(label: string): Promise<{ readonly node: BrowserNode; readonly requests: string[] }> {
+    const blockstoreName = `o2-app02-fetch-${label}-${seq++}-${Math.trunc(performance.now() * 1000)}`
+    const nodeKey = await placeCertificate(blockstoreName)
+    const requests: string[] = []
+    const node = await BrowserNode.start({
+      relayAddrs: [],
+      createWorker: (): Worker => new TaskExecutorWorker(),
+      blockstoreName,
+      trustAnchors: [PUBLISHER_PUB],
+      whenSeedIsGone: 'mints-a-new-identity',
+      identityProtection: { kind: 'writes-no-new-secret' },
+      startReporting: 'reports-its-own-start',
+      enrollment: { userPrivateKey: new Uint8Array(32).fill(0xb4), providerAddr: '/dns4/provider.o2.test/tcp/443/tls/ws' },
+      reachGrants: {
+        operatorKey: OPERATOR_PUB,
+        chains: [
+          [
+            delegate(OPERATOR_PRIV, {
+              audience: nodeKey,
+              ownerId: OPERATOR_PUB,
+              abilities: ['reach'],
+              expiresAt: Date.now() + 3_600_000,
+              hosts: [REACH_HOST],
+              subject: { moduleCid: (await blockCid(APP_BYTES)).toString() },
+            }),
+          ],
+        ],
+        port: async (url) => {
+          requests.push(url)
+          return new Response(`reached ${new URL(url).pathname}`, { status: 200, headers: { 'content-type': 'text/plain' } })
+        },
+      },
+    })
+    started.push(node)
+    expect(node.offersNetworkReach).toBe(true)
+    return { node, requests }
+  }
+
+  async function appRecord() {
+    return signName(PUBLISHER_PRIV, {
+      name: 'app02-reference',
+      cid: await blockCid(APP_BYTES),
+      version: 1,
+      expiresAt: Date.now() + 3_600_000,
+      wantsNetworkReach: true,
+      wantedHosts: [REACH_HOST],
+    })
+  }
+
+  const fetchEntries = (node: BrowserNode): readonly { to: string; bytes: number }[] =>
+    node.egress.manifest.entries.filter((entry) => entry.to.startsWith('https://'))
+
+  it('fetches through the session page code opened from the app record: the port records one request and the manifest has it', async () => {
+    const { node, requests } = await grantingTab('granted')
+    const opened = node.openReachSession(await appRecord())
+    expect(opened.ok, opened.ok ? '' : `${opened.refusal}: ${opened.reason}`).toBe(true)
+    if (!opened.ok) return
+    const { provider } = await provide(node, opened.session)
+    expect(await provider.ask('hello', { name: 'o2-reference', version: '1' })).toMatchObject({ ok: true })
+
+    const reply = await provider.ask('fetch', { request: fetchRequestBytes(`https://${REACH_HOST}/app`) })
+    expect(requests).toEqual([`https://${REACH_HOST}/app`])
+    expect(fetchEntries(node).map((entry) => entry.to)).toEqual([`https://${REACH_HOST}`])
+    expect(reply).toMatchObject({ v: 1, id: 1, ok: true, response: { status: 200 } })
+    const response = reply['response'] as { readonly body: Uint8Array }
+    expect(new TextDecoder().decode(response.body)).toBe('reached /app')
+    expect(node.reachLog.some((line) => line.startsWith('reach granted app='))).toBe(true)
+  }, 60_000)
+
+  it('refuses the Worker fetch as not granted when page code attached no session, and the port is never asked', async () => {
+    const { node, requests } = await grantingTab('no-session')
+    const { provider } = await provide(node)
+    expect(await provider.ask('hello', { name: 'o2-reference', version: '1' })).toMatchObject({ ok: true })
+
+    const reply = await provider.ask('fetch', { request: fetchRequestBytes(`https://${REACH_HOST}/app`) })
+    expect(requests).toEqual([])
+    expect(fetchEntries(node)).toEqual([])
+    expect(reply).toEqual({
+      v: 1,
+      id: 1,
+      ok: false,
+      refusal: 'refused-by-node',
+      reason: `refused-by-node: network reach not granted on ${node.peerId}`,
+    })
+  }, 60_000)
+
+  it('sends nothing for a session once the tab has stopped, and opens none on a stopping tab', async () => {
+    const { node, requests } = await grantingTab('stopping')
+    const record = await appRecord()
+    const opened = node.openReachSession(record)
+    if (!opened.ok) throw new Error(`no session: ${opened.refusal}`)
+    await node.stop()
+    const request = { url: `https://${REACH_HOST}/after-stop`, method: 'GET', headers: {}, body: new Uint8Array() }
+    expect(await opened.session.fetch(request)).toEqual({ kind: 'refused', reason: `network reach not granted on ${node.peerId}` })
+    expect(node.openReachSession(record)).toEqual({
+      ok: false,
+      refusal: 'node-stopping',
+      reason: `refused-by-node: network reach not granted on ${node.peerId}`,
+    })
+    expect(requests).toEqual([])
   }, 60_000)
 })
