@@ -130,8 +130,25 @@ export interface Mutation {
    * and nothing below the `e2e` project can observe a template string. Without this
    * the script would run `--project node` over an `*.e2e.test.ts`, match no files,
    * and report a failure that has nothing to do with the mutation.
+   *
+   * **Widened 2026-11-22 (47-GAPS B8).** Phase 47.1 moved every spec that starts an agent
+   * into the `agents` lane (`AGENT_SPECS` in `vitest.config.ts`), and 21-08 moved `tools/**`
+   * into `aot`. Entries caught there still ran in `node`, matched no file, and read
+   * `wrong-signature` from `No test files found` (M27, M52 and M68 were seen doing so). An
+   * entry whose `caughtBy` spans two lanes names both, and the script passes one
+   * `--project` per lane. `mutation-guard.node.test.ts` holds each entry's lanes equal to
+   * the lanes of its `caughtBy` files.
    */
-  readonly project?: 'node' | 'e2e'
+  readonly project?: MutationLane | readonly MutationLane[]
+}
+
+/** A vitest project a `caughtBy` file can run in. */
+export type MutationLane = 'node' | 'e2e' | 'agents' | 'aot'
+
+/** An entry's lanes as a list, with the `node` default applied. */
+export function lanesOf(entry: Pick<Mutation, 'project'>): readonly MutationLane[] {
+  const project = entry.project ?? 'node'
+  return typeof project === 'string' ? [project] : project
 }
 
 /**
@@ -1171,6 +1188,7 @@ export const MUTATIONS: readonly Mutation[] = [
     caughtBy: ['packages/node/src/signed-artifact.node.test.ts'],
     signature: "expected 'agreed' to be 'insufficient'",
     signatureSource: 'rendered-at-runtime',
+    project: 'agents',
   },
   {
     id: 'M28',
@@ -1492,6 +1510,7 @@ export const MUTATIONS: readonly Mutation[] = [
     caughtBy: ['packages/node/src/quorum-agents.node.test.ts'],
     signature: "expected 'composed' to be 'not-composed'",
     signatureSource: 'rendered-at-runtime',
+    project: 'agents',
   },
   {
     id: 'M41',
@@ -1569,6 +1588,7 @@ export const MUTATIONS: readonly Mutation[] = [
     caughtBy: ['packages/node/src/quorum-agents.node.test.ts'],
     signature: "expected 'single-issuer' to be 'owner-domain'",
     signatureSource: 'rendered-at-runtime',
+    project: 'agents',
   },
   {
     id: 'M81',
@@ -1650,6 +1670,7 @@ export const MUTATIONS: readonly Mutation[] = [
     caughtBy: ['packages/node/src/quorum-agents.node.test.ts'],
     signature: "expected 'agreed' to be 'insufficient'",
     signatureSource: 'rendered-at-runtime',
+    project: 'agents',
   },
   {
     id: 'M44',
@@ -1669,6 +1690,7 @@ export const MUTATIONS: readonly Mutation[] = [
     caughtBy: ['packages/node/src/quorum-agents.node.test.ts'],
     signature: "expected 'insufficient' to be 'agreed'",
     signatureSource: 'rendered-at-runtime',
+    project: 'agents',
   },
   {
     id: 'M45',
@@ -1705,6 +1727,7 @@ export const MUTATIONS: readonly Mutation[] = [
     signature:
       'degrades to owner-domain on the default dial, is refused in the composer’s words on the strict one, and leaves a redundancy-1 job untouched by either',
     signatureSource: 'test-title',
+    project: 'agents',
   },
   {
     id: 'M46',
@@ -1799,6 +1822,7 @@ export const MUTATIONS: readonly Mutation[] = [
     signature:
       'VER-08/09/10 — a result signed in one process verifies in another > carries a real attestation from every replica, verifiable against the provider key alone',
     signatureSource: 'test-title',
+    project: 'agents',
   },
   {
     id: 'M51',
@@ -1833,6 +1857,7 @@ export const MUTATIONS: readonly Mutation[] = [
     signature:
       'VER-08/09/10 — a result signed in one process verifies in another > carries a real attestation from every replica, verifiable against the provider key alone',
     signatureSource: 'test-title',
+    project: 'agents',
   },
   {
     id: 'M53',
@@ -2073,6 +2098,7 @@ export const MUTATIONS: readonly Mutation[] = [
     caughtBy: ['tools/aot/lift.node.test.ts'],
     signature: 'gives up on a wedged inspect in the time it was given, not in a hardcoded minute',
     signatureSource: 'test-title',
+    project: 'aot',
   },
   {
     id: 'M64',
@@ -2183,6 +2209,7 @@ export const MUTATIONS: readonly Mutation[] = [
     caughtBy: ['packages/node/src/relay-admission.node.test.ts'],
     signature: 'and none when told an issuer nobody holds',
     signatureSource: 'test-title',
+    project: 'agents',
   },
   {
     id: 'P1',
@@ -2895,6 +2922,7 @@ export const MUTATIONS: readonly Mutation[] = [
     caughtBy: ['packages/node/src/late-combine.node.test.ts'],
     signature: "expected [ 'Error: late reply' ] to deeply equal []",
     signatureSource: 'rendered-at-runtime',
+    project: 'agents',
   },
   {
     id: 'D1',
@@ -3024,6 +3052,7 @@ export const MUTATIONS: readonly Mutation[] = [
     // observed both requirement sentences in one diff; the pair is `B1`/`B2`'s shape.
     signature: 'the speculation multiplier is read from the job',
     signatureSource: 'test-title',
+    project: 'agents',
   },
   {
     id: 'X2',
@@ -3040,6 +3069,7 @@ export const MUTATIONS: readonly Mutation[] = [
     caughtBy: ['packages/node/src/speculation-agents.node.test.ts'],
     signature: 'the re-dispatch count is read from the job',
     signatureSource: 'test-title',
+    project: 'agents',
   },
   {
     id: 'O1',
@@ -3067,6 +3097,7 @@ export const MUTATIONS: readonly Mutation[] = [
     // across processes, at `expect(thin.covered).toBe(1)`.
     signature: 'refuses to count an owner who delivered one shard of four — the per-owner gate',
     signatureSource: 'test-title',
+    project: ['node', 'agents'],
   },
   {
     id: 'O2',
@@ -3183,6 +3214,7 @@ export const MUTATIONS: readonly Mutation[] = [
     // text, which is a string literal in the catching file, so this is the checkable arm.
     signature: 'this job reported the no-owners sentinel; it defines four sovereign shards across ',
     signatureSource: 'test-title',
+    project: 'agents',
   },
   {
     id: 'O7',
@@ -3206,6 +3238,7 @@ export const MUTATIONS: readonly Mutation[] = [
     // /covered: \d+\/\d+ owners/`, with the sentence below on every rung of the stdout.
     signature: 'covered: 0/0 owners — PARTIAL (no owners were expected)',
     signatureSource: 'test-title',
+    project: 'agents',
   },
   {
     id: 'K1',
@@ -3229,6 +3262,7 @@ export const MUTATIONS: readonly Mutation[] = [
     // `expected [ +0, 1, 2, 3, 4, 5, 6, 7 ] to deeply equal [ 4, 5, 6, 7 ]`.
     signature: 'resumes from a CID and dispatches ONLY the shards the checkpoint does not name',
     signatureSource: 'test-title',
+    project: ['node', 'agents'],
   },
   {
     id: 'K2',
@@ -3366,6 +3400,7 @@ export const MUTATIONS: readonly Mutation[] = [
     // by any of them, including one produced by load.
     signature: "expected 'block-missing' to be 'malformed'",
     signatureSource: 'rendered-at-runtime',
+    project: 'agents',
   },
   {
     id: 'J1',
@@ -3448,6 +3483,7 @@ export const MUTATIONS: readonly Mutation[] = [
     // stopped reading who was holding the certificate.
     signature: 'refuses a peer presenting a certificate issued to a different peer, and admits the peer that certificate names',
     signatureSource: 'test-title',
+    project: 'agents',
   },
   {
     id: 'M69',
@@ -3538,6 +3574,7 @@ export const MUTATIONS: readonly Mutation[] = [
     // both directions are covered and neither is the other's restatement.
     signature: 'a relay-capable peer is standing in this fabric with an OPEN posture and is not the control',
     signatureSource: 'test-title',
+    project: 'agents',
   },
   {
     id: 'G2',
@@ -3575,6 +3612,7 @@ export const MUTATIONS: readonly Mutation[] = [
     // truncated, and no statement about the gate. That is the difference this entry protects.
     signature: '(a) THE GATE ANSWERED ADMIT for',
     signatureSource: 'test-title',
+    project: 'agents',
   },
   {
     id: 'M72',
@@ -3601,6 +3639,7 @@ export const MUTATIONS: readonly Mutation[] = [
     // `cmp` against the pre-plant snapshot returned 0, sha256 back to 2826344a.
     signature: 'the origin published no enrollmentProvider',
     signatureSource: 'test-title',
+    project: ['node', 'e2e'],
   },
   {
     id: 'M73',
@@ -3657,6 +3696,7 @@ export const MUTATIONS: readonly Mutation[] = [
     // `cmp` exit 0.
     signature: 'What left this device:',
     signatureSource: 'test-title',
+    project: 'e2e',
   },
   {
     id: 'M75',
@@ -4019,6 +4059,7 @@ export const MUTATIONS: readonly Mutation[] = [
     // red. Restored by the surgical inverse; `cmp` exit 0.
     signature: "aggregates two owners\u2019 locally-computed partials into the sum of their row sizes",
     signatureSource: 'test-title',
+    project: 'agents',
   },
   {
     id: 'SB2',
@@ -4032,6 +4073,7 @@ export const MUTATIONS: readonly Mutation[] = [
     // red. Restored by the surgical inverse; `cmp` exit 0.
     signature: "aggregates two owners\u2019 locally-computed partials into the sum of their row sizes",
     signatureSource: 'test-title',
+    project: 'agents',
   },
   {
     id: 'SB3',
@@ -4045,6 +4087,7 @@ export const MUTATIONS: readonly Mutation[] = [
     // red. Restored by the surgical inverse; `cmp` exit 0.
     signature: "aggregates two owners\u2019 locally-computed partials into the sum of their row sizes",
     signatureSource: 'test-title',
+    project: 'agents',
   },
   {
     id: 'SB4',
@@ -4058,6 +4101,7 @@ export const MUTATIONS: readonly Mutation[] = [
     // red. Restored by the surgical inverse; `cmp` exit 0.
     signature: "aggregates two owners\u2019 locally-computed partials into the sum of their row sizes",
     signatureSource: 'test-title',
+    project: 'agents',
   },
   {
     id: 'XW1',

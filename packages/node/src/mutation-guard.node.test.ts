@@ -3,10 +3,12 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
 import { blocking, commitScope, pathFormProblems, trackedPaths } from './commit-scope.ts'
+import { stripComments } from './strip-comments.ts'
 import {
   MUTATIONS,
   RENDERED_SIGNATURE_COUNT,
   TITLE_SIGNATURE_COUNT,
+  lanesOf,
   occurrences,
   problemsWith,
 } from './mutation-ledger.ts'
@@ -147,6 +149,68 @@ describe('every mutation still describes the source it claims to mutate', () => 
     expect(pathFormProblems(named)).toEqual([])
     const tracked = trackedPaths(ROOT)
     expect(named.filter((path) => !tracked.has(path))).toEqual([])
+  })
+})
+
+/**
+ * The lane a `caughtBy` file runs in, read from the file itself — 47-GAPS B8.
+ *
+ * `tools/**` is `aot`; an `*.e2e.test.ts` is `e2e`; a node spec that starts an agent is
+ * `agents`. The agent rule is `agent-lane-census.node.test.ts`'s own detector, over code with
+ * comments removed, and that census holds the detector equal to what vitest collects in the
+ * `agents` lane. Anything else in `packages/` is `node`. A browser spec has no lane here,
+ * because `Mutation.project` admits none, and reads as `browser` so the check names it.
+ */
+function laneOfSpec(path: string, text: string): string {
+  if (path.startsWith('tools/')) return 'aot'
+  if (path.endsWith('.e2e.test.ts')) return 'e2e'
+  if (path.endsWith('.browser.test.ts')) return 'browser'
+  if (path.endsWith('.node.test.ts')) {
+    const code = stripComments(text)
+    const namesTheAgent = /new URL\(\s*['"]\.\/bin\/agent\.ts['"]/.test(code)
+    const spawns = /\bspawn\(/.test(code)
+    const usesProcessFabric = /\bprocessFabric\b[^\n]*from '\.\/bench-fabric\.ts'|from '\.\/bench-fabric\.ts'[\s\S]*\bprocessFabric\(/.test(code)
+    if ((namesTheAgent && spawns) || usesProcessFabric) return 'agents'
+  }
+  return 'node'
+}
+
+/** The lane mismatch for one entry, or nothing: its lanes must equal its specs' lanes. */
+function laneProblems(entry: Mutation, texts: readonly string[]): string[] {
+  const wanted = [...new Set(entry.caughtBy.map((path, i) => laneOfSpec(path, texts[i] ?? '')))].sort()
+  const declared = [...new Set(lanesOf(entry))].sort()
+  return wanted.join(',') === declared.join(',')
+    ? []
+    : [`${entry.id}: runs in --project ${declared.join(' + ')}, and its caughtBy files run in ${wanted.join(' + ')}`]
+}
+
+describe('47-GAPS B8 - every mutation runs in the lane its catching specs run in', () => {
+  const laneFindings = (entry: Mutation): { paths: string[]; line: string }[] =>
+    laneProblems(entry, entry.caughtBy.map((path) => readOrNull(path) ?? '')).map((line) => ({
+      paths: participantsIn(entry),
+      line,
+    }))
+
+  it('names, for every entry, exactly the lanes its caughtBy files run in', () => {
+    expect(blocking('mutation-guard/lanes', MUTATIONS.flatMap(laneFindings), SCOPE)).toEqual([])
+  })
+
+  it('is not vacuous: the agents lane holds entries, and an entry left in node is named', () => {
+    expect(MUTATIONS.filter((entry) => lanesOf(entry).includes('agents')).length).toBeGreaterThanOrEqual(24)
+    // Assembled, so this file's own text names no agent and stays out of the agents lane.
+    const agentSpec = `const AGENT = new URL('./bin/${'agent'}.ts', import.meta.url)\n${'sp'}awn(process.execPath, [])\n`
+    const inNode: Mutation = { ...HEALTHY, caughtBy: ['packages/node/src/x-agents.node.test.ts'] }
+    expect(laneProblems(inNode, [agentSpec])).toEqual([
+      'synthetic: runs in --project node, and its caughtBy files run in agents',
+    ])
+    expect(laneProblems({ ...inNode, project: 'agents' }, [agentSpec])).toEqual([])
+    // A mention in a comment is not a spawn.
+    expect(laneProblems(inNode, [`// ${agentSpec.replace('\n', '\n// ')}`])).toEqual([])
+    const mixed: Mutation = { ...inNode, caughtBy: ['packages/core/src/a.test.ts', 'packages/node/src/x-agents.node.test.ts'] }
+    expect(laneProblems({ ...mixed, project: 'agents' }, ['', agentSpec])).toHaveLength(1)
+    expect(laneProblems({ ...mixed, project: ['node', 'agents'] }, ['', agentSpec])).toEqual([])
+    expect(laneProblems({ ...HEALTHY, caughtBy: ['tools/aot/x.node.test.ts'] }, [''])).toHaveLength(1)
+    expect(laneProblems({ ...HEALTHY, caughtBy: ['packages/node/src/x.e2e.test.ts'], project: 'e2e' }, [''])).toEqual([])
   })
 })
 
