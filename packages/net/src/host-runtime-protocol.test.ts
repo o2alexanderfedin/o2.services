@@ -321,6 +321,8 @@ function fakeNode(network?: MemoryNetwork): {
     releaseAppEndpoint: async (): Promise<void> => {},
     maxMessageBytes: 1024,
     blockstore,
+    // Holds nothing sovereign: these cases are about the codec and in-flight bookkeeping.
+    sovereignCids: { add: async () => {}, has: () => false },
     recordIndex,
     verifyChain: () => ({ ok: false, failure: { kind: 'empty-chain' }, reason: 'empty' }),
   }

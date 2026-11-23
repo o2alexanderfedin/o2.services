@@ -82,6 +82,7 @@ function capabilitiesOf(node: BrowserNode, reach?: FetchSession): HostRuntimeNod
     releaseAppEndpoint: (protocol) => node.releaseAppEndpoint(protocol),
     maxMessageBytes: node.transport.maxMessageBytes,
     blockstore: node.blockstore,
+    sovereignCids: node.sovereignCids,
     recordIndex: node.recordIndex,
     verifyChain: (chain, options) => verifyChain(chain, { ...options, now: Date.now() }),
     ...(reach === undefined ? {} : { reach }),

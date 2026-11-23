@@ -25,6 +25,7 @@ import {
 import type { HostRuntimeOutbound, HostRuntimePort, HostRuntimeRefusal, HostRuntimeRequest } from './host-runtime-protocol.ts'
 import { DEFAULT_RPC_TIMEOUT_MS, RpcFailure } from './rpc.ts'
 import type { RpcEndpoint } from './rpc.ts'
+import type { SovereignCids } from './sovereign-egress.ts'
 
 /**
  * The node capabilities a host may use, assembled by trusted page code from a started node.
@@ -47,6 +48,13 @@ export interface HostRuntimeNode {
   /** The node's message bound; an app body or a block larger than this is refused up front. */
   readonly maxMessageBytes: number
   readonly blockstore: Blockstore
+  /**
+   * 47-REVIEW CR-01: the node's durable sovereign set, the one its peer-facing `block` branch
+   * consults (`agent.ts`). Required, so an adapter cannot leave it out: `block.get` of a CID in
+   * it is refused by name before the store is read. A node that keeps no durable set
+   * (`'forgets-sovereignty-between-jobs'`) cannot tell, so it refuses every `block.get`.
+   */
+  readonly sovereignCids: SovereignCids | 'forgets-sovereignty-between-jobs'
   readonly recordIndex: RecordIndex
   /** `verifyChain` with the clock supplied by the page, never by the runtime. */
   verifyChain(chain: readonly Delegation[], options: Omit<VerifyOptions, 'now'>): ChainResult
@@ -271,6 +279,14 @@ export class HostRuntime {
         return { ok: true, fields: {} }
       }
       case 'block.get': {
+        // 47-REVIEW CR-01: asked FIRST, before the store, which is a `FetchingBlockstore`: read
+        // first, the refusal would depend on whether the block is held. The text is the peer
+        // branch's (`agent.ts`) and carries no fact beyond "refused", so a sovereign block and
+        // a node that cannot tell read the same.
+        const cid = request.cid.toString()
+        if (node.sovereignCids === 'forgets-sovereignty-between-jobs' || node.sovereignCids.has(cid)) {
+          return { ok: false, refusal: 'refused-by-node', detail: `egress refused: ${cid} on ${node.peerId}` }
+        }
         const bytes = await node.blockstore.get(request.cid)
         return { ok: true, fields: { bytes: bytes ?? null } }
       }

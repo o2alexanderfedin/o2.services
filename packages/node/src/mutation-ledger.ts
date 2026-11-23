@@ -5504,6 +5504,42 @@ export const MUTATIONS: readonly Mutation[] = [
       'never reports a job complete while a sovereign owner reads missing, when a node without CAP-01 answers a declaring sovereign shard (47-GAPS B18)',
     signatureSource: 'test-title',
   },
+  {
+    id: 'CR01a',
+    why:
+      '47-REVIEW CR-01: a host runtime that can `block.get` a sovereign CID reads the owner\'s ' +
+      'plaintext and can send it out through its `fetch` op, where no hold matches it. The ' +
+      'peer-facing `block` branch refuses the same CID; without this check the runtime does not.',
+    file: 'packages/net/src/host-runtime.ts',
+    find: "|| node.sovereignCids.has(cid)) {",
+    replace: '|| false) {',
+    caughtBy: ['packages/node/src/host-runtime.node.test.ts'],
+    // Observed by hand 2026-11-23: EXIT=1, `Tests  1 failed | 7 passed (8)`, at :317 `expected
+    // { …(4) } to match object { ok: false, …(1) }` (the reply read `ok: true`). Restored by the
+    // surgical inverse; `cmp` exit 0.
+    signature:
+      '[47-REVIEW CR-01] refuses block.get of a sovereign block by name, and of every block on a node that forgets sovereignty',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
+  {
+    id: 'CR01b',
+    why:
+      '47-REVIEW CR-01: a node with no durable sovereign set cannot tell a sovereign block from ' +
+      'another, so `block.get` must refuse every block there. Read as "not sovereign", it serves ' +
+      'the owner\'s bytes to a runtime once the job that held them has ended.',
+    file: 'packages/net/src/host-runtime.ts',
+    find: "        if (node.sovereignCids === 'forgets-sovereignty-between-jobs' || ",
+    replace: "        if (node.sovereignCids !== 'forgets-sovereignty-between-jobs' && ",
+    caughtBy: ['packages/node/src/host-runtime.node.test.ts'],
+    // Observed by hand 2026-11-23 (the plant was the whole condition line; this `find` is its
+    // prefix): EXIT=1, `Tests  1 failed | 7 passed (8)`, at :333 `expected { …(4) } to match
+    // object { ok: false, …(1) }` (`"ok": true`). Restored by the surgical inverse; `cmp` exit 0.
+    signature:
+      '[47-REVIEW CR-01] refuses block.get of a sovereign block by name, and of every block on a node that forgets sovereignty',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
 ]
 
 /**

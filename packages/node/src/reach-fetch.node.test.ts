@@ -1876,6 +1876,7 @@ describe('CAP-04 - one fetch service serves a guest and a runtime', () => {
       releaseAppEndpoint: (protocol) => node.releaseAppEndpoint(protocol),
       maxMessageBytes: node.transport.maxMessageBytes,
       blockstore: node.blockstore,
+      sovereignCids: node.sovereignCids,
       recordIndex: node.recordIndex,
       verifyChain: (chain, options) => verifyChain(chain, { ...options, now: Date.now() }),
       ...(reach === undefined ? {} : { reach }),

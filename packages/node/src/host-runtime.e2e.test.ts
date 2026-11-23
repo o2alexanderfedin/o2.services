@@ -133,6 +133,7 @@ async function openTab(name: string, extra: string = '{}'): Promise<Tab> {
       releaseAppEndpoint: (protocol) => node.releaseAppEndpoint(protocol),
       maxMessageBytes: node.transport.maxMessageBytes,
       blockstore: node.blockstore,
+      sovereignCids: node.sovereignCids,
       recordIndex: node.recordIndex,
       verifyChain: (chain, options) => core.verifyChain(chain, { ...options, now: Date.now() }),
     }

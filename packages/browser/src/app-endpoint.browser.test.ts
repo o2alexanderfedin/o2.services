@@ -260,6 +260,7 @@ describe('47-GAPS B10 - BrowserNode.releaseAppEndpoint', () => {
       releaseAppEndpoint: (protocol) => tab.releaseAppEndpoint(protocol),
       maxMessageBytes: tab.transport.maxMessageBytes,
       blockstore: tab.blockstore,
+      sovereignCids: tab.sovereignCids,
       recordIndex: tab.recordIndex,
       verifyChain: (chain, options) => verifyChain(chain, { ...options, now: Date.now() }),
     }

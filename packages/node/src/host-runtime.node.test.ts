@@ -63,6 +63,7 @@ function capabilitiesOf(node: FabricNode): HostRuntimeNode {
     releaseAppEndpoint: (protocol) => node.releaseAppEndpoint(protocol),
     maxMessageBytes: node.transport.maxMessageBytes,
     blockstore: node.blockstore,
+    sovereignCids: node.sovereignCids,
     recordIndex: node.recordIndex,
     verifyChain: (chain, options) => verifyChain(chain, { ...options, now: Date.now() }),
   }
@@ -300,6 +301,38 @@ describe('APP-02 - #61 acceptance criteria against a real FabricNode', () => {
     assertNoSecretIn(atA)
     assertNoSecretIn(atB)
   }, 90_000)
+
+  it('[47-REVIEW CR-01] refuses block.get of a sovereign block by name, and of every block on a node that forgets sovereignty', async () => {
+    const a = await startNode('a')
+    const { runtime } = open(a)
+    await hello(runtime)
+    const bytes = new TextEncoder().encode('an owner block a runtime must never read, 47-REVIEW CR-01')
+    const put = await runtime.ask({ op: 'block.put', bytes })
+    const cid = String(put['cid'])
+    // The control: the same block, not yet sovereign, is read back.
+    expect([...((await runtime.ask({ op: 'block.get', cid }))['bytes'] as Uint8Array)]).toEqual([...bytes])
+    if (a.sovereignCids === 'forgets-sovereignty-between-jobs') throw new Error('fixture: a has a blockstoreDir')
+    await a.sovereignCids.add(cid)
+    const refused = await runtime.ask({ op: 'block.get', cid })
+    expect(refused).toMatchObject({ ok: false, refusal: 'refused-by-node' })
+    expect(refused['bytes']).toBeUndefined()
+    expect(String(refused['reason'])).toBe(`refused-by-node: egress refused: ${cid} on ${a.peerId}`)
+    // No sovereign byte is in any reply the runtime received.
+    const needle = new TextDecoder().decode(bytes)
+    const replies = runtime.replies.slice(-1)
+    expect(JSON.stringify(replies)).not.toContain(needle)
+
+    // A node with no durable sovereign set cannot tell, so it refuses every block by the same text.
+    const forgets = await startNode('forgets', { blockstoreDir: undefined })
+    expect(forgets.sovereignCids).toBe('forgets-sovereignty-between-jobs')
+    const atForgets = open(forgets).runtime
+    await hello(atForgets)
+    const plain = await atForgets.ask({ op: 'block.put', bytes })
+    const plainCid = String(plain['cid'])
+    const blind = await atForgets.ask({ op: 'block.get', cid: plainCid })
+    expect(blind).toMatchObject({ ok: false, refusal: 'refused-by-node' })
+    expect(String(blind['reason'])).toBe(`refused-by-node: egress refused: ${plainCid} on ${forgets.peerId}`)
+  })
 
   it('on close, refuses an outstanding app request, settles an unanswered incoming one, and sends stop', async () => {
     const { a, b } = await enrolledPair()
