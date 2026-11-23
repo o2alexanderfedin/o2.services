@@ -653,7 +653,17 @@ describe('the signature check applies to most of the ledger, not to a corner of 
       // `RF1` is the same case: it reddens the http and ftp rows of `fetch-service.test.ts`'s
       // refusal-arm table, whose title is `refuses ${arm.name}: the port is never called ...`.
       // The signature is the http row's rendered text. RF4, RF5, NA1 and NR10 key on titles.
+      //
+      // ── Two arrived 2026-11-22 with 47-22's AE1-AE5 ────────────────────────────────
+      //
+      // `AE1` and `AE5b` are caught by `app-endpoint-webrtc.e2e.test.ts`, which has ONE `it`
+      // driving two real tabs through a relay, a WebRTC upgrade, an exec and two app echoes. Its
+      // title would accept a red from any of those steps. `AE1`'s `expected { kind: null, ok:
+      // false` is the exec half rendered when the fabric reply is gone, and `AE5b`'s `expected 7
+      // to be greater than 7` is the manifest count that did not move. The other AE entries,
+      // HR1 and STB1 key on titles.
       [
+        'AE1', 'AE5b',
         'E1', 'E2',
         'K7',
         'L1', 'L2', 'L3', 'L4', 'L5',

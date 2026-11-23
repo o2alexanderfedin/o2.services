@@ -5285,6 +5285,176 @@ export const MUTATIONS: readonly Mutation[] = [
     signatureSource: 'test-title',
     project: 'browser',
   },
+  // ── 47-22: APP-01 (o2 #60) and APP-02 (o2 #61) guards ─────────────────────────────────
+  //
+  // Each plant below was made by hand first on 2026-11-22: a snapshot copy, one exact-once
+  // substitution, the named spec run, EXIT read on the next line, then the substitution swapped
+  // back and `cmp` against the snapshot (exit 0 every time). Before adding them, the ledger was
+  // searched for `openAppEndpoint`, `AppProtocolRefusedError`, `admitsInbound`, `egress.tap`,
+  // `'/o2/'`, `HOST_RUNTIME_PROTOCOL_VERSION` and the StackBlitz family: no entry plants any of
+  // these lines (AR*, SD* and HC1 plant the release, stop and close paths of the same feature).
+  // AE2 and AE5 share a `find`, and so do AE1 and AE5b (the NR7/NR10 precedent).
+  {
+    id: 'AE1',
+    why:
+      "o2 #60's own named plant, on a BrowserNode: make `openAppEndpoint` hand back the node's " +
+      "fabric `rpc`. An app that then calls `serve` on it replaces the fabric's handler, so the tab " +
+      'silently stops serving exec, block fetch and enrolment to every peer, and nothing in the app ' +
+      'can tell. The e2e case dispatches a real fabric exec from a second tab after the app endpoint ' +
+      'is open, and reads its reply.',
+    file: 'packages/browser/src/browser-node.ts',
+    find: '      const rpc = new RpcEndpoint(this.egress.tap(admitted), options)',
+    replace: '      const rpc = this.rpc',
+    caughtBy: ['packages/node/src/app-endpoint-webrtc.e2e.test.ts'],
+    // Observed by hand 2026-11-22: EXIT=1, `Tests  1 failed (1)`, two errors in the one case:
+    // the soft `isFabricRpc` check (`expected true to be false`) and the exec half, B's exec to A
+    // answered by the app's echo handler: `expected { kind: null, ok: false, …(1) } to deeply
+    // equal { Object (kind, ok, ...) }`. The exec half is the signature: the file has one `it`,
+    // so its title would accept any red in it, and this text needs the fabric reply gone.
+    signature: 'expected { kind: null, ok: false',
+    signatureSource: 'rendered-at-runtime',
+    project: 'e2e',
+  },
+  {
+    id: 'AE2',
+    why:
+      "AE1 at a FabricNode: o2 #60's plant on the Node tier. An app endpoint that is the node's own " +
+      '`rpc` lets an app take over the fabric protocol, and the node stops answering exec beside it.',
+    file: 'packages/node/src/fabric-node.ts',
+    find: '      const rpc = new RpcEndpoint(this.egress.tap(admitted), options)',
+    replace: '      const rpc = this.rpc',
+    caughtBy: ['packages/node/src/app-endpoint.node.test.ts'],
+    // Observed by hand 2026-11-22: EXIT=1, `Tests  8 failed | 7 passed (15)`, the fabric-exec case
+    // first: `expected RpcEndpoint{} not to be RpcEndpoint{}`.
+    signature: 'carries one app request on its own protocol id, and the fabric still executes beside it',
+    signatureSource: 'test-title',
+  },
+  {
+    id: 'AE3',
+    why:
+      'o2 #60: an app may not open an id in the fabric namespace. Without the `/o2/` refusal an ' +
+      "app's `openAppEndpoint('/o2/...')` reaches libp2p: on the fabric's own id it fails with " +
+      "libp2p's duplicate-handler error instead of a named refusal, and on any other `/o2/` id it " +
+      'registers a handler the fabric may later need.',
+    file: 'packages/node/src/fabric-node.ts',
+    find: "    if (protocol.startsWith('/o2/')) throw",
+    replace: "    if (false as boolean && protocol.startsWith('/o2/')) throw",
+    caughtBy: ['packages/node/src/app-endpoint.node.test.ts'],
+    // Observed by hand 2026-11-22 (the case alone, `-t`): EXIT=1, `expected
+    // DuplicateProtocolHandlerError: Handler al… to be an instance of AppProtocolRefusedError`.
+    signature: 'refuses any /o2/ protocol id by name, before a transport is started for it',
+    signatureSource: 'test-title',
+  },
+  {
+    id: 'AE4',
+    why:
+      "o2 #60: an app endpoint uses the fabric's admission. If the decorator treats every peer as " +
+      'admitted, a peer the pinned issuer never certified can call the app, and so can one whose ' +
+      'certificate lapsed after it was admitted.',
+    file: 'packages/node/src/fabric-node.ts',
+    find: '        (peer) => this.#verifier.admitsInbound(peer),',
+    replace: '        (_peer) => Promise.resolve(true),',
+    caughtBy: ['packages/node/src/app-endpoint.node.test.ts'],
+    // Observed by hand 2026-11-22: EXIT=1, `Tests  3 failed | 12 passed (15)`: this case, A5 and A6.
+    signature: 'delivers to a peer the pinned issuer certified, waiting for its verdict, and never to one it did not',
+    signatureSource: 'test-title',
+  },
+  {
+    id: 'AE5',
+    why:
+      "o2 #61's own named plant: bypass the egress tap. An app endpoint built over the admitted " +
+      'transport instead of `this.egress.tap(...)` sends app and host-runtime frames that the one ' +
+      'egress manifest never records, so the sovereignty claim misses every byte an app sends.',
+    file: 'packages/node/src/fabric-node.ts',
+    find: '      const rpc = new RpcEndpoint(this.egress.tap(admitted), options)',
+    replace: '      const rpc = new RpcEndpoint(admitted, options)',
+    caughtBy: ['packages/node/src/app-endpoint.node.test.ts', 'packages/node/src/host-runtime.node.test.ts'],
+    // Observed by hand 2026-11-22: EXIT=1, `Tests  3 failed | 19 passed (22)`: in
+    // host-runtime.node the #61 case (`expected [] to deep equally contain { …(2) }`), in
+    // app-endpoint.node the fabric-exec case's app-frame-in-the-manifest assertion and the B10
+    // in-flight release case.
+    signature: 'carries app request and response both ways through the port, and the runtime frame is in the manifest',
+    signatureSource: 'test-title',
+  },
+  {
+    id: 'AE3b',
+    why: 'AE3 on the tab tier: `BrowserNode.openAppEndpoint` refuses an id in the `/o2/` namespace by name.',
+    file: 'packages/browser/src/browser-node.ts',
+    find: "    if (protocol.startsWith('/o2/')) throw",
+    replace: "    if (false as boolean && protocol.startsWith('/o2/')) throw",
+    caughtBy: ['packages/browser/src/app-endpoint.browser.test.ts'],
+    // Observed by hand 2026-11-22 (with host-runtime.browser in the same run): EXIT=1,
+    // `Tests  3 failed | 42 passed (45)`, this case on each engine, `expected
+    // DuplicateProtocolHandlerError: Handler al… to be an instance of AppProtocolRefusedError`.
+    signature: 'refuses any /o2/ protocol id by name, and registers nothing for it',
+    signatureSource: 'test-title',
+    project: 'browser',
+  },
+  {
+    id: 'AE4b',
+    why: "AE4 on the tab tier: a tab's app endpoint delivers only from a peer its verifier admits.",
+    file: 'packages/browser/src/browser-node.ts',
+    find: '        (peer) => this.#verifier.admitsInbound(peer),',
+    replace: '        (_peer) => Promise.resolve(true),',
+    caughtBy: ['packages/browser/src/app-endpoint.browser.test.ts'],
+    // Observed by hand 2026-11-22: EXIT=1, `Tests  3 failed | 42 passed (45)`, this case on each
+    // engine, `expected { Object (answered, reply) } to deeply equal { answered: false, kind: 'timeout' }`.
+    signature: '[47-GAPS A4] delivers an app request from a peer the pinned issuer certified, and drops one from a peer it did not',
+    signatureSource: 'test-title',
+    project: 'browser',
+  },
+  {
+    id: 'AE5b',
+    why:
+      'AE5 on the tab tier: a tab whose app endpoint bypasses the egress tap sends app frames its ' +
+      'manifest never records. No browser-lane spec sees this (planted, app-endpoint.browser and ' +
+      'host-runtime.browser stayed green, 45 of 45); the e2e case reads the app reply in the ' +
+      "answering tab's manifest.",
+    file: 'packages/browser/src/browser-node.ts',
+    find: '      const rpc = new RpcEndpoint(this.egress.tap(admitted), options)',
+    replace: '      const rpc = new RpcEndpoint(admitted, options)',
+    caughtBy: ['packages/node/src/app-endpoint-webrtc.e2e.test.ts'],
+    // Observed by hand 2026-11-22: EXIT=1, `Tests  1 failed (1)`, `expected 7 to be greater than
+    // 7` at `entries.length > entriesBefore`: the app exchange added no manifest entry. The count
+    // is the number of frames A sent before the exchange.
+    signature: 'expected 7 to be greater than 7',
+    signatureSource: 'rendered-at-runtime',
+    project: 'e2e',
+  },
+  {
+    id: 'HR1',
+    why:
+      'o2 #61: the host-runtime protocol is versioned and closed. Without the version check a ' +
+      'provider speaking another version is answered as if it spoke this one, so a breaking change ' +
+      'reads as a defect in the app rather than as a version the host does not speak.',
+    file: 'packages/net/src/host-runtime-protocol.ts',
+    find: '  if (v !== HOST_RUNTIME_PROTOCOL_VERSION) return refuse(',
+    replace: '  if (false as boolean && v !== HOST_RUNTIME_PROTOCOL_VERSION) return refuse(',
+    caughtBy: ['packages/net/src/host-runtime-protocol.test.ts'],
+    // Observed by hand 2026-11-22: EXIT=1, `Tests  2 failed | 22 passed (24)`: this case
+    // (`expected 'accepted' to be 'unsupported-version'`) and the precedence case.
+    signature: '[probe APP-02/boundary, precision] takes v exactly 1, and refuses 2, 1.5, a string and an absent v',
+    signatureSource: 'test-title',
+  },
+  {
+    id: 'STB1',
+    why:
+      'o2 #61: no code of the StackBlitz family is imported under packages/, so the licence track ' +
+      'stays clear; the provider that wraps it lives in its own repository. The plant adds one ' +
+      'static import of the family to a real source file. The specifier is assembled from parts ' +
+      'here, because this file is under packages/ and the guard scans it too.',
+    file: 'packages/net/src/host-runtime.ts',
+    find: "import type { RpcEndpoint } from './rpc.ts'",
+    replace:
+      "import type { RpcEndpoint } from './rpc.ts'\nimport { WebContainer } from '" +
+      ['@', 'web', 'container', '/api'].join('') +
+      "'",
+    caughtBy: ['packages/node/src/purity.node.test.ts'],
+    // Observed by hand 2026-11-22: EXIT=1, `Tests  1 failed | 55 passed (56)`, the tree case
+    // naming `packages/net/src/host-runtime.ts:28`.
+    signature: 'finds no family specifier in any tracked source file under packages/',
+    signatureSource: 'test-title',
+  },
 ]
 
 /**
