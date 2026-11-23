@@ -21,7 +21,7 @@ affects:
 actuals:
   size_chars_over_4: 2569  # measured: `git diff ce6923fc..7e16126e | wc -c` = 10277; key renamed because the vocabulary guard refuses the template's word
   tasks: 3
-  commits: 3  # 1 ledger commit, 1 GAPS commit, this SUMMARY
+  commits: 5  # 1 ledger commit, 2 GAPS commits, 2 SUMMARY commits
 plan_head_before: ce6923fc
 plan_head_after: a290eefe
 key-files:
@@ -36,6 +36,23 @@ key-decisions:
   - "NR8 and NR9 are `rendered-at-runtime`: each catching case is one row of a table whose title is a template literal. The literal tail would match every row. The census in mutation-guard.node.test.ts names them with a dated justification (M51 precedent)."
   - "NR9's find starts at `refuseDeclaredReach(inner, {`. The line above holds the literal the core vocabulary bans, and the ledger must not carry it."
 requirements-completed: []  # CAP-02/CAP-03 success criterion 7 is met for these guards; completion is the orchestrator's call
+coverage:
+  - id: D1
+    description: "NR3-NR9: each CAP-03/CAP-02 guard planted by the ledger script and caught with its recorded signature"
+    requirement: CAP-03
+    verification:
+      - kind: automated
+        ref: "npm run test:mutations -- --only=NR3,NR4,NR5,NR6,NR7,NR8,NR9"
+        status: pass
+    human_judgment: false
+  - id: D2
+    description: "The ledger still describes the source: every NR find occurs once, every caughtBy file exists, NR8/NR9 named in the unchecked-arm census"
+    requirement: CAP-02
+    verification:
+      - kind: unit
+        ref: "packages/node/src/mutation-guard.node.test.ts"
+        status: pass
+    human_judgment: false
 ---
 
 # 47-20 SUMMARY: ledger NR3-NR9
@@ -68,8 +85,12 @@ the arguments swapped, then `cmp` against the snapshot, then a green re-run. All
 **Surviving plant (not entered): NR7's planned form.** `granted = granted === null ? link.hosts :
 granted` (keep link 0's hosts, ignore onward links) left `capability.test.ts` and
 `network-reach-guard.test.ts` green, `54 passed (54)`, EXIT=0. Restored, `cmp` 0. No case has an
-onward link narrow the hosts. That is **47-GAPS B17**, open: the fix is a case in
-`capability.test.ts`, outside this plan's files.
+onward link narrow the hosts. Re-planted and read across the **whole node lane** at `c4618d82`:
+EXIT=1, `Tests 2 failed | 4277 passed | 38 skipped (4317)`, both red cases in
+`mutation-guard.node.test.ts` (NR7's `find` gone, expected); no behaviour spec went red.
+Restored by inverse, `cmp` 0, tree clean. Agents, browser and e2e lanes not read under it. That
+is **47-GAPS B17**, open: the fix is a case in `capability.test.ts`, outside this plan's files,
+and no 47-21/22/23 PLAN lists that file, so it has no owner in this phase.
 
 ## Readings
 
@@ -110,4 +131,5 @@ onward link narrow the hosts. That is **47-GAPS B17**, open: the fix is a case i
 
 - `7e16126e` test(47-20): ledger NR3-NR9, the CAP-03 and CAP-02 guards
 - `a290eefe` docs(47-20): GAPS B17, an onward reach link narrowing hosts has no case
-- this SUMMARY
+- `c4618d82` docs(47-20): SUMMARY
+- the B17 lane reading and this SUMMARY update (the commit after `c4618d82`)
