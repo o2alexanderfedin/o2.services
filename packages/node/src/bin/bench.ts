@@ -70,6 +70,7 @@ import {
   discoverCandidates,
   reduceJob,
   reduceSovereignJob,
+  requiredFeaturesFor,
   rpcAdmission,
   serveAgent,
   submitJobWithEgress,
@@ -1556,7 +1557,13 @@ async function realFabric(
       for (const node of started) await node.store.put(moduleBytes)
 
       const found = await discoverCandidates(
-        { inputCid: moduleCid },
+        {
+          inputCid: moduleCid,
+          // CAP-04 - the record this rig dispatches. The fixture kernels declare no network
+          // reach, so this is `[]` today; it is here so a declaring fixture cannot be
+          // dispatched to nodes that would only refuse it (47-18).
+          requiredFeatures: requiredFeaturesFor(moduleRecord),
+        },
         {
           rpc: requestor.rpc,
           // `verifiedPeers` and not `transport.peers`: a provider list steers where work

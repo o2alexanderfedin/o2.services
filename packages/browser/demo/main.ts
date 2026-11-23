@@ -74,6 +74,7 @@ import type {
   CanonicalValue,
   NodeCertificate,
   NodeDescriptor,
+  NameRecord,
   StartFailure,
   StartOutcome,
 } from '@o2/core'
@@ -88,6 +89,7 @@ import {
   parseResponse,
   publishStartOutcome,
   reduceJob,
+  requiredFeaturesFor,
   rpcAdmission,
   submitJobWithEgress,
 } from '@o2/net'
@@ -1551,6 +1553,9 @@ async function discoveredPool(
   n: BrowserNode,
   peerIds: readonly string[],
   inputCid: CID,
+  // CAP-04 - the record the job dispatches, so a declaring module is looked up only among
+  // nodes that advertise network reach (47-18). Each surface passes its own.
+  record: NameRecord,
 ): Promise<DiscoveredPool> {
   const none: DiscoveredPool = { unnamed: [], descriptors: new Map() }
   const held = n.certificate
@@ -1575,7 +1580,10 @@ async function discoveredPool(
     // Both arms land on the same named absence, exactly as `peerCertificate`'s race does:
     // the one thing a lookup that decorates a placement may never do is throw into a job.
     discoverCandidates(
-      { inputCid },
+      {
+        inputCid,
+        requiredFeatures: requiredFeaturesFor(record),
+      },
       {
         rpc: n.rpc,
         // `verifiedPeers` and not `transport.peers` — `discover-candidates.ts`'s own
@@ -2591,7 +2599,7 @@ const api: TabApi = {
     }
     // NET-06 — awaited before the pool is composed, because what it answers is *who is in
     // it*. See `discoveredPool`; the same call supplies the descriptors below.
-    const pool = await discoveredPool(node, options.peerIds, moduleCid)
+    const pool = await discoveredPool(node, options.peerIds, moduleCid, PI_RECORD)
     const executors = [
       node.signingExecutor,
       ...options.peerIds.map((id) => new RemoteExecutor(id, node.rpc, 'dispatches-unauthenticated')),
@@ -2765,7 +2773,7 @@ const api: TabApi = {
     // NET-06 — as `runPi` above, and on every surface for that function's stated reason: a
     // lookup that ran on one Run button and not the others would place two differently
     // derived pools depending on which one a visitor pressed.
-    const pool = await discoveredPool(node, options.peerIds, moduleCid)
+    const pool = await discoveredPool(node, options.peerIds, moduleCid, PRIMES_RECORD)
     const executors = [
       node.signingExecutor,
       ...options.peerIds.map((id) => new RemoteExecutor(id, node.rpc, 'dispatches-unauthenticated')),
@@ -2899,7 +2907,7 @@ const api: TabApi = {
 
     // NET-06 — as `runPi`, and this is the surface the Run button reaches, so it is the one
     // an ordinary visitor gets it on.
-    const pool = await discoveredPool(node, options.peerIds, moduleCid)
+    const pool = await discoveredPool(node, options.peerIds, moduleCid, KERNEL_RECORD)
     const executors = [
       // VER-08/VER-09/VER-10 — `signingExecutor`, not `executor`, and the difference is
       // the whole of what a visitor is told about this run. Both names reach the same
@@ -3426,9 +3434,34 @@ const api: TabApi = {
     // produced descriptors; now the lookup also decides who is in the pool, so the pool
     // cannot be built before the module it is looked up against exists.
     const moduleCid = CID.parse(options.moduleCid)
+    // DET-03/DATA-08. Read through `@o2/core`'s own decoder rather than spread, and that is
+    // not style: this object arrived through structured cloning from whatever called
+    // `page.evaluate`, so its shape is whatever the harness sent and a spread would carry
+    // every extra property straight into a signed-payload comparison. `nameRecordFromTab`
+    // reads exactly the fields `payloadOf` hashes and no others.
+    //
+    // **It replaced a field-by-field rebuild, and that rebuild lost fields twice** — each
+    // time a field was added to the signed payload and not to its list. `delegation` first:
+    // its absence turned every demo dispatch into `untrusted-signer` the day the demo records
+    // became delegated (the list named six of eight). Then `wantsNetworkReach` and
+    // `wantedHosts` (47-GAPS A10): a declaring module crossed as a non-declaring one, refused
+    // as `bad-signature` wherever a signature is checked and run as non-declaring where none
+    // is. The decoder is the one list, and it refuses a malformed record by name here rather
+    // than handing every executor something that is not one.
+    //
+    // **Hoisted above the lookup by 47-18**: the lookup's `requiredFeatures` are read off this
+    // record (CAP-04), so it must be decoded first. A malformed record still dispatches
+    // nothing; it now also asks nobody.
+    const moduleRecord = nameRecordFromTab(options.moduleRecord)
+    if (moduleRecord === null) {
+      throw new Error(
+        'runJob: moduleRecord is not a well-formed name record (decodeNameRecord refused it); ' +
+          'nothing was dispatched',
+      )
+    }
     // NET-06 — as `runPi`. This surface is the bring-your-own form, so the module a
     // visitor names is what `providers` is asked about.
-    const pool = await discoveredPool(n, options.peerIds, moduleCid)
+    const pool = await discoveredPool(n, options.peerIds, moduleCid, moduleRecord)
     // AUTH-03 — minted here rather than inside a supplier, because signing is asynchronous
     // and `CapabilitySupplier` is not. Over BOTH populations: a discovered candidate is
     // dispatched to on the same terms as a listed one, and giving one a chain and the other
@@ -3485,27 +3518,6 @@ const api: TabApi = {
           ),
       ),
     ]
-    // DET-03/DATA-08. Read through `@o2/core`'s own decoder rather than spread, and that is
-    // not style: this object arrived through structured cloning from whatever called
-    // `page.evaluate`, so its shape is whatever the harness sent and a spread would carry
-    // every extra property straight into a signed-payload comparison. `nameRecordFromTab`
-    // reads exactly the fields `payloadOf` hashes and no others.
-    //
-    // **It replaced a field-by-field rebuild, and that rebuild lost fields twice** — each
-    // time a field was added to the signed payload and not to its list. `delegation` first:
-    // its absence turned every demo dispatch into `untrusted-signer` the day the demo records
-    // became delegated (the list named six of eight). Then `wantsNetworkReach` and
-    // `wantedHosts` (47-GAPS A10): a declaring module crossed as a non-declaring one, refused
-    // as `bad-signature` wherever a signature is checked and run as non-declaring where none
-    // is. The decoder is the one list, and it refuses a malformed record by name here rather
-    // than handing every executor something that is not one.
-    const moduleRecord = nameRecordFromTab(options.moduleRecord)
-    if (moduleRecord === null) {
-      throw new Error(
-        'runJob: moduleRecord is not a well-formed name record (decodeNameRecord refused it); ' +
-          'nothing was dispatched',
-      )
-    }
     // DATA-10, WIRE-03 — the shard label is the caller's, defaulting to public.
     //
     // **A page may submit owner-pinned data, and the reason is not a concession.**
