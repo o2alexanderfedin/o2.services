@@ -29,7 +29,7 @@ affects:
 actuals:
   size_chars_over_4: 26004  # 104014 chars of `git diff 32a16196..876337da` / 4; key renamed because the vocabulary guard refuses the template's word
   tasks: 3
-  commits: 6  # 5 plan commits plus this SUMMARY commit
+  commits: 8  # 6 plan commits (5 before the first SUMMARY, 1 after) plus two SUMMARY commits
 tech-stack:
   added: []
   patterns:
@@ -95,10 +95,10 @@ coverage:
         ref: "packages/browser/src/network-reach-composition.browser.test.ts#CAP-02 - a tab grants reach exactly as a server does"
         status: pass
     human_judgment: false
-duration: "first commit 15:46, last code commit 16:02 local, 2026-11-22"
+duration: "start not measured; first commit 15:45:18, last code commit 16:03:04, last test commit 16:10:28 local, 2026-11-22 (git log)"
 completed: 2026-11-22
 plan_head_before: 32a16196
-plan_head_after: 876337da
+plan_head_after: 23a47015
 ---
 
 # Phase 47 Plan 13: The grant inside provenance on both tiers, and success criterion 1 at a real FabricNode
@@ -120,9 +120,12 @@ egress manifest. The WASI arm does the same through the same session store.
 | `99731fbf` | 3 | `browser-node.ts` composes the same ternary; `browserWorkerExecutor` forwards `fetchSessions`; the browser CAP-02 block; the Phase 46 browser public-control case re-cut |
 | `72a7f1d6` | gap | 47-GAPS B7 (the two e2e cases, below) |
 | `876337da` | census | `'signs-nothing'` renamed to `'holds-no-certificate'`; the collision bound 20 to 21 with a dated note |
+| `23a47015` | review | T-47-30 on the tab: a forged record is refused by provenance, no grant is made (plant B4) |
 
 Every commit went through the hook (`cheap guards passed`). `git show --stat` for each listed
-only this plan's files.
+only files I wrote. Five of them are outside the plan's `files_modified`: `fetch-service.ts`,
+`reach-address.ts`, `worker-executor.ts`, `fabric-node.node.test.ts` and
+`reachability.node.test.ts`, plus `47-GAPS.md`. Each one is a listed deviation below.
 
 ## Readings
 
@@ -148,9 +151,25 @@ only this plan's files.
     failure reads `... declares network reach, and this node does not offer it (no-reach-grants:
     it was configured with no reach grants): capability mismatch`.
   - Both are 47-GAPS B7, below.
+- **Browser lane, whole `packages/browser`** (after `23a47015`): the first run was EXIT=1, with 2
+  failed: "runs a sovereign task whose module declares nothing" on chromium and webkit, after 18.4 s and
+  16.4 s (`expected false to be true`). That case uses a non-declaring module, which passes
+  through both adapters unchanged. Its file run alone was green, 30 of 30, and the lane re-run
+  at load 27 was **EXIT=0, 105 files, 1236 passed**. I did not change the case. It is a timing
+  reading under load, recorded here with both results.
+- **Mutation script** (clean tree, after `23a47015`): `npm run test:mutations -- --only=` every
+  entry in `fabric-node.ts`, `browser-node.ts`, `network-reach-guard.ts`, `reach-address.ts` and
+  `fetch-service.ts` (26 entries). 23 of 26 were caught with the recorded signature, including
+  M28, NR2, FR1, FR2, RA1-RA5 and FS1-FS4. EXIT=1, `real 293.95`, and `git status --porcelain` was
+  empty afterwards. M27, M52 and M68 read `wrong-signature` because each log says `No test files
+  found`: their specs moved to the `agents` lane in 47.1, and the ledger still runs them in
+  `node`. Planted by hand in `--project agents`, all three go red. This is 47-GAPS B8, which
+  47-13 did not cause.
 
 ## Mutations watched red
 
+Read on the tree at `d2feadde` to `99731fbf`, before `876337da` renamed `'signs-nothing'`
+to `'holds-no-certificate'`. N3's quoted text is the old value. B4 was read at `23a47015`.
 Each plant was planted alone and restored by its surgical inverse, then checked with `cmp`
 against a snapshot taken just before it (`cmp` 0 every time).
 
@@ -176,6 +195,7 @@ against a snapshot taken just before it (`cmp` 0 every time).
 | B1 tab worker without fetchSessions | browser-node.ts | browser, 3 engines | 3 failed; V8 `function import requires a callable`, Firefox `import object field 'fetch' is not a Function`, WebKit `import function o2:fetch must be callable` |
 | B2 tab unsigned branch is the identity | browser-node.ts | browser, 3 engines | 3 failed: `expected true to be false` |
 | B3 tab grant never offered | browser-node.ts | browser, 3 engines | 6 failed |
+| B4 provenance removed around the tab's grant | browser-node.ts | browser, 3 engines | T-47-30 on the tab, 3 failed: `expected true to be false` |
 
 **Not isolated, then re-run.** My first G3 and G7 plants replaced a line with nothing, so the
 script's inverse could not find them. G3 stayed planted while G4, G5 and G6 ran, and G7 was
@@ -218,7 +238,7 @@ plant. The table shows only those isolated readings.
 | Truth | Status |
 |-------|--------|
 | SC1: a declaring public task, granted, reaches the HTTPS host and is in the manifest | Met at a real FabricNode over RPC (native and WASI), and at a real BrowserNode on 3 engines with an injected port |
-| The grant runs only inside guardModuleProvenance; an unsigned node refuses and reaches no grant code | Met (N4, N8, B2, T-47-30) |
+| The grant runs only inside guardModuleProvenance; an unsigned node refuses and reaches no grant code | Met on both tiers (N4, N8 and T-47-30 at a real FabricNode; B2, B4 and T-47-30 at a real BrowserNode on 3 engines) |
 | A grant applies only to `label === 'public'` | Met (G2) |
 | verifyChain with operator as ownerKey and ownerId, node audience, 'reach'; hosts on every link; intersection; subject rule | Met (14 refusal shapes, Pitfall 2, G1, G4, G6, G7) |
 | Effective set = declared matched with granted; an empty set is refused before it runs | Met, including a declaring record with no hosts |
@@ -255,6 +275,9 @@ plant. The table shows only those isolated readings.
 
 ## Not met here, and not isolated
 
+- **47-GAPS B8 (open, owned by 47-20..22): three ledger plants run in the wrong lane.** M27,
+  M52 and M68 are not verified by `npm run test:mutations`, though each goes red by hand in
+  `agents`.
 - **47-GAPS B7 (open, needs a ruling): two e2e cases are red.** A20 in `two-tabs.e2e.test.ts`
   and A21 in `demo-byo.e2e.test.ts` dispatch a declaring public module to tabs that hold no
   reach grants, and expect it to run. The grant decision now refuses that by name. The fix is
@@ -265,7 +288,7 @@ plant. The table shows only those isolated readings.
   unenrolled) is 47-16's. Only not-granted (no chain), A15 and the forged record are proved at
   a real node here.
 - `MEASURED_NODE_SPANS`' row for `reach-fetch.node.test.ts` (8 120 ms) was not re-measured.
-  The file now starts six more nodes. It stays above `SLOW_CUTOFF_MS`, so its class does not
+  The new block starts nine more nodes. It stays above `SLOW_CUTOFF_MS`, so its class does not
   change. The row is in `vitest.config.ts`, which is 47-23's.
 - Seeds 61 to 66 and 71 to 73 in the two core unit files are also used in unrelated `@o2/net`
   unit files. No chain crosses between files, so no test depends on it.
