@@ -4911,6 +4911,128 @@ export const MUTATIONS: readonly Mutation[] = [
   // entry that vanishes on a refactor is exactly what the drift check exists to make
   // impossible — and a reader who finds the guard block it points at needs to know why no
   // entry names it any more.
+  // 2026-11-22 (47-19): APP-02's fetch op through the node's one fetch service. Each plant was taken
+  // by hand first, restored by its surgical inverse and checked with `cmp`.
+  {
+    id: 'AS1',
+    why: "APP-02 / CAP-04 (47-19). An app session is built only over a record the node's own resolver accepted. Skipping the acceptance decides a grant from an unverified record: a record no pinned anchor signed opens a session, and a rollback below a version a task already showed is accepted.",
+    file: 'packages/core/src/executor/reach-grant.ts',
+    find: "  if (!accepted.ok) return refuse('provenance'",
+    replace: "  if (accepted.ok === null) return refuse('provenance'",
+    caughtBy: ['packages/node/src/reach-fetch.node.test.ts'],
+    // Observed 2026-11-22: EXIT=1, `Tests  2 failed | 9 passed | 52 skipped (63)`, the provenance and rollback cases, `expected { ok: true, session: { …(1) } } to deeply equal { ok: false, …(2) }`. Restored by the surgical inverse; `cmp` exit 0.
+    signature: "opens no session for a record no pinned anchor signed: refused naming provenance, the log says why",
+    signatureSource: 'test-title',
+    project: 'node',
+  },
+  {
+    id: 'AS2',
+    why: "APP-02 (47-19). A record that declares no network reach has nothing to grant, and is refused by that name. Without the check it falls through to the grant, which refuses it as not-granted: the page reads the wrong reason and the log blames a chain.",
+    file: 'packages/core/src/executor/reach-grant.ts',
+    find: "  if (record.wantsNetworkReach !== true) {\n    return refuse('declares-no-reach'",
+    replace: "  if (record.wantsNetworkReach === null) {\n    return refuse('declares-no-reach'",
+    caughtBy: ['packages/node/src/reach-fetch.node.test.ts'],
+    // Observed 2026-11-22: EXIT=1, `Tests  1 failed | 10 passed | 52 skipped (63)`. Restored; `cmp` exit 0.
+    signature: "opens no session for a record that declares no network reach: refused naming that",
+    signatureSource: 'test-title',
+    project: 'node',
+  },
+  {
+    id: 'AS3',
+    why: "APP-02 (47-19). A session outlives a task, so the record's own expiry is re-read at every request. Without it an expired record keeps fetching until the grant expires.",
+    file: 'packages/core/src/executor/reach-grant.ts',
+    find: "        if (at >= record.expiresAt) return stepRefused",
+    replace: "        if (at < 0) return stepRefused",
+    caughtBy: ['packages/node/src/reach-fetch.node.test.ts'],
+    // Observed 2026-11-22: EXIT=1, `Tests  1 failed | 10 passed | 52 skipped (63)`, `a request reached the hermetic server: expected 5 to be 4`. Restored; `cmp` exit 0.
+    signature: "stops a session at its record expiry: the first fetch lands, the one after the record expired leaves nothing",
+    signatureSource: 'test-title',
+    project: 'node',
+  },
+  {
+    id: 'AS4',
+    why: "APP-02 (47-19). A held session must send nothing once its node has begun to stop. Without the per-request liveness read, page code holding a session sends HTTPS from a stopped node, recorded in a manifest nobody reads.",
+    file: 'packages/core/src/executor/reach-grant.ts',
+    find: "        if (!live()) return stepRefused",
+    replace: "        if (live() === null) return stepRefused",
+    caughtBy: ['packages/node/src/reach-fetch.node.test.ts'],
+    // Observed 2026-11-22: EXIT=1, `Tests  1 failed | 10 passed | 52 skipped (63)`, `expected { Object (kind, response) } to deeply equal { kind: 'refused', …(1) }`. Restored; `cmp` exit 0.
+    signature: "sends nothing for a session once its node has stopped, and opens none on a stopping node",
+    signatureSource: 'test-title',
+    project: 'node',
+  },
+  {
+    id: 'AS5',
+    why: "CAP-04 (47-19), success criterion 4: one FetchService per node. An app session whose fetcher is a second service over a second egress guard fetches fine and leaves no trace in the node's manifest: the second fetch path the plan prohibits.",
+    file: 'packages/node/src/fabric-node.ts',
+    find: "        offer: reachOffer,\n        nodeKey: audience,\n        log: writeReach,",
+    replace: "        offer: reachOffer.offered && reach !== undefined ? { ...reachOffer, fetcher: ((second: FetchService) => (r: Parameters<FetchService['fetch']>[0], sc: Parameters<FetchService['fetch']>[1]) => second.fetch(r, sc))(new FetchService({ egress: new EgressGuard(transport, sovereignty.ownerId), port: reach.port ?? createPinnedHttpsPort(), pin: createAddressPinner({ ...(reach.addresses === undefined ? {} : { addresses: reach.addresses }), ...(reach.resolve === undefined ? {} : { resolve: reach.resolve }) }), now: () => Date.now(), logLimit: REACH_LOG_LIMIT })) } : reachOffer,\n        nodeKey: audience,\n        log: writeReach,",
+    caughtBy: ['packages/node/src/reach-fetch.node.test.ts'],
+    // Observed 2026-11-22: EXIT=1, `Tests  2 failed | 9 passed | 52 skipped (63)`, `expected FetchService{} to be FetchService{}` (two instances) and `expected 1 to be 2` (the reach log saw one host-not-granted line). Restored; `cmp` exit 0.
+    signature: "serves a guest fetch and a runtime fetch through the one FetchService the node built, both in its one manifest",
+    signatureSource: 'test-title',
+    project: 'node',
+  },
+  {
+    id: 'AS6',
+    why: "APP-02 (47-19), T-47-46. A runtime never chooses its label: the codec refuses any field the fetch op does not define. Admitting `label` lets a runtime message carry one.",
+    file: 'packages/net/src/host-runtime-protocol.ts',
+    find: "  fetch: ['request'],",
+    replace: "  fetch: ['request', 'label'],",
+    caughtBy: ['packages/node/src/reach-fetch.node.test.ts', 'packages/net/src/host-runtime-protocol.test.ts'],
+    // Observed 2026-11-22: node lane EXIT=1 on each file: reach-fetch `Tests  1 failed | 10 passed | 52 skipped (63)`, the codec spec `Tests  1 failed | 23 passed (24)`. Restored; `cmp` exit 0.
+    signature: "refuses a runtime fetch that carries a label as malformed, at the codec, and sends nothing",
+    signatureSource: 'test-title',
+    project: 'node',
+  },
+  {
+    id: 'AS7',
+    why: "APP-02 (47-19). Without a session page code attached, a runtime's fetch is refused as not granted. Answering it ok instead tells a runtime its request was served.",
+    file: 'packages/net/src/host-runtime.ts',
+    find: "        if (session === undefined) {\n          return { ok: false, refusal: 'refused-by-node'",
+    replace: "        if (session === undefined) {\n          return { ok: true, fields: {} }\n          return { ok: false, refusal: 'refused-by-node'",
+    caughtBy: ['packages/node/src/reach-fetch.node.test.ts'],
+    // Observed 2026-11-22: EXIT=1, `Tests  1 failed | 10 passed | 52 skipped (63)`, `expected { v: 1, id: 1, ok: true } to deeply equal { v: 1, id: 1, ok: false, …(2) }`. Restored; `cmp` exit 0.
+    signature: "refuses every fetch of a runtime whose page attached no record, in the one not-granted text",
+    signatureSource: 'test-title',
+    project: 'node',
+  },
+  {
+    id: 'AS8',
+    why: "CAP-04 / 47-GAPS B12 (47-19). A runtime refused for a host reads byte for byte the text a guest's task outcome carries for it. A host-runtime sentence of its own in front of the detail makes the two texts differ.",
+    file: 'packages/net/src/host-runtime-protocol.ts',
+    find: "      return 'refused-by-node'\n",
+    replace: "      return 'the node refused this fetch'\n",
+    caughtBy: ['packages/node/src/reach-fetch.node.test.ts'],
+    // Observed 2026-11-22: EXIT=1, `Tests  3 failed | 8 passed | 52 skipped (63)`, `expected 'the node refused this fetch: network …' to be 'refused-by-node: network reach not gr…'`. Restored; `cmp` exit 0.
+    signature: "refuses a runtime fetch to a declared but ungranted host with the text a guest gets for it, before anything leaves",
+    signatureSource: 'test-title',
+    project: 'node',
+  },
+  {
+    id: 'AS5b',
+    why: "AS5's tab half, read the other way: a tab whose app session is not given the tab's offer never fetches for an app at all.",
+    file: 'packages/browser/src/browser-node.ts',
+    find: "        offer: reachOffer,\n        nodeKey: audience,\n        log: writeReach,",
+    replace: "        offer: { offered: false, why: 'no-reach-grants' },\n        nodeKey: audience,\n        log: writeReach,",
+    caughtBy: ['packages/browser/src/host-runtime.browser.test.ts'],
+    // Observed by hand 2026-11-22: EXIT=1, `Tests  3 failed | 9 passed (12)`, the fetch case on chromium, firefox and webkit, `reach-not-offered: network reach refused on <peer>`. Restored; `cmp` exit 0.
+    signature: "fetches through the session page code opened from the app record: the port records one request and the manifest has it",
+    signatureSource: 'test-title',
+    project: 'browser',
+  },
+  {
+    id: 'AS4b',
+    why: "AS4 on the tab tier: `BrowserNode.openReachSession` reads the tab's own stopping flag.",
+    file: 'packages/browser/src/browser-node.ts',
+    find: "      live: () => !this.#stopping,",
+    replace: "      live: () => true,",
+    caughtBy: ['packages/browser/src/host-runtime.browser.test.ts'],
+    // Observed by hand 2026-11-22: EXIT=1, `Tests  3 failed | 12 passed (15)`, the stop case on each engine. Restored; `cmp` exit 0.
+    signature: "sends nothing for a session once the tab has stopped, and opens none on a stopping tab",
+    signatureSource: 'test-title',
+    project: 'browser',
+  },
 ]
 
 /**
