@@ -972,6 +972,11 @@ export const RELAY_ADMISSION_DEADLINE_MS = 3_500
  *
  * That is also the mechanism behind the unexplained 30 s silence `peer-verifier.ts`'s header
  * records from 2026-08-01.
+ *
+ * **An ask that outlives its interval is re-issued, not abandoned** — B20, 2026-11-23. Under
+ * host load answers to live asks arrived 22-47 ms after their interval closed, and the gate
+ * used to discard them, so a peer that answered every ask was refused for not answering. Every
+ * ask now stays live until {@link RELAY_ADMISSION_DEADLINE_MS}, and the first answer decides.
  */
 export const RELAY_ADMISSION_ATTEMPT_MS = 700
 
@@ -1175,7 +1180,22 @@ export function relayAdmissionGate(
     const deadline = startedAt + deadlineMs
     let lastReason = `${peerId} was not asked for a certificate within ${deadlineMs}ms`
 
-    while (Date.now() < deadline) {
+    // B20, 2026-11-23 — **every ask stays live until the deadline, and the first answer from
+    // any of them decides.** Until then each ask was abandoned when its window closed, and its
+    // answer was thrown away if it came later. Measured under host load on
+    // `gated-seed.e2e.test.ts`: this relay's own event loop stalled, the windows fired late,
+    // and peers' answers to abandoned asks arrived 22-47 ms after their windows closed — read
+    // by nobody. A gate that discards answers it is still inside its budget to read refuses a
+    // peer "for not answering" that did answer, and a refused peer never retries, so an
+    // enrolled one was locked out. `RELAY_ADMISSION_ATTEMPT_MS` is how often to ask again, not
+    // how long an answer stays worth reading. Neither number moved.
+    const answer: { body?: CanonicalValue } = {}
+    let answered: () => void = () => {}
+    const anyAnswer = new Promise<void>((resolve) => {
+      answered = resolve
+    })
+
+    while (answer.body === undefined && Date.now() < deadline) {
       const rpc = options.rpc()
       if (rpc === null) {
         lastReason = `this relay was not yet serving when ${peerId} asked for a reservation`
@@ -1184,20 +1204,40 @@ export function relayAdmissionGate(
       }
 
       attempts += 1
-      let body: CanonicalValue | null = null
-      try {
-        body = await withBudget(rpc.request(peerId, encodeRequest({ kind: 'records', nodeKey: expected })), attemptMs)
-      } catch (cause) {
-        // The destroyed-request case, and the reason this is a loop. Retry rather than wait.
-        lastReason = `${peerId} did not answer a records request within ${attemptMs}ms`
-        void cause
-      }
+      const ask = rpc.request(peerId, encodeRequest({ kind: 'records', nodeKey: expected }))
+      // Attached before the window below, so a settled ask records its body before the window
+      // that is waiting on it resolves. A rejection is swallowed here: an abandoned ask that
+      // fails later must not surface as an unhandled rejection anywhere in the process.
+      ask.then(
+        (body) => {
+          if (answer.body === undefined) {
+            answer.body = body
+            answered()
+          }
+        },
+        () => {},
+      )
+      await askWindow(ask, anyAnswer, attemptMs)
+      if (answer.body !== undefined) break
 
-      if (body === null) {
-        await new Promise((resolve) => setTimeout(resolve, retryGapMs))
-        continue
-      }
+      // The destroyed-request case, and the reason this is a loop: ask again rather than wait
+      // on this one alone. It stays live, and its answer still counts if it comes.
+      lastReason = `${peerId} did not answer a records request within ${attemptMs}ms`
+      await askWindow(new Promise<never>(() => {}), anyAnswer, retryGapMs)
+    }
 
+    // Out of time, or answered. **One more turn of the event loop before refusing**, so an
+    // answer that arrived while this process was stalled is read rather than raced: Node runs
+    // expired timers before it polls sockets, so after a stall the deadline is seen before
+    // the bytes that beat it are.
+    if (answer.body === undefined) await new Promise((resolve) => setTimeout(resolve, 0))
+    const body = answer.body
+    if (body === undefined) {
+      // Out of budget. **Refuse.** This is the branch that must never become "allow".
+      return decide(false, lastReason)
+    }
+
+    {
       const response = parseResponse(body)
       if (response === null || response.kind !== 'records') {
         // An answer, just not one to this question. Definitive: a peer that replies with the
@@ -1232,31 +1272,28 @@ export function relayAdmissionGate(
       if (!verdict.ok) return decide(false, `${peerId} refused: ${verdict.reason}`)
       return decide(true, `${peerId} holds a certificate from a pinned issuer`)
     }
-
-    // Out of budget. **Refuse.** This is the branch that must never become "allow".
-    return decide(false, lastReason)
   }
 }
 
 /**
- * Settle `work` within `ms`, or reject.
+ * Wait until `ask` settles, `anyAnswer` settles, or `ms` passes — whichever is first.
  *
  * `RpcEndpoint.request` takes no per-request budget — it uses the endpoint's own
  * `timeoutMs`, which on a `FabricNode` defaults to 30 s, six times libp2p's whole reservation
- * ceiling. Racing it is therefore the only way to bound one ask. The loser is left to settle
- * on its own and its rejection is swallowed, because an abandoned ask that rejects later must
- * not surface as an unhandled rejection in an unrelated part of the process.
+ * ceiling. So the window is raced here rather than passed in. It never rejects: the caller
+ * reads the outcome off what the asks recorded, not off how the window ended.
  */
-async function withBudget<T>(work: Promise<T>, ms: number): Promise<T> {
-  work.catch(() => {})
+async function askWindow(ask: Promise<unknown>, anyAnswer: Promise<void>, ms: number): Promise<void> {
   let timer: ReturnType<typeof setTimeout> | undefined
   try {
-    return await Promise.race([
-      work,
-      new Promise<never>((_resolve, reject) => {
-        timer = setTimeout(() => {
-          reject(new Error(`no answer within ${ms}ms`))
-        }, ms)
+    await Promise.race([
+      ask.then(
+        () => {},
+        () => {},
+      ),
+      anyAnswer,
+      new Promise<void>((resolve) => {
+        timer = setTimeout(resolve, ms)
       }),
     ])
   } finally {
