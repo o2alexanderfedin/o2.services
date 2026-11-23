@@ -1582,8 +1582,18 @@ interface OpenFinding {
  * reached. `EgressRefusal` is disposed under `DEFERRED_IN_SOURCE` for a reason that did not
  * change, so the draft was the defect and not the disposition: `tap` repeats `send`'s four lines
  * instead, and says why at the method.
+ *
+ * ## RAISED 122 -> 126 on 2026-11-22 (APP-02, Phase 47, plan 47-14) - four rows
+ *
+ * `net/HostRuntime`, `net/describeHostRuntimeRefusal`, `net/encodeHostRuntimeReply` and
+ * `net/parseHostRuntimeRequest`, each named in `OPEN_FINDINGS`. 47-14 put the host-runtime
+ * protocol and its host on `@o2/net`'s barrel in the same commit as this raise, and the guard's
+ * first run over that tree named exactly those four: `expected [ 'net/HostRuntime', ...(3) ] to
+ * deeply equal []`, with the reported set at 126 against this bound at 122. Raised by exactly the
+ * four rows added. The two constants on the same lines (`HOST_RUNTIME_PROTOCOL_VERSION`,
+ * `HOST_RUNTIME_MAX_IN_FLIGHT`) are not callable and the guard did not name them.
  */
-const UNREACHABLE_CEILING = 122
+const UNREACHABLE_CEILING = 126
 
 const OPEN_FINDINGS: readonly OpenFinding[] = [
   {
@@ -1727,6 +1737,52 @@ const OPEN_FINDINGS: readonly OpenFinding[] = [
       + '`packages/node/src/app-endpoint.node.test.ts`, which asserts the class and the refused id '
       + 'for `/o2/rpc/1.0.0` and `/o2/anything` and for a second open of one id. Closes when an '
       + 'entry point opens an app endpoint.',
+  },
+  {
+    key: 'net/HostRuntime',
+    declaredIn: 'packages/net/src/host-runtime.ts',
+    callers: 'none',
+    reason:
+      'APP-02 (o2 #61), Phase 47 plan 47-14 - the node side of one host-runtime MessagePort: '
+      + 'library surface for an embedder. No in-tree entry point constructs `HostRuntime`; trusted '
+      + 'page code does, over a `HostRuntimeNode` it assembles from a started node, and the first '
+      + 'such page is outside this repository, o2alexanderfedin/photo-compression#19. The in-tree '
+      + 'reference Worker is 47-24\'s and constructs nothing on the node side either. Read '
+      + 'behaviourally by `packages/node/src/host-runtime.node.test.ts` at real FabricNodes. Closes '
+      + 'when an entry point opens a host-runtime port.',
+  },
+  {
+    key: 'net/describeHostRuntimeRefusal',
+    declaredIn: 'packages/net/src/host-runtime-protocol.ts',
+    callers: 'unreachable-only',
+    reason:
+      'APP-02 (o2 #61), Phase 47 plan 47-14 - the sentence for each host-runtime refusal. Called '
+      + 'only by `HostRuntime` (`packages/net/src/host-runtime.ts`), which no entry point '
+      + 'constructs (see `net/HostRuntime`); on the barrel so a runtime provider renders the same '
+      + 'sentence. First consumer o2alexanderfedin/photo-compression#19. Closes with '
+      + '`net/HostRuntime`.',
+  },
+  {
+    key: 'net/encodeHostRuntimeReply',
+    declaredIn: 'packages/net/src/host-runtime-protocol.ts',
+    callers: 'unreachable-only',
+    reason:
+      'APP-02 (o2 #61), Phase 47 plan 47-14 - copies every Uint8Array of an outbound host-runtime '
+      + 'message and builds its transfer list. Called only by `HostRuntime` '
+      + '(`packages/net/src/host-runtime.ts`), which no entry point constructs (see '
+      + '`net/HostRuntime`). First consumer o2alexanderfedin/photo-compression#19. Closes with '
+      + '`net/HostRuntime`.',
+  },
+  {
+    key: 'net/parseHostRuntimeRequest',
+    declaredIn: 'packages/net/src/host-runtime-protocol.ts',
+    callers: 'unreachable-only',
+    reason:
+      'APP-02 (o2 #61), Phase 47 plan 47-14 - validates every field of a runtime message before '
+      + 'the host acts on it. Called only by `HostRuntime` (`packages/net/src/host-runtime.ts`), '
+      + 'which no entry point constructs (see `net/HostRuntime`); on the barrel so a provider can '
+      + 'check a message with the host\'s own codec. First consumer '
+      + 'o2alexanderfedin/photo-compression#19. Closes with `net/HostRuntime`.',
   },
   {
     key: 'libp2p/RelayServiceLog',

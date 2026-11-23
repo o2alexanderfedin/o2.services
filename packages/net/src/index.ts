@@ -141,6 +141,26 @@ export type { EgressEntry, EgressHold, EgressManifest } from './egress.ts'
 // module exports, off this barrel, because no production code outside the module calls them.
 export { DEFAULT_FETCH_TIMEOUT_MS, FetchService } from './fetch-service.ts'
 export type { AddressPin, AddressPinner, FetchPort, FetchRefusal, FetchScope, PinnedAddress } from './fetch-service.ts'
+// APP-02 (o2 #61) - the host-runtime protocol v1 and the node side of one runtime port. No
+// in-tree entry point constructs `HostRuntime`: it is library surface for an embedder, first
+// consumed by o2alexanderfedin/photo-compression#19, so its callables are `OPEN_FINDINGS` rows.
+export {
+  HOST_RUNTIME_MAX_IN_FLIGHT,
+  HOST_RUNTIME_PROTOCOL_VERSION,
+  describeHostRuntimeRefusal,
+  encodeHostRuntimeReply,
+  parseHostRuntimeRequest,
+} from './host-runtime-protocol.ts'
+export type {
+  HostRuntimeOp,
+  HostRuntimeOutbound,
+  HostRuntimeParse,
+  HostRuntimePort,
+  HostRuntimeRefusal,
+  HostRuntimeRequest,
+} from './host-runtime-protocol.ts'
+export { HostRuntime } from './host-runtime.ts'
+export type { HostRuntimeNode, HostRuntimeProvider } from './host-runtime.ts'
 export { takeSovereignHold, withholdingFrom } from './sovereign-egress.ts'
 export type { EgressDisposition, SovereignEgressOptions, SovereignCids } from './sovereign-egress.ts'
 export { sliceManifest, submitJobWithEgress } from './submit-with-egress.ts'

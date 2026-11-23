@@ -1,0 +1,280 @@
+/**
+ * APP-02 (o2 #61) - the node side of one host-runtime `MessagePort`.
+ *
+ * Trusted page code builds a {@link HostRuntimeNode} from a node it started and opens one
+ * `HostRuntime` per runtime port. The runtime holds only the other end of the port. Every
+ * message from it is parsed by {@link parseHostRuntimeRequest} before any node capability is
+ * touched, and app ops go through the node's own `openAppEndpoint` (APP-01), so admission, the
+ * message bound and the egress tap apply to a runtime's frames exactly as to the node's.
+ *
+ * What a runtime can never get through this class: a key (none is in {@link HostRuntimeNode}),
+ * a connection object, an `RTCDataChannel`, or a delegation signed for it. The capability object
+ * is the whole of what the host can reach, so the boundary is read off one interface.
+ *
+ * The wire shapes and refusal names are `host-runtime-protocol.ts`'s.
+ */
+
+import type { Blockstore, ChainResult, Delegation, PublicKeyHex, RecordIndex, VerifyOptions } from '@o2/core'
+import {
+  HOST_RUNTIME_MAX_IN_FLIGHT,
+  HOST_RUNTIME_PROTOCOL_VERSION,
+  describeHostRuntimeRefusal,
+  encodeHostRuntimeReply,
+  parseHostRuntimeRequest,
+} from './host-runtime-protocol.ts'
+import type { HostRuntimeOutbound, HostRuntimePort, HostRuntimeRefusal, HostRuntimeRequest } from './host-runtime-protocol.ts'
+import { DEFAULT_RPC_TIMEOUT_MS, RpcFailure } from './rpc.ts'
+import type { RpcEndpoint } from './rpc.ts'
+
+/**
+ * The node capabilities a host may use, assembled by trusted page code from a started node.
+ * Both factories expose each member: `peerId`, `nodeKey`, `certificate?.userKey` (the owner),
+ * `openAppEndpoint`, `transport.maxMessageBytes`, `blockstore` (verifies what it fetches),
+ * `recordIndex`, and `verifyChain` from `@o2/core` with the page's clock bound in.
+ */
+export interface HostRuntimeNode {
+  readonly peerId: string
+  readonly nodeKey: PublicKeyHex
+  /** The owner's public key (the certificate's `userKey`), or `null` for a node with no owner. */
+  readonly ownerKey: PublicKeyHex | null
+  /** APP-01: the node's app endpoint on `protocol`, with its admission, bound and egress tap. */
+  openAppEndpoint(protocol: string): Promise<RpcEndpoint>
+  /** The node's message bound; an app body or a block larger than this is refused up front. */
+  readonly maxMessageBytes: number
+  readonly blockstore: Blockstore
+  readonly recordIndex: RecordIndex
+  /** `verifyChain` with the clock supplied by the page, never by the runtime. */
+  verifyChain(chain: readonly Delegation[], options: Omit<VerifyOptions, 'now'>): ChainResult
+}
+
+/** What a runtime said about itself in `hello` (#61 rule 3). */
+export interface HostRuntimeProvider {
+  readonly name: string
+  readonly version: string
+}
+
+/** A result the host replies with, or a refusal with its detail. */
+type Outcome =
+  | { readonly ok: true; readonly fields: { readonly [k: string]: unknown } }
+  | { readonly ok: false; readonly refusal: HostRuntimeRefusal; readonly detail: string }
+
+interface Incoming {
+  readonly resolve: (body: Uint8Array<ArrayBuffer>) => void
+  readonly reject: (cause: Error) => void
+  readonly timer: ReturnType<typeof setTimeout>
+}
+
+function failed(detail: string): Outcome {
+  return { ok: false, refusal: 'op-failed', detail }
+}
+
+function messageOf(cause: unknown): string {
+  if (cause instanceof RpcFailure) return `${cause.detail.kind}: ${cause.message}`
+  return cause instanceof Error ? cause.message : String(cause)
+}
+
+/** The node side of one runtime port. Construct, and `close` when the runtime goes. */
+export class HostRuntime {
+  readonly #node: HostRuntimeNode
+  readonly #port: HostRuntimePort
+  readonly #inFlight = new Set<number>()
+  readonly #apps = new Map<string, RpcEndpoint>()
+  readonly #incoming = new Map<number, Incoming>()
+  readonly #listener: (event: MessageEvent) => void
+  #provider: HostRuntimeProvider | null = null
+  #nextIncomingId = 1
+  #closed = false
+
+  constructor(node: HostRuntimeNode, port: HostRuntimePort) {
+    this.#node = node
+    this.#port = port
+    this.#listener = (event) => {
+      this.#receive(event.data)
+    }
+    port.addEventListener('message', this.#listener)
+    port.start()
+  }
+
+  /** The runtime's `hello`, once it has sent one; `null` before. */
+  get provider(): HostRuntimeProvider | null {
+    return this.#provider
+  }
+
+  /**
+   * Refuse every outstanding request `closed`, fail every app request the runtime has not
+   * answered, close the app endpoints this port opened, post a `stop` event and close the port.
+   * Idempotent.
+   */
+  close(): void {
+    if (this.#closed) return
+    for (const id of this.#inFlight) this.#post(this.#refusal(id, 'closed', 'the port is closing'))
+    this.#inFlight.clear()
+    for (const [, waiting] of this.#incoming) {
+      clearTimeout(waiting.timer)
+      waiting.reject(new Error('the host runtime closed'))
+    }
+    this.#incoming.clear()
+    for (const [, rpc] of this.#apps) rpc.close()
+    this.#apps.clear()
+    this.#post({ v: HOST_RUNTIME_PROTOCOL_VERSION, event: 'stop' })
+    this.#closed = true
+    this.#port.removeEventListener('message', this.#listener)
+    this.#port.close()
+  }
+
+  #refusal(id: number | null, refusal: HostRuntimeRefusal, detail: string): HostRuntimeOutbound {
+    return {
+      v: HOST_RUNTIME_PROTOCOL_VERSION,
+      id,
+      ok: false,
+      refusal,
+      reason: `${describeHostRuntimeRefusal(refusal)}: ${detail}`,
+    }
+  }
+
+  #post(message: HostRuntimeOutbound): void {
+    if (this.#closed) return
+    const encoded = encodeHostRuntimeReply(message)
+    this.#port.postMessage(encoded.message, encoded.transfer)
+  }
+
+  #receive(data: unknown): void {
+    if (this.#closed) return
+    const parsed = parseHostRuntimeRequest(data)
+    if (!parsed.ok) {
+      this.#post(this.#refusal(parsed.id, parsed.refusal, parsed.detail))
+      return
+    }
+    const request = parsed.request
+    if (this.#inFlight.has(request.id)) {
+      this.#post(this.#refusal(request.id, 'duplicate-id', `id ${request.id}`))
+      return
+    }
+    if (this.#inFlight.size >= HOST_RUNTIME_MAX_IN_FLIGHT) {
+      this.#post(this.#refusal(request.id, 'too-many-in-flight', `id ${request.id}`))
+      return
+    }
+    if (this.#provider === null && request.op !== 'hello') {
+      this.#post(this.#refusal(request.id, 'hello-required', `op ${request.op}`))
+      return
+    }
+    this.#inFlight.add(request.id)
+    void this.#perform(request).then(
+      (outcome) => this.#settle(request.id, outcome),
+      (cause: unknown) => this.#settle(request.id, failed(messageOf(cause))),
+    )
+  }
+
+  #settle(id: number, outcome: Outcome): void {
+    // Closed meanwhile: `close` already answered this id `closed`.
+    if (this.#closed || !this.#inFlight.delete(id)) return
+    if (outcome.ok) {
+      this.#post({ ...outcome.fields, v: HOST_RUNTIME_PROTOCOL_VERSION, id, ok: true })
+    } else {
+      this.#post(this.#refusal(id, outcome.refusal, outcome.detail))
+    }
+  }
+
+  async #perform(request: HostRuntimeRequest): Promise<Outcome> {
+    const node = this.#node
+    switch (request.op) {
+      case 'hello': {
+        if (this.#provider !== null) return { ok: false, refusal: 'malformed', detail: 'hello was already sent' }
+        this.#provider = { name: request.name, version: request.version }
+        return { ok: true, fields: { protocolVersion: HOST_RUNTIME_PROTOCOL_VERSION } }
+      }
+      case 'whoami':
+        return { ok: true, fields: { peerId: node.peerId, nodeKey: node.nodeKey, ownerKey: node.ownerKey } }
+      case 'app.open': {
+        const rpc = await node.openAppEndpoint(request.protocol)
+        if (this.#closed) {
+          rpc.close()
+          return failed('the port closed while the endpoint opened')
+        }
+        this.#apps.set(request.protocol, rpc)
+        return { ok: true, fields: {} }
+      }
+      case 'app.serve': {
+        const rpc = this.#apps.get(request.protocol)
+        if (rpc === undefined) return { ok: false, refusal: 'app-not-open', detail: request.protocol }
+        const protocol = request.protocol
+        rpc.serve(async (from, body) => this.#forward(protocol, from, body))
+        return { ok: true, fields: {} }
+      }
+      case 'app.request': {
+        const rpc = this.#apps.get(request.protocol)
+        if (rpc === undefined) return { ok: false, refusal: 'app-not-open', detail: request.protocol }
+        if (request.body.byteLength > node.maxMessageBytes) {
+          return {
+            ok: false,
+            refusal: 'body-too-large',
+            detail: `${request.body.byteLength} bytes against ${node.maxMessageBytes}`,
+          }
+        }
+        const reply = await rpc.request(request.to, request.body)
+        if (reply instanceof Uint8Array) return { ok: true, fields: { body: reply } }
+        if (reply !== null && typeof reply === 'object' && !Array.isArray(reply)) {
+          const error = (reply as { readonly error?: unknown }).error
+          if (typeof error === 'string') return failed(`the remote app failed: ${error.slice(0, 256)}`)
+        }
+        return failed('the remote app replied with something other than bytes')
+      }
+      case 'app.reply': {
+        const waiting = this.#incoming.get(request.incomingId)
+        if (waiting === undefined) {
+          return failed(`no unanswered app request ${request.incomingId} (answered, timed out or never sent)`)
+        }
+        this.#incoming.delete(request.incomingId)
+        clearTimeout(waiting.timer)
+        waiting.resolve(request.body)
+        return { ok: true, fields: {} }
+      }
+      case 'block.get': {
+        const bytes = await node.blockstore.get(request.cid)
+        return { ok: true, fields: { bytes: bytes ?? null } }
+      }
+      case 'block.put': {
+        if (request.bytes.byteLength > node.maxMessageBytes) {
+          return {
+            ok: false,
+            refusal: 'body-too-large',
+            detail: `${request.bytes.byteLength} bytes against ${node.maxMessageBytes}`,
+          }
+        }
+        const cid = await node.blockstore.put(request.bytes)
+        return { ok: true, fields: { cid: cid.toString() } }
+      }
+      case 'providers':
+        return { ok: true, fields: { nodeKeys: [...(await node.recordIndex.providers(request.cid))] } }
+      case 'recordsFor':
+        return { ok: true, fields: { records: (await node.recordIndex.recordsFor(request.nodeKey)) ?? null } }
+      case 'verifyChain': {
+        const verdict = node.verifyChain(request.chain as readonly Delegation[], {
+          ownerKey: request.ownerKey,
+          ownerId: request.ownerId,
+          audience: request.audience,
+          ability: request.ability as VerifyOptions['ability'],
+        })
+        return { ok: true, fields: { verdict } }
+      }
+    }
+  }
+
+  /** One inbound app request, handed to the runtime as an `app.incoming` event. */
+  async #forward(protocol: string, from: string, body: unknown): Promise<Uint8Array<ArrayBuffer>> {
+    if (this.#closed) throw new Error('the host runtime closed')
+    if (!(body instanceof Uint8Array)) throw new Error('an app request body is bytes')
+    if (this.#incoming.size >= HOST_RUNTIME_MAX_IN_FLIGHT) {
+      throw new Error(`the runtime has ${HOST_RUNTIME_MAX_IN_FLIGHT} app requests unanswered`)
+    }
+    const incomingId = this.#nextIncomingId++
+    return new Promise<Uint8Array<ArrayBuffer>>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this.#incoming.delete(incomingId)
+        reject(new Error('the runtime did not answer in time'))
+      }, DEFAULT_RPC_TIMEOUT_MS)
+      this.#incoming.set(incomingId, { resolve, reject, timer })
+      this.#post({ v: HOST_RUNTIME_PROTOCOL_VERSION, event: 'app.incoming', protocol, incomingId, from, body })
+    })
+  }
+}
