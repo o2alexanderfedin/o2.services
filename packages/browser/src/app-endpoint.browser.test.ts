@@ -194,6 +194,7 @@ describe('47-GAPS B10 - BrowserNode.releaseAppEndpoint', () => {
   it('[B10] after a release a peer request fails send-failed, and the same id reopens and serves', async () => {
     const sender = await startPeer({ role: 'plain' })
     const tab = await startTab('release', { allowPrivateAddrs: true })
+    const attachedBefore = tab.transport.limits.attached
     const first = await serveSizes(tab)
     await tab.dial(sender.addr)
     const ask = (bytes: number): Promise<LaneRequestOutcome> =>
@@ -202,6 +203,8 @@ describe('47-GAPS B10 - BrowserNode.releaseAppEndpoint', () => {
 
     await tab.releaseAppEndpoint(APP)
     expect(tab.libp2p.getProtocols()).not.toContain(APP)
+    // The app transport stopped and left the limits it shared with the fabric's.
+    expect(tab.transport.limits.attached).toBe(attachedBefore)
     const startedAt = Date.now()
     // A protocol-not-supported answer: the tab no longer offers the id at negotiation.
     expect(await ask(9)).toEqual({ answered: false, kind: 'send-failed' })

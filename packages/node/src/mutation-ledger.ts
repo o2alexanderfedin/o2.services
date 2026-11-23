@@ -4425,8 +4425,10 @@ export const MUTATIONS: readonly Mutation[] = [
   //
   // Each was planted and watched red at real nodes, restored by the surgical inverse and
   // checked with `cmp`. The same plants on `browser-node.ts` and on `host-runtime.ts` were
-  // read in the browser lane too (9, 3 and 3 of 21 red on chromium, firefox and webkit); that
-  // lane is not a `MutationLane`, so those readings are recorded in 47-GAPS.md, row B10.
+  // read in the browser lane too: AR1 9 of 21 red, AR2 3 of 21, AR3 3 of 21, AR4 3 of 21, AR5
+  // not run there, each count summed over chromium, firefox and webkit. That lane is not a
+  // `MutationLane`, so those readings are recorded in 47-GAPS.md, row B10. AR4 and AR5 split
+  // AR1's two lines, because `Libp2pTransport.stop()` also unhandles the id.
   {
     id: 'AR1',
     why:
@@ -4484,6 +4486,40 @@ export const MUTATIONS: readonly Mutation[] = [
     // stayed green under this plant: its reply leaves before the unhandle resolves, so this
     // case alone carries the order.
     signature: 'a release sends the reply to a request in flight',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
+  {
+    id: 'AR4',
+    why:
+      'B10, the app transport leaves the shared limits. A release that unhandles and closes but ' +
+      'never stops the transport looks complete, since the id is gone and a reopen works, yet ' +
+      'every release leaves one more attachment on the limits the fabric shares, so the last ' +
+      'transport to leave never clears the gates and the inbound backlog keyed on peer ids.',
+    file: 'packages/node/src/fabric-node.ts',
+    find: '        rpc.close()\n        await entry.transport?.stop().catch(() => {})\n',
+    replace: '        rpc.close()\n',
+    caughtBy: ['packages/node/src/app-endpoint.node.test.ts'],
+    // Observed: EXIT=1, `Tests  1 failed | 17 passed (18)`, `AssertionError: expected 3 to be 2
+    // // Object.is equality`. Green before the limits assertion was added (18 of 18).
+    signature: 'after a release a peer dialing the id fails send-failed at once',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
+  {
+    id: 'AR5',
+    why:
+      'B10, the id stops being offered before the drain waits. Without the explicit unhandle the ' +
+      'id is unhandled only when the transport stops, after the drain, so for the whole bound ' +
+      'new peers still negotiate an id that is going away, and a reply that was about to be sent ' +
+      'is answered with the refusal instead.',
+    file: 'packages/node/src/fabric-node.ts',
+    find: '        await this.libp2p.unhandle(protocol).catch(() => {})\n',
+    replace: '',
+    caughtBy: ['packages/node/src/app-endpoint.node.test.ts'],
+    // Observed: EXIT=1, `Tests  1 failed | 17 passed (18)`, `AssertionError: expected { Object
+    // (error) } to deeply equal { answered: 'slow' }`.
+    signature: 'answers one past its bound and one that arrives meanwhile by name',
     signatureSource: 'test-title',
     project: 'node',
   },

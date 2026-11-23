@@ -144,10 +144,11 @@ export const O2_RPC_PROTOCOL_V1 = '/o2/rpc/1.0.0'
 export type AppProtocolRefusal = 'reserved-for-the-fabric' | 'already-open' | 'still-opening'
 
 /**
- * APP-01 - the refusal `openAppEndpoint` raises, carrying the id it refused.
+ * APP-01 - the refusal `openAppEndpoint` raises, carrying the id it refused, and the one
+ * `releaseAppEndpoint` raises (`'still-opening'`, 47-GAPS B10).
  *
- * Raised before anything is registered with libp2p, so a refused id leaves the node exactly
- * as it was. Declared here, beside {@link O2_RPC_PROTOCOL}, because the prefix it protects is
+ * Raised before anything is registered with libp2p or released, so a refused id leaves the
+ * node exactly as it was. Declared here, beside {@link O2_RPC_PROTOCOL}, because the prefix it protects is
  * this file's, and both node factories raise the same class.
  */
 export class AppProtocolRefusedError extends Error {

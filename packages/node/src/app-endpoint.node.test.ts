@@ -459,6 +459,7 @@ describe('47-GAPS B10 - FabricNode.releaseAppEndpoint', () => {
   it('[B10] after a release a peer dialing the id fails send-failed at once, and the same id reopens and serves', async () => {
     const [a, b] = await Promise.all([startNode('a'), startNode('b')])
     await b.dial(a.multiaddrs[0]!)
+    const attachedBefore = a.transport.limits.attached
     const first = await a.openAppEndpoint(APP)
     first.serve(async (_from, body) => ({ first: body }))
     const asking = await b.openAppEndpoint(APP)
@@ -473,6 +474,9 @@ describe('47-GAPS B10 - FabricNode.releaseAppEndpoint', () => {
 
     await a.releaseAppEndpoint(APP)
     expect(a.libp2p.getProtocols()).not.toContain(APP)
+    // The app transport stopped and left the shared limits: '/still/opening/1.0.0' is the
+    // only app transport still attached beside the fabric's.
+    expect(a.transport.limits.attached).toBe(attachedBefore + 1)
     const startedAt = Date.now()
     const refused = await failureOf(asking.request(a.peerId, 2))
     const refusedMs = Date.now() - startedAt

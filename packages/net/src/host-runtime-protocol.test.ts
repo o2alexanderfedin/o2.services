@@ -549,7 +549,8 @@ describe('APP-02 - app requests through the host, over an in-process network (o2
     h.runtimePort.close()
     expect(await asked).toEqual({ error: 'the host runtime closed' })
     expect(Date.now() - startedAt).toBeLessThan(2_000)
-    // The endpoint stays, refusing by name (47-GAPS B10).
+    // The fake node's release is a no-op, so the endpoint stays and the closed host's handler
+    // refuses by name. A real node releases the id (47-GAPS B10, `host-runtime.node.test.ts`).
     expect(await remote.request('host', new Uint8Array([10]))).toEqual({ error: 'the host runtime closed' })
   })
 })
