@@ -303,6 +303,20 @@ describe('47-GAPS B10 - BrowserNode.releaseAppEndpoint', () => {
  * sent before the transport stops, and a release that races the stop is joined.
  */
 describe('47-GAPS B11 - BrowserNode.stop drains its app endpoints', () => {
+  it('[47-REVIEW WR-03] a task that reaches the signing executor after stop began is refused by name, on the tab tier', async () => {
+    const tab = await startTab('stop-refuses-work')
+    const { CID } = await import('multiformats/cid')
+    const cid = CID.parse('bafyreidykglsfhoixmivffc5uwhcgshx4j465xwqntbmu43nb2dzqwfvae')
+    const task = { moduleCid: cid, inputCid: cid, partitionIndex: 0, partitionCount: 1, label: 'public' as const }
+    const stoppingText = `stopping: ${tab.peerId} is stopping and takes no new work`
+    // The control: before stop, the same task reaches the stack (and fails for its own reason).
+    const before = await tab.signingExecutor.execute(task)
+    expect(before.ok === false && before.reason).not.toBe(stoppingText)
+    const stopping = tab.stop()
+    expect(await tab.signingExecutor.execute(task)).toStrictEqual({ ok: false, reason: stoppingText })
+    await stopping
+  }, 90_000)
+
   it('[B11c] stop sends the reply to an app request in flight, and answers one still running past its bound by name', async () => {
     const sender = await startPeer({ role: 'plain' })
     const tab = await startTab('stop-drain', { allowPrivateAddrs: true })

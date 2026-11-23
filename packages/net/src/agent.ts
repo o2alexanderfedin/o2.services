@@ -294,6 +294,38 @@ export function pausedRefusal(nodeId: string): string {
 }
 
 /**
+ * 47-REVIEW WR-03 - the reason a node gives for work that arrives after its `stop()` began.
+ *
+ * `stopping: ` beside `paused: `, and not the same word: a paused node is coming back, a
+ * stopping one is not, and a requestor reads the two differently. It names the node, for the
+ * reason {@link pausedRefusal} does.
+ */
+export function stoppingRefusal(nodeId: string): string {
+  return `stopping: ${nodeId} is stopping and takes no new work`
+}
+
+/**
+ * 47-REVIEW WR-03 - wrap `inner` so a task that arrives once `live()` reads false is refused by
+ * name, at once, and runs nothing.
+ *
+ * A node's `stop()` drains its app endpoints for up to a second and only then closes the fabric
+ * endpoint and terminates its tasks. Without this an `exec` taken inside that window started,
+ * could fetch, and had its reply dropped by the close, so the requestor waited out its whole
+ * timeout. Refused here, the reply is sent while the endpoint is still open. Both factories
+ * compose it directly inside the signing layer, so `exec` and `commit` pass it. A `combine`
+ * runs no executor and is not gated here; it runs in-process and touches no network.
+ */
+export function refusesWhileStopping(inner: Executor, live: () => boolean): Executor {
+  return {
+    nodeId: inner.nodeId,
+    execute(task) {
+      if (!live()) return Promise.resolve({ ok: false, reason: stoppingRefusal(inner.nodeId) })
+      return inner.execute(task)
+    },
+  }
+}
+
+/**
  * The reason a node whose pause control is **broken** gives — SCHED-03's third answer.
  *
  * {@link AgentOptions.paused} is `(() => boolean) | 'never-pauses'`, and the required

@@ -163,6 +163,7 @@ import {
   encodeRequest,
   enrolOverRpc,
   parseResponse,
+  refusesWhileStopping,
   serveAgent,
   withholdingFrom,
 } from '@o2/net'
@@ -1999,7 +2000,7 @@ export class FabricNode {
    * and one whose open finishes meanwhile stops its own transport and is refused, so a stopping
    * node never hands out an endpoint it is about to tear down.
    */
-  #stopping = false
+  readonly #lifecycle: { stopping: boolean }
   /**
    * The libp2p datastore this node created in its own directory, or `null` when it has none or
    * was handed one. {@link stop} closes it last (47-GAPS A14): see `FsDatastore.close`.
@@ -2038,6 +2039,7 @@ export class FabricNode {
     declinedReach: readonly string[]
     appReach: AppReach
     ownDatastore: FsDatastore | null
+    lifecycle: { stopping: boolean }
   }) {
     this.libp2p = parts.libp2p
     this.transport = parts.transport
@@ -2070,6 +2072,7 @@ export class FabricNode {
     this.#sovereignCids = parts.sovereignCids
     this.#startLedger = parts.startLedger
     this.#ownDatastore = parts.ownDatastore
+    this.#lifecycle = parts.lifecycle
   }
 
   /**
@@ -2949,6 +2952,11 @@ export class FabricNode {
     // records publish `network-reach` exactly when this is not `null`.
     const reach = options.reachGrants
     const anchors = options.trustAnchors
+    // 47-REVIEW WR-03: the one cell `stop()` sets, read by the exec refusal, the task fetch
+    // sessions and the app sessions alike, so the three cannot disagree about whether the
+    // node is stopping. Here rather than on the instance: the executor stack is composed in
+    // this factory, before the instance exists.
+    const lifecycle = { stopping: false }
     //
     // One condition per line, so the mutation ledger (FR1) can plant the certificate condition
     // on a line that does not name the provenance opt-out, which `trust-anchors.node.test.ts`
@@ -3175,6 +3183,7 @@ export class FabricNode {
                 sessions: fetchSessions,
                 now: () => Date.now(),
                 log: writeReach,
+                live: () => !lifecycle.stopping,
               }),
               {
                 resolver,
@@ -3340,7 +3349,9 @@ export class FabricNode {
     // reaching a node's executor in-process gets the unsigned outcome. That is the
     // truthful reading: nothing left the node, and a node's signed statement to itself
     // establishes nothing it did not already hold.
-    const signing = attestResults(executor, attestor)
+    // 47-REVIEW WR-03: directly inside the signing layer, so an `exec` or `commit` taken after
+    // `stop()` began is refused by name at once and its reply leaves before the endpoint closes.
+    const signing = attestResults(refusesWhileStopping(executor, () => !lifecycle.stopping), attestor)
 
     // BROW-02 — this node's own serve-side ledger, holding this node's own row.
     //
@@ -3461,6 +3472,7 @@ export class FabricNode {
         log: writeReach,
       },
       ownDatastore,
+      lifecycle,
     })
 
     // Unconditional, and that is the point: there is no construction path through
@@ -4018,7 +4030,7 @@ export class FabricNode {
       nodeId: this.peerId,
       now: () => Date.now(),
       log: reach.log,
-      live: () => !this.#stopping,
+      live: () => !this.#lifecycle.stopping,
     })
   }
 
@@ -4088,7 +4100,7 @@ export class FabricNode {
   async openAppEndpoint(protocol: string, options: { readonly timeoutMs?: number } = {}): Promise<RpcEndpoint> {
     if (protocol.startsWith('/o2/')) throw new AppProtocolRefusedError(protocol, 'reserved-for-the-fabric')
     if (this.#apps.has(protocol)) throw new AppProtocolRefusedError(protocol, 'already-open')
-    if (this.#stopping) throw new Error(`the node is stopping, so no app endpoint opens on ${protocol}`)
+    if (this.#lifecycle.stopping) throw new Error(`the node is stopping, so no app endpoint opens on ${protocol}`)
     const entry: {
       rpc: RpcEndpoint | null
       transport: Libp2pTransport | null
@@ -4109,7 +4121,7 @@ export class FabricNode {
       })
       entry.transport = transport
       // 47-GAPS B11: `stop` began while the transport started. The catch below stops it.
-      if (this.#stopping) throw new Error(`the node is stopping, so no app endpoint opens on ${protocol}`)
+      if (this.#lifecycle.stopping) throw new Error(`the node is stopping, so no app endpoint opens on ${protocol}`)
       const admitted = admittedOnly(
         transport,
         (peer) => this.#verifier.admitsInbound(peer),
@@ -4196,9 +4208,11 @@ export class FabricNode {
     // running past APP_STOP_DRAIN_WITHIN_MS is answered by name. Closing at once dropped those
     // replies. A release already running is joined, with the bound its caller gave it, so
     // `stop` resolves only after it has. An id still opening has no endpoint to drain; its open
-    // sees `#stopping`, stops its own transport and is refused. The fabric endpoint stays open
+    // sees the stopping cell, stops its own transport and is refused. The fabric endpoint stays open
     // and answering for the length of the drain.
-    this.#stopping = true
+    // 47-REVIEW WR-03: it still answers, but new work is refused by name (`refusesWhileStopping`
+    // in the executor stack), and a running task's fetch sessions send nothing more.
+    this.#lifecycle.stopping = true
     await Promise.all(
       [...this.#apps].map(async ([protocol, app]) => {
         if (app.rpc === null) return

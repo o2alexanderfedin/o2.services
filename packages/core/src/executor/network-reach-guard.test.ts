@@ -207,7 +207,7 @@ describe('CAP-02 - the grant adapter', () => {
     readonly scopes: ReachScope[]
   }
 
-  function build(chains: readonly (readonly Delegation[])[], offered = true): Built {
+  function build(chains: readonly (readonly Delegation[])[], offered = true, live: () => boolean = () => true): Built {
     const sessions = new FetchSessions()
     const inner = watchedWith(sessions)
     const log: ReachLogEntry[] = []
@@ -229,6 +229,7 @@ describe('CAP-02 - the grant adapter', () => {
       sessions,
       now: () => NOW,
       log: (entry) => log.push(entry),
+      live,
     })
     return { adapter, inner, sessions, log, scopes }
   }
@@ -260,6 +261,52 @@ describe('CAP-02 - the grant adapter', () => {
     ])
   })
 
+  it('[47-REVIEW WR-03] a task session sends nothing once the node is stopping, with the one not-granted text', async () => {
+    let stopping = false
+    const sessions = new FetchSessions()
+    const scopes: ReachScope[] = []
+    const log: ReachLogEntry[] = []
+    const steps: unknown[] = []
+    const adapter = grantNetworkReach(
+      {
+        nodeId: 'w0',
+        async execute(task: Task): Promise<ExecutionOutcome> {
+          const request = { url: 'https://a.example.com/', method: 'GET', headers: {}, body: new Uint8Array() }
+          // The control: live, the fetch reaches the fetcher.
+          steps.push(await sessions.get(task)?.fetch(request))
+          // The operator asks the node to stop while the task is still running.
+          stopping = true
+          steps.push(await sessions.get(task)?.fetch(request))
+          return { ok: true, output: null, fuelUsed: 1, execMs: 0, hostCalls: 0, peakMemoryPages: 0, attestation: 'signed-by-nobody' }
+        },
+      },
+      {
+        offer: {
+          offered: true,
+          operatorKey: operator.pub,
+          chains: [[grantLink]],
+          fetcher: async (_request, scope) => {
+            scopes.push(scope)
+            return { kind: 'refused', reason: 'fetcher-under-test' }
+          },
+        },
+        nodeKey: node.pub,
+        nodeId: 'w0',
+        sessions,
+        now: () => NOW,
+        log: (entry) => log.push(entry),
+        live: () => !stopping,
+      },
+    )
+    await adapter.execute(declaringTask('public'))
+    expect(steps).toEqual([
+      { kind: 'refused', reason: 'fetcher-under-test' },
+      { kind: 'refused', reason: 'network reach not granted on w0' },
+    ])
+    expect(scopes).toHaveLength(1)
+    expect(log.map((entry) => entry.detail)).toContain(`reach refused module=${MODULE_CID.toString()} node=w0: the node is stopping`)
+  })
+
   it('[probe CAP-02/concurrency] two dispatches of one task each open and close their own session', async () => {
     const { adapter, inner, sessions } = build([[grantLink]])
     const task = declaringTask('public')
@@ -286,6 +333,7 @@ describe('CAP-02 - the grant adapter', () => {
         nodeKey: node.pub,
         nodeId: 'w0',
         sessions,
+        live: () => true,
         now: () => NOW,
         log: () => {},
       },

@@ -614,6 +614,40 @@ describe('47-GAPS B11 - FabricNode.stop drains its app endpoints', () => {
     await stopping
   }, 60_000)
 
+  it('[47-REVIEW WR-03] an exec that arrives while stop drains is refused by name at once, and runs nothing', async () => {
+    const [a, b] = await Promise.all([startNode('a'), startNode('b')])
+    await b.dial(a.multiaddrs[0]!)
+    // The control: before stop, the same exec runs and succeeds.
+    expect(await fabricExec(b, a)).toBe(true)
+    const served = await a.openAppEndpoint(APP)
+    let reached = 0
+    served.serve(() => {
+      reached += 1
+      return new Promise<CanonicalValue>(() => {})
+    })
+    const asking = await b.openAppEndpoint(APP)
+    void asking.request(a.peerId, 'stuck').catch(() => {})
+    await until(() => reached === 1, 10_000, 'the request to reach the handler')
+
+    const stopping = a.stop()
+    await until(() => !a.libp2p.getProtocols().includes(APP), 10_000, 'the id to be unhandled')
+    const input = encodeCanonical({ shard: 'during-the-stop-drain' })
+    if (!input.ok) throw new Error('fixture input does not encode')
+    const moduleCid = await b.store.put(MODULE_ECHOES_INPUT)
+    const inputCid = await b.store.put(input.bytes)
+    const askedAt = Date.now()
+    const reply = parseResponse(
+      await b.rpc.request(
+        a.peerId,
+        encodeRequest({ kind: 'exec', task: { moduleCid, inputCid, partitionIndex: 0, partitionCount: 1, label: 'public' } }),
+      ),
+    )
+    const askedMs = Date.now() - askedAt
+    console.info(`47-REVIEW WR-03 exec during the stop drain: ${JSON.stringify(reply)} in ${askedMs} ms`)
+    expect(reply).toStrictEqual({ kind: 'exec', outcome: { ok: false, reason: `stopping: ${a.peerId} is stopping and takes no new work` } })
+    await stopping
+  }, 60_000)
+
   it('[B11b] a frame on a stream negotiated before a release, read after the release ended, is dropped unanswered', async () => {
     const [a, b] = await Promise.all([startNode('a'), startNode('b')])
     await b.dial(a.multiaddrs[0]!)

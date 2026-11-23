@@ -225,6 +225,12 @@ export interface GrantNetworkReachOptions {
   readonly now: () => number
   /** The operator's reach log. */
   readonly log: (entry: ReachLogEntry) => void
+  /**
+   * 47-REVIEW WR-03: whether the node still sends fetches, read at every request of a task's
+   * session, as an app session reads it. Once the node is stopping a guest's fetch is refused
+   * with the one not-granted text (47-GAPS B12), and the operator's log says why.
+   */
+  readonly live: () => boolean
 }
 
 /** The requestor's reason. A not-granted refusal reads exactly as the fetch service's does. */
@@ -292,7 +298,16 @@ export function grantNetworkReach(inner: Executor, options: GrantNetworkReachOpt
       })
       const fresh: Task = { ...task }
       const fetcher = offer.fetcher
-      options.sessions.open(fresh, { fetch: (request) => fetcher(request, scope) })
+      const live = options.live
+      options.sessions.open(fresh, {
+        fetch: async (request) => {
+          if (!live()) {
+            log({ at: now(), detail: printableAscii(`reach refused module=${moduleCid} node=${nodeId}: the node is stopping`) })
+            return { kind: 'refused', reason: `network reach not granted on ${printableAscii(nodeId)}` }
+          }
+          return fetcher(request, scope)
+        },
+      })
       try {
         return await inner.execute(fresh)
       } finally {

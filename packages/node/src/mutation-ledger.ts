@@ -1842,8 +1842,11 @@ export const MUTATIONS: readonly Mutation[] = [
       'textual for the reason `M28` records: a census cannot tell a composed wrapper from a ' +
       'decorative one, so the check is that the call survives comment-stripping in this exact file.',
     file: 'packages/node/src/fabric-node.ts',
-    find: 'const signing = attestResults(executor, attestor)',
-    replace: 'const signing = executor',
+    // `find` re-cut 2026-11-23 (47-REVIEW WR-03): the executor is now wrapped by
+    // `refusesWhileStopping` inside the signing layer; the plant still drops the signing layer.
+    // Re-observed: EXIT=1, `Tests  1 failed | 28 passed (29)`, this title. Restored; `cmp` 0.
+    find: 'const signing = attestResults(refusesWhileStopping(executor, () => !lifecycle.stopping), attestor)',
+    replace: 'const signing = refusesWhileStopping(executor, () => !lifecycle.stopping)',
     caughtBy: ['packages/node/src/trust-anchors.node.test.ts'],
     signature: 'packages/node/src/fabric-node.ts composes attestResults',
     signatureSource: 'rendered-at-runtime',
@@ -4836,9 +4839,11 @@ export const MUTATIONS: readonly Mutation[] = [
     file: 'packages/node/src/fabric-node.ts',
     find:
       '      // 47-GAPS B11: `stop` began while the transport started. The catch below stops it.\n' +
-      '      if (this.#stopping) throw new Error(`the node is stopping, so no app endpoint opens on ${protocol}`)\n',
+      '      if (this.#lifecycle.stopping) throw new Error(`the node is stopping, so no app endpoint opens on ${protocol}`)\n',
     replace: '      // 47-GAPS B11: `stop` began while the transport started. The catch below stops it.\n',
     caughtBy: ['packages/node/src/app-endpoint.node.test.ts'],
+    // `find` re-cut 2026-11-23 (47-REVIEW WR-03): `#stopping` became the shared lifecycle cell.
+    // Re-observed: EXIT=1, `Tests  1 failed | 15 passed (16)`, the B11d case. Restored; `cmp` 0.
     // Observed: EXIT=1, `Tests  1 failed | 12 passed (13)`, `expected null to be an instance of
     // Error`: the open resolved.
     signature: 'an open during stop is refused, and a release after stop is a no-op',
@@ -5277,7 +5282,9 @@ export const MUTATIONS: readonly Mutation[] = [
     id: 'AS4b',
     why: "AS4 on the tab tier: `BrowserNode.openReachSession` reads the tab's own stopping flag.",
     file: 'packages/browser/src/browser-node.ts',
-    find: "      live: () => !this.#stopping,",
+    // `find` re-cut 2026-11-23 (47-REVIEW WR-03): `#stopping` became the shared lifecycle cell.
+    // Re-observed: EXIT=1, `Tests  3 failed`, this title once per engine. Restored; `cmp` 0.
+    find: "      live: () => !this.#lifecycle.stopping,",
     replace: "      live: () => true,",
     caughtBy: ['packages/browser/src/host-runtime.browser.test.ts'],
     // Observed by hand 2026-11-22: EXIT=1, `Tests  3 failed | 12 passed (15)`, the stop case on each engine. Restored; `cmp` exit 0.
@@ -5606,6 +5613,67 @@ export const MUTATIONS: readonly Mutation[] = [
     signature: '[47-REVIEW WR-04] refuses a declaring job with a sovereign shard before placement, by name, and calls no executor',
     signatureSource: 'test-title',
     project: 'node',
+  },
+  {
+    id: 'WR03a',
+    why:
+      '47-REVIEW WR-03: during `stop()`\'s app drain the fabric endpoint still answers. Without ' +
+      'this refusal a new `exec` starts, may fetch, and its reply is dropped by the close that ' +
+      'follows, so the requestor waits out its whole timeout and re-dispatches work already done.',
+    file: 'packages/net/src/agent.ts',
+    find: '      if (!live()) return Promise.resolve({ ok: false, reason: stoppingRefusal(inner.nodeId) })',
+    replace: '      if (false as boolean) return Promise.resolve({ ok: false, reason: stoppingRefusal(inner.nodeId) })',
+    caughtBy: ['packages/node/src/app-endpoint.node.test.ts'],
+    // Observed by hand 2026-11-23: EXIT=1, `Tests  1 failed | 15 passed (16)`, `expected { kind:
+    // 'exec', …(1) } to strictly equal { kind: 'exec', …(1) }` (the exec ran and answered ok).
+    // Restored by the surgical inverse; `cmp` exit 0.
+    signature: '[47-REVIEW WR-03] an exec that arrives while stop drains is refused by name at once, and runs nothing',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
+  {
+    id: 'WR03b',
+    why:
+      '47-REVIEW WR-03: a task\'s fetch session outlives the operator\'s stop request. Unchecked, ' +
+      'a reaching task still running after `stop()` began goes on fetching from the network.',
+    file: 'packages/core/src/executor/reach-grant.ts',
+    find: '          if (!live()) {\n            log(',
+    replace: '          if (false as boolean) {\n            log(',
+    caughtBy: ['packages/core/src/executor/network-reach-guard.test.ts'],
+    // Observed by hand 2026-11-23: EXIT=1, `Tests  1 failed | 16 passed (17)`, `expected [ {
+    // kind: 'refused', …(1) }, …(1) ] to deeply equal [ … ]` (the second fetch reached the
+    // fetcher). Restored by the surgical inverse; `cmp` exit 0.
+    signature: '[47-REVIEW WR-03] a task session sends nothing once the node is stopping, with the one not-granted text',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
+  {
+    id: 'WR03c',
+    why:
+      '47-REVIEW WR-03: the Node tier\'s wiring. A thunk that never reads the stopping cell ' +
+      'composes the refusal and never fires it.',
+    file: 'packages/node/src/fabric-node.ts',
+    find: 'refusesWhileStopping(executor, () => !lifecycle.stopping)',
+    replace: 'refusesWhileStopping(executor, () => true)',
+    caughtBy: ['packages/node/src/app-endpoint.node.test.ts'],
+    // Observed by hand 2026-11-23: EXIT=1, `Tests  1 failed | 15 passed (16)`, `expected { kind:
+    // 'exec', …(1) } to strictly equal { kind: 'exec', …(1) }`. Restored; `cmp` exit 0.
+    signature: '[47-REVIEW WR-03] an exec that arrives while stop drains is refused by name at once, and runs nothing',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
+  {
+    id: 'WR03d',
+    why: "47-REVIEW WR-03: the tab tier's wiring, as WR03c is the Node tier's.",
+    file: 'packages/browser/src/browser-node.ts',
+    find: 'refusesWhileStopping(executor, () => !lifecycle.stopping)',
+    replace: 'refusesWhileStopping(executor, () => true)',
+    caughtBy: ['packages/browser/src/app-endpoint.browser.test.ts'],
+    // Observed by hand 2026-11-23 (`-t WR-03`): EXIT=1, `Tests  3 failed`, one per engine,
+    // `expected { ok: false, …(1) } to strictly equal { ok: false, …(1) }`. Restored; `cmp` 0.
+    signature: '[47-REVIEW WR-03] a task that reaches the signing executor after stop began is refused by name, on the tab tier',
+    signatureSource: 'test-title',
+    project: 'browser',
   },
   {
     id: 'CR01a',

@@ -49,6 +49,7 @@ export {
   declinedWhilePaused,
   pauseMisreported,
   pausedRefusal,
+  refusesWhileStopping,
   serveAgent,
 } from './agent.ts'
 export type {

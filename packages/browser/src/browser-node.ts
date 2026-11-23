@@ -139,6 +139,7 @@ import {
   // SCHED-03's refusal string, imported rather than composed a second time here: one
   // sentence a requestor reads, in one place, on `pausedRefusal`'s own discipline.
   pausedRefusal,
+  refusesWhileStopping,
   serveAgent,
   withholdingFrom,
 } from '@o2/net'
@@ -1780,6 +1781,7 @@ export class BrowserNode {
     fetchService: FetchService | null
     declinedReach: readonly string[]
     appReach: AppReach
+    lifecycle: { stopping: boolean }
   }) {
     this.libp2p = parts.libp2p
     this.transport = parts.transport
@@ -1810,6 +1812,7 @@ export class BrowserNode {
     this.#fetchService = parts.fetchService
     this.#declinedReach = parts.declinedReach
     this.#appReach = parts.appReach
+    this.#lifecycle = parts.lifecycle
   }
 
   /** CAP-04 - this tab's one fetch service, or `null`. The grant adapter fetches through it. */
@@ -1852,7 +1855,7 @@ export class BrowserNode {
       nodeId: this.peerId,
       now: () => Date.now(),
       log: reach.log,
-      live: () => !this.#stopping,
+      live: () => !this.#lifecycle.stopping,
     })
   }
 
@@ -1880,7 +1883,7 @@ export class BrowserNode {
    * and one whose open finishes meanwhile stops its own transport and is refused, so a stopping
    * node never hands out an endpoint it is about to tear down.
    */
-  #stopping = false
+  readonly #lifecycle: { stopping: boolean }
 
   readonly #relayFailures: readonly RelayDialFailure[]
 
@@ -2422,6 +2425,9 @@ export class BrowserNode {
     // declaring task by name. The closures read `fetchService`, `fetchSessions`, `writeReach`
     // and `nodeId`, declared below, and run only when `provenance` is applied.
     const anchors = options.trustAnchors
+    // 47-REVIEW WR-03: the one cell `stop()` sets, read by the exec refusal, the task fetch
+    // sessions and the app sessions alike (the long form is in `fabric-node.ts`).
+    const lifecycle = { stopping: false }
     // APP-02 / CAP-04 (47-19): one resolver for the tab, which provenance and
     // `openReachSession` both accept records with, as in `fabric-node.ts`. On a tab that runs
     // unsigned artifacts it pins no anchor, and the offer below is not made.
@@ -2444,6 +2450,7 @@ export class BrowserNode {
                 sessions: fetchSessions,
                 now: () => Date.now(),
                 log: writeReach,
+                live: () => !lifecycle.stopping,
               }),
               {
                 resolver,
@@ -2903,7 +2910,9 @@ export class BrowserNode {
     // added, and a tab holding no identity is unaffected — `attestResults` returns its
     // argument for one, so its self-replica stays unaccounted and its receipt stays the
     // named absence. See the field for the full account.
-    const signing = attestResults(executor, attestor)
+    // 47-REVIEW WR-03, as in `fabric-node.ts`: an `exec` or `commit` taken after `stop()` began
+    // is refused by name at once, and its reply leaves before the endpoint closes.
+    const signing = attestResults(refusesWhileStopping(executor, () => !lifecycle.stopping), attestor)
     // SCHED-06 — this tab's own admission control, handed to `serveAgent` below.
     //
     // **`dutyCycle: capGovernor` — and this reverses what this comment used to say.**
@@ -3122,6 +3131,7 @@ export class BrowserNode {
         nodeKey: audience,
         log: writeReach,
       },
+      lifecycle,
     })
     serveAgent({
       rpc,
@@ -3581,7 +3591,7 @@ export class BrowserNode {
   async openAppEndpoint(protocol: string, options: { readonly timeoutMs?: number } = {}): Promise<RpcEndpoint> {
     if (protocol.startsWith('/o2/')) throw new AppProtocolRefusedError(protocol, 'reserved-for-the-fabric')
     if (this.#apps.has(protocol)) throw new AppProtocolRefusedError(protocol, 'already-open')
-    if (this.#stopping) throw new Error(`the node is stopping, so no app endpoint opens on ${protocol}`)
+    if (this.#lifecycle.stopping) throw new Error(`the node is stopping, so no app endpoint opens on ${protocol}`)
     const entry: {
       rpc: RpcEndpoint | null
       transport: Libp2pTransport | null
@@ -3602,7 +3612,7 @@ export class BrowserNode {
       })
       entry.transport = transport
       // 47-GAPS B11: `stop` began while the transport started. The catch below stops it.
-      if (this.#stopping) throw new Error(`the node is stopping, so no app endpoint opens on ${protocol}`)
+      if (this.#lifecycle.stopping) throw new Error(`the node is stopping, so no app endpoint opens on ${protocol}`)
       const admitted = admittedOnly(
         transport,
         (peer) => this.#verifier.admitsInbound(peer),
@@ -3697,9 +3707,11 @@ export class BrowserNode {
     // running past APP_STOP_DRAIN_WITHIN_MS is answered by name. Closing at once dropped those
     // replies. A release already running is joined, with the bound its caller gave it, so
     // `stop` resolves only after it has. An id still opening has no endpoint to drain; its open
-    // sees `#stopping`, stops its own transport and is refused. The fabric endpoint stays open
+    // sees the stopping cell, stops its own transport and is refused. The fabric endpoint stays open
     // and answering for the length of the drain.
-    this.#stopping = true
+    // 47-REVIEW WR-03: it still answers, but new work is refused by name (`refusesWhileStopping`
+    // in the executor stack), and a running task's fetch sessions send nothing more.
+    this.#lifecycle.stopping = true
     await Promise.all(
       [...this.#apps].map(async ([protocol, app]) => {
         if (app.rpc === null) return
