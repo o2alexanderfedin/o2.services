@@ -1683,6 +1683,43 @@ describe('CAP-02 - success criterion 2 at a real FabricNode', () => {
     }, 60_000)
   }
 
+  it('[47-REVIEW WR-01] refuses on a node with no blockstoreDir as reach-not-offered (forgets-sovereignty), and advertises no reach', async () => {
+    // Everything else a granting node has: reach grants, a pinned anchor and a certificate. Its
+    // identity is ephemeral (no directory), so the chain names a key it does not hold; the offer
+    // is withheld before any chain is read, so the chain never decides this row.
+    const node = await FabricNode.start({
+      relayAdmission: 'admits-any-peer',
+      startReporting: 'reports-its-own-start',
+      listen: ['/ip4/127.0.0.1/tcp/0'],
+      trustAnchors: [publisherKey],
+      sovereignty: { ownerId: 'alice', ownerKey: OWNER_KEY, canExecuteSovereign: true },
+      enrollment: { userPrivateKey: USER_SEED, providerAddr: provider.multiaddrs[0] ?? '' },
+      reachGrants: {
+        operatorKey,
+        chains: [[publisherLink(OWNER_KEY, Date.now() + HOUR)]],
+        resolve: async () => [{ address: '127.0.0.1', family: 4 }],
+        addresses: { [REACH_HOST]: ['127.0.0.1'] },
+      },
+    })
+    running.push(node)
+    expect(node.sovereignCids).toBe('forgets-sovereignty-between-jobs')
+    expect(node.certificate).not.toBeNull()
+    expect(node.offersNetworkReach).toBe(false)
+    await submitter.dial(node.multiaddrs[0] ?? '')
+    const at: Shape = { node, targets: [], signatures: [] }
+    const task = await taskFor(node, MODULE_FETCHES_ONCE, [REACH_HOST])
+    const reading = await dispatch(at, task)
+    const reason = refusedBeforeEgress(at, reading)
+    expect(reason).toBe(
+      `network reach refused on ${node.peerId}: module ${task.moduleCid.toString()} declares network reach, ` +
+        'and this node does not offer it (forgets-sovereignty: it keeps no durable sovereign set, so it ' +
+        'cannot tell a sovereign input relabelled public): capability mismatch',
+    )
+    expect(reading.log).toEqual([
+      expect.stringContaining(`reach refused (reach-not-offered) module=${task.moduleCid.toString()} why=forgets-sovereignty`),
+    ])
+  }, 60_000)
+
   function reasonFor(why: (typeof NOT_OFFERED)[number]['why']): string {
     switch (why) {
       case 'unsigned-artifacts':

@@ -70,10 +70,13 @@ import { describeGuestFetchRefusal } from './guest-fetch.ts'
 
 /**
  * Why a node that verifies modules still cannot grant reach: it was given no reach grants,
- * it runs unsigned artifacts (so there is no verified record to grant from), or it holds no
- * certificate and so signs nothing a requestor could name it by. A capability mismatch, named.
+ * it runs unsigned artifacts (so there is no verified record to grant from), it holds no
+ * certificate and so signs nothing a requestor could name it by, or (47-REVIEW WR-01) it keeps
+ * no durable sovereign set, so it cannot refuse a sovereign input a requestor relabelled
+ * `public`, and a fetch would carry that input to a third-party host. A capability mismatch,
+ * named.
  */
-export type ReachNotOfferedWhy = 'no-reach-grants' | 'unsigned-artifacts' | 'holds-no-certificate'
+export type ReachNotOfferedWhy = 'no-reach-grants' | 'unsigned-artifacts' | 'holds-no-certificate' | 'forgets-sovereignty'
 
 /** Why a task was refused for the module's declared reach. */
 export type NetworkReachRefusal =
@@ -106,6 +109,7 @@ const NOT_OFFERED: Readonly<Record<ReachNotOfferedWhy, string>> = {
   'no-reach-grants': 'it was configured with no reach grants',
   'unsigned-artifacts': 'it runs unsigned artifacts, so it has no verified record to grant from',
   'holds-no-certificate': 'it holds no certificate, so a requestor could not name what it fetched',
+  'forgets-sovereignty': 'it keeps no durable sovereign set, so it cannot tell a sovereign input relabelled public',
 }
 
 /**

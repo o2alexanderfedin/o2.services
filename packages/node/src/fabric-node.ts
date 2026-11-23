@@ -2953,10 +2953,16 @@ export class FabricNode {
     // One condition per line, so the mutation ledger (FR1) can plant the certificate condition
     // on a line that does not name the provenance opt-out, which `trust-anchors.node.test.ts`
     // keeps out of every production file but the factories.
+    //
+    // 47-REVIEW WR-01: and only on a node that keeps the durable sovereign set. Without one the
+    // relabel check (`agent.ts`, a sovereign input dispatched as `public`) cannot run, so a
+    // granted fetch could carry the owner's bytes to a third-party host. The advertisement and
+    // the refusal below read this one value, so they cannot disagree (47-17's rule).
     const fetchService =
       reach !== undefined &&
       anchors !== 'runs-unsigned-artifacts' &&
-      certificate !== null
+      certificate !== null &&
+      sovereignCids !== 'forgets-sovereignty-between-jobs'
         ? new FetchService({
             egress,
             port: reach.port ?? createPinnedHttpsPort(),
@@ -3141,7 +3147,9 @@ export class FabricNode {
                 ? 'unsigned-artifacts'
                 : reach === undefined
                   ? 'no-reach-grants'
-                  : 'holds-no-certificate',
+                  : certificate === null
+                    ? 'holds-no-certificate'
+                    : 'forgets-sovereignty',
           }
         : {
             offered: true,

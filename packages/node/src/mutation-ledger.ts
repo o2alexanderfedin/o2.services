@@ -4628,8 +4628,11 @@ export const MUTATIONS: readonly Mutation[] = [
       'network-attested result from it would name nobody. Dropping the certificate condition builds ' +
       'the fetch service on an unenrolled node and lets it offer reach it cannot attest.',
     file: 'packages/node/src/fabric-node.ts',
-    find: '      certificate !== null\n        ? new FetchService({',
-    replace: '      true\n        ? new FetchService({',
+    // `find` re-cut 2026-11-23 (47-REVIEW WR-01): a fourth condition now follows the certificate
+    // line. Re-observed on the new cut: EXIT=1, `Tests  2 failed | 62 passed (64)`, this title
+    // with `expected true to be false`, plus the unenrolled not-offered row. Restored; `cmp` 0.
+    find: '      certificate !== null &&\n      sovereignCids',
+    replace: '      true &&\n      sovereignCids',
     caughtBy: ['packages/node/src/reach-fetch.node.test.ts'],
     // Observed: EXIT=1, `Tests  1 failed | 27 passed (28)`, `expected true to be false`. First
     // planted as the whole condition line; re-cut onto the certificate line alone because the
@@ -5503,6 +5506,23 @@ export const MUTATIONS: readonly Mutation[] = [
     signature:
       'never reports a job complete while a sovereign owner reads missing, when a node without CAP-01 answers a declaring sovereign shard (47-GAPS B18)',
     signatureSource: 'test-title',
+  },
+  {
+    id: 'WR01a',
+    why:
+      '47-REVIEW WR-01: a node with no durable sovereign set cannot refuse a sovereign input a ' +
+      'requestor relabelled `public`. Offering reach there lets a granted fetch carry the owner\'s ' +
+      'bytes to a third-party host, with no hold registered for the egress scan to match.',
+    file: 'packages/node/src/fabric-node.ts',
+    find: "      sovereignCids !== 'forgets-sovereignty-between-jobs'\n        ? new FetchService({",
+    replace: '      true\n        ? new FetchService({',
+    caughtBy: ['packages/node/src/reach-fetch.node.test.ts'],
+    // Observed by hand 2026-11-23: EXIT=1, `Tests  1 failed | 63 passed (64)`, `expected true to
+    // be false` on `offersNetworkReach`. Restored by the surgical inverse; `cmp` exit 0.
+    signature:
+      '[47-REVIEW WR-01] refuses on a node with no blockstoreDir as reach-not-offered (forgets-sovereignty), and advertises no reach',
+    signatureSource: 'test-title',
+    project: 'node',
   },
   {
     id: 'CR01a',
