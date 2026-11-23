@@ -556,7 +556,7 @@ export interface FabricNodeOptions {
    * `trustAnchors` has none.
    *
    * Keys and chains reach a Node-tier node from a file, never from argv: a delegation chain
-   * on a command line is in every process listing. The flag that names the file is 47-18's.
+   * on a command line is in every process listing. `bin/agent.ts --reach-grants <path>` names the file (47-18).
    */
   readonly reachGrants?: ReachGrantsOption
   /**
