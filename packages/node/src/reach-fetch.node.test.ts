@@ -1433,8 +1433,11 @@ describe('CAP-02 - success criterion 2 at a real FabricNode', () => {
   const httpsEntries = (node: FabricNode): readonly { to: string; bytes: number }[] =>
     node.egress.manifest.entries.filter((entry) => entry.to.startsWith('https://'))
 
-  /** Send `task` to `at` over real RPC and read what changed. */
-  async function dispatch(at: Shape, task: Task): Promise<Reading> {
+  /**
+   * Send `task` to `at` and read what changed: over real RPC, or, for the one row the wire
+   * itself refuses (an unlabelled task), through `node.executor` in-process.
+   */
+  async function dispatch(at: Shape, task: Task, via: 'rpc' | 'executor' = 'rpc'): Promise<Reading> {
     const { node } = at
     const [requests, targets, fetches, log] = [
       server.requests.length,
@@ -1444,7 +1447,10 @@ describe('CAP-02 - success criterion 2 at a real FabricNode', () => {
     ]
     expect(log, 'the reach log is near its bound, so a delta would be misread').toBeLessThan(REACH_LOG_LIMIT - 4)
     const capability = task.label === 'sovereign' ? chainSupplierFor(node.peerId) : 'dispatches-unauthenticated'
-    const outcome = await new RemoteExecutor(node.peerId, submitter.rpc, capability).execute(task)
+    const outcome =
+      via === 'executor'
+        ? await node.executor.execute(task)
+        : await new RemoteExecutor(node.peerId, submitter.rpc, capability).execute(task)
     return {
       outcome,
       requests: server.requests.slice(requests),
@@ -1459,12 +1465,13 @@ describe('CAP-02 - success criterion 2 at a real FabricNode', () => {
    * carries none of the operator's policy. Returns the reason for the row's named assertion.
    */
   function refusedBeforeEgress(at: Shape, reading: Reading): string {
-    expect(reading.outcome.ok, 'a refusal row was answered').toBe(false)
-    if (reading.outcome.ok) return ''
-    const reason = reading.outcome.reason
+    // The target first, so a refusal that stopped refusing reads as the request that landed.
     expect(reading.requests, 'a request reached the hermetic server').toEqual([])
     expect(reading.targets, "the node's port was asked to connect").toEqual([])
     expect(reading.fetches, 'the manifest gained a fetch entry').toEqual([])
+    expect(reading.outcome.ok, 'a refusal row was answered').toBe(false)
+    if (reading.outcome.ok) return ''
+    const reason = reading.outcome.reason
     for (const host of GRANTED_HOSTS) expect(reason, `the requestor reads the granted host ${host}`).not.toContain(host)
     expect(reason).not.toContain(operatorKey)
     for (const signature of at.signatures) {
@@ -1506,4 +1513,164 @@ describe('CAP-02 - success criterion 2 at a real FabricNode', () => {
     expect(last).toContain(`module=${task.moduleCid.toString()}`)
     expect(last).toContain('no reach chain is configured on this node')
   }, 60_000)
+
+  it('refuses a node whose only delegation has expired: not-granted for the requestor, the expiry in the log', async () => {
+    const expiredAt = Date.now() - 60_000
+    const at = await shape('expired', 0xe6, {
+      grants: (nodeKey) => [[publisherLink(nodeKey, expiredAt)]],
+      anchors: 'pinned',
+      enrolled: true,
+    })
+    const task = await taskFor(at.node, MODULE_FETCHES_ONCE, [REACH_HOST])
+    const reading = await dispatch(at, task)
+    const reason = refusedBeforeEgress(at, reading)
+    expect(reason).toBe(`network reach not granted on ${at.node.peerId}`)
+    expect(reason).not.toContain(String(expiredAt))
+    expect(reading.log.length).toBe(1)
+    expect(reading.log[0]).toContain('reach refused (not-granted)')
+    expect(reading.log[0]).toContain(`chain 0: link 0 expired at ${expiredAt}`)
+  }, 60_000)
+
+  it('refuses a guest request to a host the module did not declare, naming that host and only that host', async () => {
+    const task = await taskFor(granting.node, FETCH_UNDECLARED, [REACH_HOST])
+    const reading = await dispatch(granting, task)
+    const reason = refusedBeforeEgress(granting, reading)
+    // The declaration is public, so naming the asked-for host tells the requestor nothing new.
+    expect(reason).toContain(`host-not-declared: ${UNDECLARED} is not among the hosts the module declares`)
+    // The grant was made over the declared host; the service refused the undeclared one.
+    expect(reading.log.some((line) => line.startsWith(`reach granted module=${task.moduleCid.toString()}`))).toBe(true)
+    expect(reading.log.find((line) => line.startsWith('fetch refused (host-not-declared)'))).toContain(`host=${UNDECLARED}`)
+  }, 60_000)
+
+  it('refuses a declared host the grant does not cover: not-granted for the requestor, the host and the delegation in the log', async () => {
+    const task = await taskFor(granting.node, FETCH_WILD, [`*${WILDCARD_SUFFIX}`])
+    const reading = await dispatch(granting, task)
+    const reason = refusedBeforeEgress(granting, reading)
+    expect(reason).toContain(`network reach not granted on ${granting.node.peerId}`)
+    expect(reason).not.toContain(WILD_ASKED)
+    // The effective set is the declared wildcard matched with the granted name: only that name.
+    expect(reading.log.find((line) => line.startsWith('reach granted'))).toContain(`hosts=${WILD_GRANTED}`)
+    const refused = reading.log.find((line) => line.startsWith('fetch refused (host-not-granted)')) ?? ''
+    expect(refused).toContain(`host=${WILD_ASKED}`)
+    expect(refused).toContain(`grant=chain 0 sig ${granting.signatures[0]?.slice(0, 16)}`)
+  }, 60_000)
+
+  it('refuses a guest request that is not HTTPS, by name', async () => {
+    const task = await taskFor(granting.node, FETCH_HTTP, [REACH_HOST])
+    const reading = await dispatch(granting, task)
+    const reason = refusedBeforeEgress(granting, reading)
+    expect(reason).toContain('not-https: this node fetches over HTTPS only')
+    expect(reading.log.find((line) => line.startsWith('fetch refused (not-https)'))).toContain('scheme=http:')
+  }, 60_000)
+
+  /**
+   * **Two readings, because the wire refuses this task first.** A task with no label is not a
+   * request at all on `/o2/rpc` (T-12-07: the label is not optional at the wire), so over RPC it
+   * is refused as malformed before any guard runs. The CAP-02 refusal by name is therefore read
+   * through `node.executor`, the composed executor the RPC handler calls: an in-process caller
+   * of a node is the only one that can hand it an unlabelled task.
+   */
+  it('refuses a task that carries no label: malformed at the wire, and not-public by name at the node, before the guest runs', async () => {
+    const task = await taskFor(granting.node, MODULE_FETCHES_ONCE, [REACH_HOST], 'absent')
+    expect('label' in task).toBe(false)
+    const overWire = refusedBeforeEgress(granting, await dispatch(granting, task))
+    expect(overWire).toBe(`remote error from ${granting.node.peerId}: malformed request`)
+
+    const reading = await dispatch(granting, task, 'executor')
+    const reason = refusedBeforeEgress(granting, reading)
+    expect(reason).toContain(`network reach refused on ${granting.node.peerId}`)
+    expect(reason).toContain('and the task is not labelled: network reach is granted only to a task labelled public')
+    expect(reading.log).toEqual([expect.stringContaining(`reach refused (not-public) module=${task.moduleCid.toString()} label=absent`)])
+  }, 60_000)
+
+  it("refuses a sovereign task whole by CAP-01's own text, unchanged, on a node cleared for the owner", async () => {
+    const task = await taskFor(granting.node, MODULE_FETCHES_ONCE, [REACH_HOST], 'sovereign')
+    const reading = await dispatch(granting, task)
+    const reason = refusedBeforeEgress(granting, reading)
+    expect(reason).toBe(
+      `network reach refused on ${granting.node.peerId}: module ${task.moduleCid.toString()} declares network reach ` +
+        '(wantsNetworkReach), and the task is labelled sovereign — a module that wants the internet cannot run against sovereign data',
+    )
+    expect(reason).not.toContain('sovereignty violation')
+    // CAP-01's guard sits outside the grant adapter and writes no reach log.
+    expect(reading.log).toEqual([])
+  }, 60_000)
+
+  /** The three shapes that cannot offer reach, each failing exactly one condition. */
+  const NOT_OFFERED = [
+    {
+      why: 'unsigned-artifacts',
+      title: 'a node that runs unsigned artifacts',
+      options: { grants: (nodeKey: PublicKeyHex) => [[publisherLink(nodeKey, Date.now() + HOUR)]], anchors: 'runs-unsigned-artifacts', enrolled: true },
+      seed: 0xe7,
+    },
+    {
+      why: 'holds-no-certificate',
+      title: 'an unenrolled node',
+      options: { grants: (nodeKey: PublicKeyHex) => [[publisherLink(nodeKey, Date.now() + HOUR)]], anchors: 'pinned', enrolled: false },
+      seed: 0xe8,
+    },
+    {
+      why: 'no-reach-grants',
+      title: 'a node without reach grants',
+      options: { grants: 'absent', anchors: 'pinned', enrolled: true },
+      seed: 0xe9,
+    },
+  ] as const satisfies readonly { why: string; title: string; options: ShapeOptions; seed: number }[]
+
+  const notOffered = new Map<string, Shape>()
+
+  for (const row of NOT_OFFERED) {
+    it(`refuses ${row.title} as reach-not-offered (${row.why}), by name, and its log reads why`, async () => {
+      const at = await shape(`not-offered-${row.why}`, row.seed, row.options)
+      notOffered.set(row.why, at)
+      // No fetch service exists on this shape, so the zero request count is structural here;
+      // the named reason and this reading carry the row.
+      expect(at.node.offersNetworkReach).toBe(false)
+      expect(at.node.certificate === null).toBe(row.why === 'holds-no-certificate')
+      const task = await taskFor(at.node, MODULE_FETCHES_ONCE, [REACH_HOST])
+      const reading = await dispatch(at, task)
+      const reason = refusedBeforeEgress(at, reading)
+      expect(reason).toBe(
+        `network reach refused on ${at.node.peerId}: module ${task.moduleCid.toString()} declares network reach, ` +
+          `and this node does not offer it (${row.why}: ${reasonFor(row.why)}): capability mismatch`,
+      )
+      expect(reading.log).toEqual([
+        expect.stringContaining(`reach refused (reach-not-offered) module=${task.moduleCid.toString()} why=${row.why}`),
+      ])
+    }, 60_000)
+  }
+
+  function reasonFor(why: (typeof NOT_OFFERED)[number]['why']): string {
+    switch (why) {
+      case 'unsigned-artifacts':
+        return 'it runs unsigned artifacts, so it has no verified record to grant from'
+      case 'holds-no-certificate':
+        return 'it holds no certificate, so a requestor could not name what it fetched'
+      case 'no-reach-grants':
+        return 'it was configured with no reach grants'
+    }
+  }
+
+  it('runs a module that declares nothing, unchanged, on every node shape in the matrix', async () => {
+    const shapes: [string, Shape | undefined][] = [
+      ['granting', granting],
+      ...[...notOffered.entries()],
+    ]
+    expect(shapes.map(([name]) => name)).toEqual(['granting', 'unsigned-artifacts', 'holds-no-certificate', 'no-reach-grants'])
+    const others = await Promise.all([
+      shape('quiet-no-delegation', 0xea, { grants: () => [], anchors: 'pinned', enrolled: true }),
+      shape('quiet-expired', 0xeb, { grants: (nodeKey) => [[publisherLink(nodeKey, Date.now() - 60_000)]], anchors: 'pinned', enrolled: true }),
+    ])
+    shapes.push(['no-delegation', others[0]], ['expired', others[1]])
+    for (const [name, at] of shapes) {
+      if (at === undefined) throw new Error(`the ${name} shape was not started by its row`)
+      const reading = await dispatch(at, await taskFor(at.node, MODULE_WRITES_PARTITION, null))
+      expect(reading.outcome.ok, `${name}: ${reading.outcome.ok ? '' : reading.outcome.reason}`).toBe(true)
+      if (!reading.outcome.ok) continue
+      expect(reading.outcome.output, name).toEqual({ p: new Uint8Array([0, 0, 0, 0]) })
+      expect(reading.requests, name).toEqual([])
+      expect(reading.log, name).toEqual([])
+    }
+  }, 120_000)
 })
