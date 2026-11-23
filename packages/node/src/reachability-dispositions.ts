@@ -578,7 +578,7 @@ export const HIDDEN_BY_DISPATCH: readonly HiddenCaller[] = [
     through: 'packages/core/src/executor/network-reach-guard.ts#execute',
     cause: 'port-member-dispatch',
     composedAt:
-      'fabric-node.ts:2934, browser-node.ts:2540 — `guardNetworkReach(provenance(abi))`',
+      'fabric-node.ts:3204, browser-node.ts:2774 — `guardNetworkReach(provenance(abi))`',
   },
   {
     // `wasi-executor.ts:752`, inside `WasiExecutor#execute`. A class member rather than an object

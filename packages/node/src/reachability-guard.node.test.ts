@@ -2881,9 +2881,10 @@ describe('WIRE-02 — every unreachable export is named by a register, in both d
 // `guardNetworkReach` is now composed into both `fabric-node.ts:2934` and
 // `browser-node.ts:2540` (`guardSovereignty(guardNetworkReach(provenance(abi)), sovereignty)`),
 // so both production sites import it and the traced graph reaches it through each factory's
-// own barrel. The entry above is left in place rather than deleted, matching this list's own
-// convention of recording a raise and its close as a pair rather than erasing the history of
-// why the number moved.
+// own barrel. (Those were the lines on 2026-09-23; on 2026-11-22, after 47-24, the same call
+// is at `fabric-node.ts:3204` and `browser-node.ts:2774`.) The entry above is left in place
+// rather than deleted, matching this list's own convention of recording a raise and its close
+// as a pair rather than erasing the history of why the number moved.
 //
 // 2026-09-29: 35 -> 36, raised by exactly one and named.
 // `packages/cloudflare/src/process-group.ts` starts a `wrangler dev` child in a process group
