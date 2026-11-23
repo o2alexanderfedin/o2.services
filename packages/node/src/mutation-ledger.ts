@@ -5033,6 +5033,18 @@ export const MUTATIONS: readonly Mutation[] = [
     signatureSource: 'test-title',
     project: 'browser',
   },
+  {
+    id: 'AS1b',
+    why: "AS1 on the tab tier, at the wiring: `BrowserNode.openReachSession` accepts an app record through the tab's own resolver. An accept that always succeeds decides a tab's grant from an unverified (or expired) record.",
+    file: 'packages/browser/src/browser-node.ts',
+    find: "        accept: (record, now) => resolver.accept(record, now),",
+    replace: "        accept: (record) => ({ ok: true, cid: record.cid }),",
+    caughtBy: ['packages/browser/src/host-runtime.browser.test.ts'],
+    // Observed by hand 2026-11-22: EXIT=1, `Tests  3 failed | 15 passed (18)`, the refusal case on each engine, `expected { ok: true, session: { …(1) } } to deeply equal { ok: false, …(2) }`. Restored; `cmp` exit 0.
+    signature: "opens no session for a record the tab must refuse: provenance, no declared reach, no covering chain, and an expired record",
+    signatureSource: 'test-title',
+    project: 'browser',
+  },
 ]
 
 /**

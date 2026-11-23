@@ -13,6 +13,10 @@
  * been accepted against a pinned anchor and its CID equals the task's. A grant is never
  * decided from an unverified record.
  *
+ * The one other path to a grant is {@link reachSessionForRecord} (47-19), for an app a host
+ * runtime runs: it has no task, so it calls the node's resolver itself (the instance provenance
+ * uses) and grants only from a record that resolver accepted. The rule is the same.
+ *
  * On a node that runs unsigned artifacts, `provenance` is not a guard at all, so there is no
  * verified record to grant from. That branch composes {@link refuseDeclaredReach} instead: a
  * declaring task is refused by name, and no grant code is reachable from it.

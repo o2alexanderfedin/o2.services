@@ -176,8 +176,9 @@ export { describeNetworkReachRefusal, guardNetworkReach } from './executor/netwo
 export type { NetworkReachRefusal } from './executor/network-reach-guard.ts'
 // CAP-02 (47-13): the grant decision, composed inside `guardModuleProvenance` by both factories.
 // `verifyReachGrant` and `describeNetworkReachRefusalForOperator` stay module exports: their
-// only production calls sit inside an adapter's `execute` member, which the reachability walk
-// does not follow, so a barrel line would name them unreached.
+// production calls sit inside an adapter's `execute` member, which the reachability walk does
+// not follow, and (47-19) inside `reachSessionForRecord`, which no entry point reaches, so a
+// barrel line would name them unreached.
 export { grantNetworkReach, refuseDeclaredReach } from './executor/reach-grant.ts'
 export type { ReachFetcher, ReachLogEntry, ReachOffer, ReachScope } from './executor/reach-grant.ts'
 // APP-02 / CAP-04 (47-19): the app-session path, called by both factories' `openReachSession`

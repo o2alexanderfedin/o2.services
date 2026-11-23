@@ -316,4 +316,27 @@ describe('APP-02 - the reference provider fetches through the node', () => {
     })
     expect(requests).toEqual([])
   }, 60_000)
+
+  it('opens no session for a record the tab must refuse: provenance, no declared reach, no covering chain, and an expired record', async () => {
+    const { node, requests } = await grantingTab('refusals')
+    const notGranted = `refused-by-node: network reach not granted on ${node.peerId}`
+    const appCid = await blockCid(APP_BYTES)
+    const base = { cid: appCid, version: 1, expiresAt: Date.now() + 3_600_000, wantsNetworkReach: true as const, wantedHosts: [REACH_HOST] }
+    // A key the tab does not pin: the tab's own resolver refuses it before any grant is read.
+    const stranger = signName(new Uint8Array(32).fill(0x63), { name: 'app02-stranger', ...base })
+    expect(node.openReachSession(stranger)).toEqual({ ok: false, refusal: 'provenance', reason: notGranted })
+    expect(node.reachLog.at(-1)).toContain('untrusted-signer')
+    const quiet = signName(PUBLISHER_PRIV, { name: 'app02-quiet', cid: appCid, version: 1, expiresAt: Date.now() + 3_600_000 })
+    expect(node.openReachSession(quiet)).toEqual({ ok: false, refusal: 'declares-no-reach', reason: notGranted })
+    // The chain names the app's CID by subject; another artifact of the same publisher is not covered.
+    const otherCid = await blockCid(new TextEncoder().encode('another artifact') as Uint8Array<ArrayBuffer>)
+    const uncovered = signName(PUBLISHER_PRIV, { name: 'app02-uncovered', ...base, cid: otherCid })
+    expect(node.openReachSession(uncovered)).toEqual({ ok: false, refusal: 'not-granted', reason: notGranted })
+    expect(node.reachLog.at(-1)).toContain(`names module ${appCid.toString()}, not ${otherCid.toString()}`)
+    // A record that has already expired is not one the resolver accepts.
+    const expired = signName(PUBLISHER_PRIV, { name: 'app02-expired', ...base, expiresAt: Date.now() - 1_000 })
+    expect(node.openReachSession(expired)).toEqual({ ok: false, refusal: 'provenance', reason: notGranted })
+    expect(node.reachLog.at(-1)).toContain('expired')
+    expect(requests).toEqual([])
+  }, 60_000)
 })
