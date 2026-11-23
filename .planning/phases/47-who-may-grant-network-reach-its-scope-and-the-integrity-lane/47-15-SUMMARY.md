@@ -13,11 +13,11 @@ provides:
 affects:
   - "CAP-04's owner decision (measure one replay on a native and on a Javy guest): both halves now have a recorded figure"
 actuals:
-  size_chars_over_4: 644  # added lines under packages/ over ff6a684d..f1b1f844 (35 lines, 2579 chars)
+  size_chars_over_4: 844  # added lines under packages/ over ff6a684d..6a9465e3 (48 lines, 3378 chars)
   tasks: 3
-  commits: 1  # one code (docblock) commit; this file's docs commit is not counted
+  commits: 2  # two docblock commits (f1b1f844, 6a9465e3); the SUMMARY's docs commits are not counted
 plan_head_before: ff6a684d
-plan_head_after: f1b1f844
+plan_head_after: 6a9465e3
 tech-stack:
   added: []
   patterns:
@@ -35,15 +35,17 @@ requirements-completed: []
 
 # Phase 47 Plan 15: One replay's cost on a Javy guest Summary
 
-**One replay of a minimal Javy guest costs at least 0.52 to 0.65 ms at the median and up to
-1.17 ms at p95 on this host. That is about 6.5x the in-tree `wasi-echo` fixture in the same
-run, and about 5x to 7.5x a native replay (0.087 to 0.105 ms, re-measured in the same
-session). This is a floor: a stock Javy module has no `o2` import, so it cannot fetch.**
+**One replay of a minimal Javy guest costs at least 0.57 to 0.87 ms at the median on this
+host, read cold in fresh processes (warm: 0.52 to 0.65 ms, p95 up to 1.17 ms). The task's
+first run pays a further one-off 7 to 12 ms on top of a 4 to 5 ms compile. A replay is about
+6.5x to 7.3x the in-tree `wasi-echo` fixture in the same run, and about 5x to 10x a native
+replay (0.087 to 0.105 ms, re-measured in the same session). This is a floor: a stock Javy
+module has no `o2` import, so it cannot fetch.**
 
 ## Performance
 
 - Started 2026-11-22 18:37, finished 2026-11-22 18:42 (host local time)
-- 3 tasks, 1 code commit, 1 file
+- 3 tasks, 2 code commits, 1 file
 
 ## Accomplishments
 
@@ -58,6 +60,10 @@ session). This is a floor: a stock Javy module has no `o2` import, so it cannot 
   official Javy release, with checksum verification. See "Supply chain" below.
 - **Task 3, `f1b1f844`.** This commit adds a dated section to `guest-fetch.ts`'s docblock.
   `grep -c "Javy"` gave 2 before and 11 after. Nothing was deleted from the native section.
+- **Cold reading, `6a9465e3`.** The first figure was warm only: 20 rounds were discarded, and
+  a task runs at most 17 (`MAX_FETCHES_PER_TASK` 16, plus the first run). The harness got a
+  `COLD=1` mode (no warm-up, 17 rounds, raw times). The docblock now records round 0 apart
+  from the replays. This commit changed the warm figures in no way.
 
 ## Supply chain
 
@@ -101,10 +107,27 @@ Built modules (`-J event-loop=y`):
 | Javy handler | 0.5679 / 0.9407 ms | 0.5241 / 0.8266 | 0.5978 / 0.9122 | 4.48 / 3.13 / 3.56 ms |
 | Javy handler, called | 0.6213 / 1.1722 ms | 0.5836 / 1.0937 | 0.6544 / 1.0415 | 4.82 / 3.54 / 3.15 ms |
 
-- `/usr/bin/time -p` over the harness: real 0.52 / 0.46 / 0.50, user 0.71 / 0.65 / 0.69,
+- `/usr/bin/time -p` over the warm harness: real 0.52 / 0.46 / 0.50, user 0.71 / 0.65 / 0.69,
   sys 0.23 / 0.19 / 0.22, so `(user+sys)/real` 1.81 / 1.83 / 1.82. EXIT=0 in each run,
   read directly.
 - `uptime` load averages were 23.8 to 25.2 (1 min) on 32 cores, before and after.
+
+### Cold: no warm-up, 17 rounds, 5 fresh processes per module
+
+`COLD=1 node replay.mjs <one module>`, one module per process. Round 0 is the task's first
+run. Rounds 1 to 16 are its replays on the same compiled Module.
+
+| module | compile | round 0 (first run) | median of rounds 1 to 16 |
+|---|---|---|---|
+| `wasi-echo` | 1.05 to 1.17 ms | 0.60 to 0.72 ms | 0.056 to 0.092 ms |
+| Javy handler | 4.27 to 5.12 ms | 7.22 to 9.17 ms | 0.572 to 0.763 ms |
+| Javy handler, called | 4.80 to 5.19 ms | 8.97 to 11.61 ms | 0.706 to 0.875 ms |
+
+`uptime` read 22.67 (1 min) before and after. These cold runs were not under
+`/usr/bin/time -p`, and their EXIT was not read, because the output went through a JSON
+formatter. Each run printed all 17 rounds, and the called build printed `{"ok":true}`.
+**Why round 0 is slow was not isolated.** Lazy compilation of the functions it first calls
+is the likely cause. That is not measured, and the docblock says so.
 
 ## Native figure, re-measured in the same session
 
@@ -120,12 +143,13 @@ not read. It printed "2 passed". The host-conditions reporter read load/core 0.7
 ("quiet"). These native figures are about 15 to 30% above 47-05's (0.0757 / 0.0823 ms).
 The machine load was about twice as high this time (about 25 against about 12).
 
-**The comparison.** The Javy floor divided by the native replay is 0.5241 / 0.1053 = 5.0x
-at the lowest and 0.6544 / 0.0869 = 7.5x at the highest. Compile is 3 to 5 ms for the
-1.36 MB module, because V8 compiles lazily. A task pays it once, not on every replay.
-47-RESEARCH.md assumption A1 (`ms-scale per replay`) holds roughly: the median is below
-1 ms and the p95 reaches about 1 ms. A JSPI fast path is not called for by this floor.
-That decision is the owner's.
+**The comparison.** The Javy replay floor divided by the native replay is
+0.5241 / 0.1053 = 5.0x at the lowest (warm) and 0.8746 / 0.0869 = 10.1x at the highest
+(cold). A task pays the compile (4 to 5 ms) and round 0's one-off 7 to 12 ms once, not on
+every replay. Against 47-RESEARCH.md assumption A1 (`ms-scale per replay`): each replay's
+median is below 1 ms and its p95 reaches about 1 ms. The first run is about 12 to 17 ms,
+compile included. Whether this calls for a JSPI fast path is the owner's decision. This
+plan does not make it.
 
 ## Deviations from Plan
 
@@ -146,6 +170,8 @@ That decision is the owner's.
   the figure is a floor. A real Javy replay also re-runs the handler's JS up to the fetch,
   and the executor's per-run setup. Neither is measured. This is the plan's stated scope,
   not a gap in it.
+- **The cold runs' EXIT was not read directly** (the output went through a formatter), and
+  they were not timed with `/usr/bin/time -p`. The warm runs' EXIT was 0 each time.
 - **The Javy floor and the native figure come from different harnesses** (bare shim
   against `WasmExecutor.execute`) and different processes, run back to back. They are not
   one interleaved run. The in-process comparison is against `wasi-echo`, and that one is
@@ -157,19 +183,21 @@ That decision is the owner's.
 
 ## Final node lane
 
-`/usr/bin/time -p npx vitest run --project node` at `f1b1f844`: **EXIT=0**, read directly.
-Test files 250 passed and 4 skipped (254). Tests 4202 passed and 38 skipped (4240).
-real 69.27, user 688.28, sys 158.14, so `(user+sys)/real` is 12.2. The host-conditions
-reporter read load/core 0.69 before and 1.69 after. `uptime` read 22.08 before and 54.07
-after. No spec went red, so nothing needed a re-run.
+`/usr/bin/time -p npx vitest run --project node` at `6a9465e3` (the final code commit):
+**EXIT=0**, read directly. Test files 250 passed and 4 skipped (254). Tests 4202 passed and
+38 skipped (4240). real 68.80, user 683.47, sys 157.69, so `(user+sys)/real` is 12.2. The
+host-conditions reporter read load/core 0.62 before and 1.74 after. `uptime` read 19.98
+before and 55.68 after. An earlier lane at `f1b1f844` also gave EXIT=0 with the same counts
+(real 69.27). No spec went red, so nothing needed a re-run.
 
 ## Self-Check: PASSED
 
-- `f1b1f844` is on the branch. `git show --stat` lists only
-  `packages/core/src/executor/guest-fetch.ts` (35 insertions).
+- `f1b1f844` and `6a9465e3` are on the branch. `git show --stat` lists only
+  `packages/core/src/executor/guest-fetch.ts` for each (35 insertions; 19 insertions and
+  6 deletions).
 - `npx vitest run --project node packages/core/src/executor/wasm.test.ts packages/node/src/vocabulary.node.test.ts`:
-  EXIT=0, 2 files, 91 tests.
-- `npm run typecheck`: EXIT=0, read directly.
+  EXIT=0, 2 files, 91 tests, after each code commit.
+- `npm run typecheck`: EXIT=0 after each code commit, read directly.
 - The pre-commit cheap guards passed (9 files, 471 tests). No `--no-verify` was used.
 - STATE.md, ROADMAP.md, REQUIREMENTS.md and config.json were not touched. No binary and no
   `.wasm` was added to the repository.
