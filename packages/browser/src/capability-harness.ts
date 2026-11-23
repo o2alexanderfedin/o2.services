@@ -38,7 +38,7 @@
 import { CID } from 'multiformats/cid'
 import { BrowserNode, enrolledIssuer } from './browser-node.ts'
 import { createTaskWorker } from './worker-factory.ts'
-import type { NodeSovereignty, PublicKeyHex } from '@o2/core'
+import type { Delegation, NodeSovereignty, PublicKeyHex } from '@o2/core'
 
 /** What {@link CapabilityHarness.start} is handed from the driving test. */
 export interface HarnessStartOptions {
@@ -110,6 +110,20 @@ export interface HarnessStartOptions {
   readonly identityProtection:
     | { readonly kind: 'passphrase'; readonly passphrase: string }
     | { readonly kind: 'writes-no-new-secret' }
+  /**
+   * CAP-02 - the operator's reach grants, passed straight through to
+   * `BrowserNodeOptions.reachGrants` (47-GAPS B7).
+   *
+   * A `Delegation` is strings, numbers and arrays, so the chains cross `page.evaluate` as they
+   * are. **No `port`**: a function cannot cross that boundary, so the tab keeps its default port,
+   * the page's own `fetch`, and a driving test that must keep a request on the machine routes
+   * the granted hosts in its `BrowserContext`. The demo's `TabApi.start` deliberately has no such
+   * field (47-18: the demo grants nothing), which is why a granting tab is started here.
+   */
+  readonly reachGrants?: {
+    readonly operatorKey: PublicKeyHex
+    readonly chains: readonly (readonly Delegation[])[]
+  }
 }
 
 /** The surface the driving test reaches through `page.evaluate`. */
@@ -225,6 +239,10 @@ export interface CapabilityHarness {
    * so requiring a started node would make it unable to read the state it exists for.
    */
   enrolledIssuer(blockstoreName: string): Promise<string | null>
+  /** `BrowserNode.offersNetworkReach`, read off the running node - CAP-04. */
+  offersNetworkReach(): boolean
+  /** `BrowserNode.reachLog`, read off the running node - CAP-02. */
+  reachLog(): string[]
   stop(): Promise<void>
 }
 
@@ -276,6 +294,9 @@ export function installCapabilityHarness(): void {
                 providerAddr: options.enrollment.providerAddr,
               },
             }),
+        ...(options.reachGrants === undefined
+          ? {}
+          : { reachGrants: { operatorKey: options.reachGrants.operatorKey, chains: options.reachGrants.chains } }),
         // The submitter listens on loopback, which libp2p refuses from a browser by
         // default. Correct for the public internet, wrong for a test fixture.
         allowPrivateAddrs: true,
@@ -349,6 +370,12 @@ export function installCapabilityHarness(): void {
     },
     async enrolledIssuer(blockstoreName: string): Promise<string | null> {
       return enrolledIssuer(blockstoreName)
+    },
+    offersNetworkReach(): boolean {
+      return running().offersNetworkReach
+    },
+    reachLog(): string[] {
+      return [...running().reachLog]
     },
     async stop(): Promise<void> {
       const started = node
