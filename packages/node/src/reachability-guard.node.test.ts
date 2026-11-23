@@ -1614,8 +1614,17 @@ interface OpenFinding {
  * bound at 125. Raised by exactly the one row added. The type-only lines beside it
  * (`ReachOffer`, `ReachSessionRefusal`, `ReachSessionResult`) are not callable and the guard did
  * not name them, and no 47-14 host-runtime row moved.
+ *
+ * ## LOWERED 126 -> 125 on 2026-11-22 (Phase 47, 47-GAPS B15) - one row deleted with its code
+ *
+ * `cloudflare/acceptWebSocket` was deleted from `websocket-connection.ts` and from
+ * `@o2/cloudflare`'s barrel as the superseded `socket.accept()` listener (orchestrator ruling
+ * under the owner's "garbage collect what is just a residue"). The deployed listener is
+ * `acceptInboundSocket`. The guard's first run over that tree named it as a stale row:
+ * `expected [ 'cloudflare/acceptWebSocket' ] to deeply equal []`, with the reported set at 125
+ * against registers at 126. Lowered by exactly the one row deleted; no other name moved.
  */
-const UNREACHABLE_CEILING = 126
+const UNREACHABLE_CEILING = 125
 
 const OPEN_FINDINGS: readonly OpenFinding[] = [
   {
@@ -2163,28 +2172,12 @@ const OPEN_FINDINGS: readonly OpenFinding[] = [
       'the same reason as `HostedNode` above: its caller is the deployed Worker and nothing ' +
       'deploys. Proved able to fail — five plants, one per requirement, each watched red: ' +
       'direction, the client address, the backpressure answer, the binaryType ordering, and ' +
-      'the send-side copy.',
-  },
-  {
-    key: 'cloudflare/acceptWebSocket',
-    declaredIn: 'packages/cloudflare/src/websocket-connection.ts',
-    callers: 'none',
-    reason:
-      'Sets `binaryType` on the REAL socket before accepting it and wires the frame handlers — ' +
-      'the whole listener in one call. It deliberately does NOT call the upgrader: ' +
-      '`upgradeInbound` must not be awaited before the 101 is returned, since no byte moves ' +
-      'until the response is sent, so awaiting deadlocks by construction. Keeping that at the ' +
-      "caller makes the ordering a visible decision. Same closing condition as the row above." +
-      ' **CORRECTED 2026-11-22 (Phase 47, plan 47-25): that closing condition is false.** A ' +
-      'deploy will not give this function a caller. The listener that landed is ' +
-      '`acceptInboundSocket` in `packages/cloudflare/src/hibernatable-socket.ts`, which ' +
-      "`BootstrapObject` calls and which takes `state.acceptWebSocket` through " +
-      '`HibernatableSockets.adopt`, never `socket.accept()`; that file records the ' +
-      '`socket.accept()` path being aborted after six idle minutes. So this function is the ' +
-      'superseded path, and its only callers are 8 of the 12 cases of ' +
-      '`websocket-connection.test.ts`, which drive `CloudflareWebSocketConnection` through its ' +
-      '`connect()` helper. Whether to delete it and re-drive ' +
-      'those cases is routed to the owner as 47-GAPS B15, because the fix is outside the register.',
+      'the send-side copy.' +
+      ' **CORRECTED 2026-11-22 (Phase 47, 47-GAPS B15): four of those five plants still have a ' +
+      'case; the binaryType-ordering one does not.** Its subject was `acceptWebSocket`, the ' +
+      'superseded `socket.accept()` listener, which was deleted with its row. The class is now ' +
+      'constructed only by `HibernatableSockets.adopt`, and `websocket-connection.test.ts` builds ' +
+      'it the same way. Its closing condition (a deploy) is unchanged.',
   },
   {
     key: 'cloudflare/remoteAddrFromRequest',

@@ -13,7 +13,6 @@ import {
   CLIENT_ADDRESS_HEADER,
   CloudflareWebSocketConnection,
   MissingClientAddressError,
-  acceptWebSocket,
   remoteAddrFromRequest,
 } from './websocket-connection.ts'
 import type { CloudflareWebSocket } from './websocket-connection.ts'
@@ -31,16 +30,11 @@ import type { CloudflareWebSocket } from './websocket-connection.ts'
  */
 class FakeCloudflareWebSocket implements CloudflareWebSocket {
   binaryType = 'blob'
-  accepted = 0
-  /** `binaryType` as it stood at the moment `accept()` was called — see the ordering case. */
-  binaryTypeAtAccept: string | null = null
   readonly sent: ArrayBuffer[] = []
   readonly closes: { code?: number | undefined; reason?: string | undefined }[] = []
-  readonly #listeners = new Map<string, (event: unknown) => void>()
 
   accept(): void {
-    this.accepted += 1
-    this.binaryTypeAtAccept = this.binaryType
+    throw new Error('the connection must never accept a socket; acceptance is the caller\'s')
   }
 
   send(data: ArrayBuffer): void {
@@ -51,21 +45,27 @@ class FakeCloudflareWebSocket implements CloudflareWebSocket {
     this.closes.push({ code, reason })
   }
 
-  addEventListener(type: string, listener: (event: unknown) => void): void {
-    this.#listeners.set(type, listener)
-  }
-
-  /** Deliver a frame the way the platform would. */
-  emit(type: string, event: unknown): void {
-    this.#listeners.get(type)?.(event)
+  addEventListener(): void {
+    throw new Error('the connection must never register a listener; frames are routed to it')
   }
 }
 
+/**
+ * A connection built the way the live path builds it: `HibernatableSockets.adopt` constructs
+ * `CloudflareWebSocketConnection` directly, with no listener and no `accept()`.
+ *
+ * RE-SITED 2026-11-22 (47-GAPS B15). This helper drove the class through `acceptWebSocket`,
+ * the superseded `socket.accept()` listener, which was deleted. The cases that read the
+ * connection's own behaviour (the send path and the close codes) now run on the construction
+ * the deployed listener uses. The cases that read the deleted listener's wiring went with it;
+ * the per-case record is 47-GAPS B15.
+ */
 function connect(socket: FakeCloudflareWebSocket = new FakeCloudflareWebSocket()): {
   readonly socket: FakeCloudflareWebSocket
   readonly connection: CloudflareWebSocketConnection
 } {
-  const connection = acceptWebSocket(socket, {
+  const connection = new CloudflareWebSocketConnection({
+    socket,
     remoteAddr: remoteAddrFromRequest(
       new Request('https://example.invalid/', { headers: { [CLIENT_ADDRESS_HEADER]: '203.0.113.7' } }),
     ),
@@ -75,14 +75,6 @@ function connect(socket: FakeCloudflareWebSocket = new FakeCloudflareWebSocket()
 }
 
 describe('requirement 1 — direction is inbound, and it cannot be forgotten', () => {
-  it('reports inbound, which is what stops both ends negotiating yamux as clients', () => {
-    // Omitted, this defaults to outbound and EVERY STREAM is refused with `Both endpoints are
-    // clients` — while the dial succeeds and Noise completes, so it reads as a deep protocol
-    // bug rather than one missing field (consult §14).
-    const { connection } = connect()
-    expect(connection.direction).toBe('inbound')
-  })
-
   it('takes no `direction` from its caller at all', () => {
     // The stronger half: the field is fixed by the constructor, so there is no argument a
     // caller could get wrong. `Omit<…, 'direction'>` is what says so in the type, and this
@@ -175,41 +167,7 @@ describe('HOST-15 — requirement 3, the answer taken for absent backpressure, s
   })
 })
 
-describe('the socket wiring — binary type, frames, and closes', () => {
-  it('sets `arraybuffer` on the REAL socket BEFORE accepting it', () => {
-    // The spike's recorded mistake: an adapter that reported `arraybuffer` through a Proxy while
-    // the underlying socket was untouched made libp2p refuse every frame with `Incorrect binary
-    // type`. The ordering is asserted too — a `binaryType` set after `accept()` is a different
-    // program, and the fixture records the value as it stood at that instant rather than now.
-    const { socket } = connect()
-    expect(socket.accepted).toBe(1)
-    expect(socket.binaryType).toBe('arraybuffer')
-    expect(socket.binaryTypeAtAccept).toBe('arraybuffer')
-  })
-
-  it('delivers an ArrayBuffer frame as a `message` event, which is what libp2p listens for', async () => {
-    const { socket, connection } = connect()
-    const arrived: number[][] = []
-    connection.addEventListener('message', (event) => {
-      arrived.push([...event.data.subarray()])
-    })
-
-    socket.emit('message', { data: new Uint8Array([7, 7]).buffer })
-    // The base class dispatches its read buffer on a microtask, so the assertion waits for one
-    // rather than for a duration — a timing bound here would be a reading of the machine.
-    await Promise.resolve()
-
-    expect(arrived).toEqual([[7, 7]])
-  })
-
-  it('resets on a text frame rather than ignoring it', () => {
-    // Ignoring would leave the peer waiting for a reply to something that was never read, which
-    // is the quiet failure; a reset is the loud one.
-    const { socket, connection } = connect()
-    socket.emit('message', { data: 'not a libp2p frame' })
-    expect(connection.status).not.toBe('open')
-  })
-
+describe('the close codes — 1000 normal, 1011 reset', () => {
   it('closes with 1000 on a normal close and 1011 on a reset', async () => {
     const { socket, connection } = connect()
     await connection.sendClose()

@@ -24,7 +24,6 @@ export {
   CLIENT_ADDRESS_HEADER,
   CloudflareWebSocketConnection,
   MissingClientAddressError,
-  acceptWebSocket,
   remoteAddrFromRequest,
 } from './websocket-connection.ts'
 export type {
