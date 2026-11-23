@@ -1,10 +1,15 @@
 /**
- * The inbound listener's four requirements, each asserted against the failure it prevents.
+ * The inbound connection's requirements, each asserted against the failure it prevents.
  *
  * Every case below exists because omitting the thing it checks fails **quietly** — a dial that
- * completes and then carries nothing, a node that throttles the world, a socket that refuses
- * every frame. None of them announces itself, which is why each is measured here rather than
- * left to a deployed run to discover.
+ * completes and then carries nothing, a node that throttles the world, a send that applies
+ * backpressure nobody can drain. None of them announces itself, which is why each is measured
+ * here rather than left to a deployed run to discover.
+ *
+ * **AMENDED 2026-11-22 (47-GAPS B15):** this read "the inbound listener's four requirements"
+ * and named "a socket that refuses every frame", the `binaryType` case. That listener,
+ * `acceptWebSocket`, was deleted as the superseded path, and its wiring cases went with it.
+ * Frame routing is proven on the live path in `hibernatable-socket.test.ts`.
  */
 
 import { defaultLogger } from '@libp2p/logger'
@@ -27,6 +32,11 @@ import type { CloudflareWebSocket } from './websocket-connection.ts'
  *
  * It records rather than asserts: what was sent, in what order, and what close code arrived,
  * so a case reads the calls the adapter made instead of its own expectations.
+ *
+ * **AMENDED 2026-11-22 (47-GAPS B15):** `accept` and `addEventListener` THROW. The connection
+ * must call neither: acceptance and frame routing belong to its constructor's caller
+ * (`HibernatableSockets.adopt`). Planting `init.socket.accept()` (or an `addEventListener` call)
+ * in the constructor turns every case that builds a connection red: 5 of 8, measured.
  */
 class FakeCloudflareWebSocket implements CloudflareWebSocket {
   binaryType = 'blob'
