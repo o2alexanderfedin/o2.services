@@ -1,0 +1,120 @@
+---
+phase: 47-who-may-grant-network-reach-its-scope-and-the-integrity-lane
+verified: 2026-11-23T15:45:00Z
+status: human_needed
+score: 6/7 must-haves verified
+covered_files: [".planning/phases/47-who-may-grant-network-reach-its-scope-and-the-integrity-lane/47-01-PLAN.md",".planning/phases/47-who-may-grant-network-reach-its-scope-and-the-integrity-lane/47-01-SUMMARY.md",".planning/phases/47-who-may-grant-network-reach-its-scope-and-the-integrity-lane/47-02-PLAN.md",".planning/phases/47-who-may-grant-network-reach-its-scope-and-the-integrity-lane/47-02-SUMMARY.md",".planning/phases/47-who-may-grant-network-reach-its-scope-and-the-integrity-lane/47-03-PLAN.md",".planning/phases/47-who-may-grant-network-reach-its-scope-and-the-integrity-lane/47-03-SUMMARY.md",".planning/phases/47-who-may-grant-network-reach-its-scope-and-the-integrity-lane/47-04-PLAN.md",".planning/phases/47-who-may-grant-network-reach-its-scope-and-the-integrity-lane/47-04-SUMMARY.md",".planning/phases/47-who-may-grant-network-reach-its-scope-and-the-integrity-lane/47-05-PLAN.md",".planning/phases/47-who-may-grant-network-reach-its-scope-and-the-integrity-lane/47-05-SUMMARY.md",".planning/phases/47-who-may-grant-network-reach-its-scope-and-the-integrity-lane/47-06-PLAN.md",".planning/phases/47-who-may-grant-network-reach-its-scope-and-the-integrity-lane/47-06-SUMMARY.md",".planning/phases/47-who-may-grant-network-reach-its-scope-and-the-integrity-lane/47-07-PLAN.md",".planning/phases/47-who-may-grant-network-reach-its-scope-and-the-integrity-lane/47-07-SUMMARY.md",".planning/phases/47-who-may-grant-network-reach-its-scope-and-the-integrity-lane/47-08-PLAN.md",".planning/phases/47-who-may-grant-network-reach-its-scope-and-the-integrity-lane/47-08-SUMMARY.md",".planning/phases/47-who-may-grant-network-reach-its-scope-and-the-integrity-lane/47-09-PLAN.md",".planning/phases/47-who-may-grant-network-reach-its-scope-and-the-integrity-lane/47-09-SUMMARY.md",".planning/phases/47-who-may-grant-network-reach-its-scope-and-the-integrity-lane/47-10-PLAN.md",".planning/phases/47-who-may-grant-network-reach-its-scope-and-the-integrity-lane/47-10-SUMMARY.md",".planning/phases/47-who-may-grant-network-reach-its-scope-and-the-integrity-lane/47-11-PLAN.md",".planning/phases/47-who-may-grant-network-reach-its-scope-and-the-integrity-lane/47-11-SUMMARY.md",".planning/phases/47-who-may-grant-network-reach-its-scope-and-the-integrity-lane/47-12-PLAN.md",".planning/phases/47-who-may-grant-network-reach-its-scope-and-the-integrity-lane/47-12-SUMMARY.md",".planning/phases/47-who-may-grant-network-reach-its-scope-and-the-integrity-lane/47-13-PLAN.md",".planning/phases/47-who-may-grant-network-reach-its-scope-and-the-integrity-lane/47-13-SUMMARY.md",".planning/phases/47-who-may-grant-network-reach-its-scope-and-the-integrity-lane/47-14-PLAN.md",".planning/phases/47-who-may-grant-network-reach-its-scope-and-the-integrity-lane/47-14-SUMMARY.md",".planning/phases/47-who-may-grant-network-reach-its-scope-and-the-integrity-lane/47-15-PLAN.md",".planning/phases/47-who-may-grant-network-reach-its-scope-and-the-integrity-lane/47-15-SUMMARY.md",".planning/phases/47-who-may-grant-network-reach-its-scope-and-the-integrity-lane/47-16-PLAN.md",".planning/phases/47-who-may-grant-network-reach-its-scope-and-the-integrity-lane/47-16-SUMMARY.md",".planning/phases/47-who-may-grant-network-reach-its-scope-and-the-integrity-lane/47-17-PLAN.md",".planning/phases/47-who-may-grant-network-reach-its-scope-and-the-integrity-lane/47-17-SUMMARY.md",".planning/phases/47-who-may-grant-network-reach-its-scope-and-the-integrity-lane/47-18-PLAN.md",".planning/phases/47-who-may-grant-network-reach-its-scope-and-the-integrity-lane/47-18-SUMMARY.md",".planning/phases/47-who-may-grant-network-reach-its-scope-and-the-integrity-lane/47-19-PLAN.md",".planning/phases/47-who-may-grant-network-reach-its-scope-and-the-integrity-lane/47-19-SUMMARY.md",".planning/phases/47-who-may-grant-network-reach-its-scope-and-the-integrity-lane/47-20-PLAN.md",".planning/phases/47-who-may-grant-network-reach-its-scope-and-the-integrity-lane/47-20-SUMMARY.md",".planning/phases/47-who-may-grant-network-reach-its-scope-and-the-integrity-lane/47-21-PLAN.md",".planning/phases/47-who-may-grant-network-reach-its-scope-and-the-integrity-lane/47-21-SUMMARY.md",".planning/phases/47-who-may-grant-network-reach-its-scope-and-the-integrity-lane/47-22-PLAN.md",".planning/phases/47-who-may-grant-network-reach-its-scope-and-the-integrity-lane/47-22-SUMMARY.md",".planning/phases/47-who-may-grant-network-reach-its-scope-and-the-integrity-lane/47-23-PLAN.md",".planning/phases/47-who-may-grant-network-reach-its-scope-and-the-integrity-lane/47-23-SUMMARY.md",".planning/phases/47-who-may-grant-network-reach-its-scope-and-the-integrity-lane/47-24-PLAN.md",".planning/phases/47-who-may-grant-network-reach-its-scope-and-the-integrity-lane/47-24-SUMMARY.md",".planning/phases/47-who-may-grant-network-reach-its-scope-and-the-integrity-lane/47-25-PLAN.md",".planning/phases/47-who-may-grant-network-reach-its-scope-and-the-integrity-lane/47-25-SUMMARY.md","packages/aot/src/wasi-executor.ts","packages/browser/src/browser-node.ts","packages/browser/src/host-runtime.worker.ts","packages/core/src/capability.test.ts","packages/core/src/capability.ts","packages/core/src/executor/guest-fetch.ts","packages/core/src/executor/network-reach-guard.ts","packages/core/src/executor/reach-grant.ts","packages/core/src/job/submit.test.ts","packages/core/src/job/submit.ts","packages/core/src/job/verify.ts","packages/core/src/naming.test.ts","packages/core/src/naming.ts","packages/core/src/reach-hosts.ts","packages/net/src/fetch-service.ts","packages/net/src/host-runtime-protocol.ts","packages/net/src/host-runtime.ts","packages/net/src/protocol.test.ts","packages/net/src/protocol.ts","packages/net/src/reduce-job.ts","packages/net/src/reduce-sovereign.ts","packages/node/src/app-endpoint-webrtc.e2e.test.ts","packages/node/src/app-endpoint.node.test.ts","packages/node/src/fabric-node.ts","packages/node/src/host-runtime.e2e.test.ts","packages/node/src/host-runtime.node.test.ts","packages/node/src/mutation-ledger.ts","packages/node/src/purity.node.test.ts","packages/node/src/reach-address.ts","packages/node/src/reach-fetch.node.test.ts"]
+covered_digest: "v4:sha256:6cba927cb4600381d3e16e1b2f24292c12720b52f9946c54264ce4d522cd8a44"
+behavior_unverified: 0
+overrides_applied: 0
+human_verification:
+  - test: "Rule on 47-GAPS B2: a declared or granted `*.co.uk` (a public suffix) is accepted, because there is no public-suffix list"
+    expected: "An owner ruling written into the B2 row: either a stated limit (the operator names the hosts, #62/#63), or a PSL check with a case and a plant"
+    why_human: "B2 is the only 47-GAPS row with neither a closure nor a ruling. CAP-03's text allows the pattern, so this is not a failed requirement; it is an open owner question"
+  - test: "Confirm or override the orchestrator rulings that close B3 (IDNA code points), B6 (`enrol` throws) and B21 (the joiner that serves too late)"
+    expected: "Each row carries the owner's ruling, or the owner sends it back as work. B21's row says 'owner may override'. A14 already carries the owner's ruling of 2026-11-22"
+    why_human: "47-GAPS's header says a gap is closed with evidence or ruled out of scope by the owner. These three were ruled by the orchestrator"
+  - test: "Run the e2e lane and the agents lane once each, separately, on the current HEAD"
+    expected: "EXIT=0 for each, read on the next line"
+    why_human: "The last full e2e lane (EXIT=0) was at 221fec3e. After it, f1867c4d changed production code in fabric-node.ts (the relay admission gate). After that change only gated-seed.e2e and gated-admission.e2e (alone) and relay-admission.node (agents) were run. The node and browser lanes were run at 5a8402f6. This verifier was told not to run full lanes"
+  - test: "Re-observe the Phase 47 ledger plants: `npm run test:mutations -- --only=<id>` for NR3-NR10, NF1-NF19, RF1/RF4/RF5, NA1, AE1-AE5b, HR1, STB1, RQ4e, AD1b, HC1, NG1, AR1-AR5b, SD1-SD4, B18a, at a time when no other agent is in the tree"
+    expected: "Each reports caught, and the script reports the tree as it found it"
+    why_human: "Success criterion 7 is checked here on the record only. The brief forbade plants, so no plant was watched red by this verifier"
+  - test: "Decide #61 rule 3's second half: the runtime provider's name and version going into the node's start report and telemetry"
+    expected: "Either built, or written down as deferred with the reason (it is not in #61's acceptance criteria)"
+    why_human: "The host records `hello` on `HostRuntime.provider` only. Nothing reads that field outside tests, and no plan, SUMMARY or 47-GAPS row records that the start-report half was left out"
+---
+
+# Phase 47: Who May Grant Network Reach, and What Its Results Can Prove — Verification Report
+
+**Phase goal:** decide and build who may sign a network-reach declaration, the grant's scope
+(hosts and lifetime), and the integrity status of a network-reaching result.
+**Verified:** 2026-11-23
+**Status:** human_needed
+**Re-verification:** No. This is the first verification.
+
+## How this was verified
+
+- Started from ROADMAP § Phase 47's seven success criteria and REQUIREMENTS CAP-02..05 and APP-01/02.
+  For each one I read the code and the test that carries it. The SUMMARYs were used as an index only.
+- **One focused node-lane run** over the 15 spec files that the criteria map cites:
+  `npx vitest run --project node <15 files> --reporter=json`. Result: **EXIT=0, 15 files,
+  840 passed, 0 skipped, 0 failed**. `real` 32.02 s, `user` 54.78 s, `sys` 18.16 s, so
+  `(user+sys)/real` = 2.28. Load 17.5 -> 18.4 on 32 cores. Each cited title was read as `passed` in
+  the JSON. No cited title was skipped.
+- I confirmed that every closure SHA cited in 47-GAPS and 47-23 is a commit (37 checked, none missing).
+- I read #60 and #61 with `gh issue view`. Both are still OPEN.
+- **No plant, no source edit, no full lane.** The brief forbade them. So success criterion 7 is checked
+  on the record only.
+
+## Goal achievement
+
+### Observable truths (roadmap success criteria)
+
+| # | Truth | Status | Evidence |
+|---|-------|--------|----------|
+| 1 | Positive control: a public task, a declaring verified module and an operator `reach` delegation reach a granted HTTPS host, and the request is in the egress manifest | VERIFIED | `reach-fetch.node.test.ts` "CAP-02 - success criterion 2" positive control and "success criterion 1" case, both passed. Each reads the hermetic server's request (`GET /one` at `REACH_HOST`), the pinned target `127.0.0.1`, the `https://` manifest entry and the guest output `reached /one`. The browser twin is in `network-reach-composition.browser.test.ts` (not run here; browser lane green at 5a8402f6 by record) |
+| 2 | Seven refusals by name before egress, with the requestor text free of policy | VERIFIED | Same file, one row per refusal, all passed. `refusedBeforeEgress` asserts zero server requests, zero port targets and zero manifest entries **before** the outcome. It also asserts that the reason contains no granted host, no operator key and no chain signature (whole or 16-char prefix). The no-delegation and expired rows run `MODULE_FETCHES_ONCE` on a node that HAS a fetch service, so their zero can fail. The unlabelled row is read twice, at the wire (`malformed request`) and at `node.executor` (`not-public`). The sovereign row asserts CAP-01's text verbatim. Unsigned, unenrolled and no-reach-grants give `reach-not-offered` by name. B12's one-text case is green |
+| 3 | The host list is inside the signature, older records verify byte-identically, and the wire round trip re-verifies through `accept` | VERIFIED | `naming.ts:290` puts `wantedHosts` into `payloadOf`, spread-omitted. `naming.test.ts:852` pins a LITERAL signature taken from `signName` at 120550c1. `git show 120550c1:packages/core/src/naming.ts \| grep -c wantedHosts` = 0, so the literal comes from before the field existed. `capability.test.ts:451` pins the same thing for `delegate` (120550c1 has no `reach`/`hosts`/`subject` field). `protocol.test.ts` calls `SignedNameResolver.accept` on the carried record and refuses a swapped `wantedHosts` (`:262`). All passed |
+| 4 | One fetch service for the guest import and the APP-02 message; a node without one does not advertise reach and refuses by name | VERIFIED | `fabric-node.ts:2956` and `browser-node.ts:2533` each build exactly one `FetchService` (only with `reachGrants`, verified artifacts and a certificate). The task fetcher, the WASI arm and `openReachSession` all read that instance, and the advertisement is `fetchService !== null` (`:2993`, `:2605`). The reach-fetch case "serves a guest fetch and a runtime fetch through the one FetchService ... both in its one manifest" (a spy shows two calls on one instance) and the fabric-node "publishes network-reach only on the node with a fetch service" and "refuses the identical declaring module ..." cases passed |
+| 5 | network-attested: one executor at a time, never compared, never `agreed`, attempts counted, re-placement recorded | VERIFIED | `verify.ts:292` arm (answeredBy, attempts, failures). `submit.test.ts` cases at 5555, 5677, 5706, 5757, 5777, 5830, 5876, 5920 and 5961 (B18) all passed. Each reads executor call counts, not only the result. Every `status === 'agreed'` consumer in `packages/` was listed. Each is either 47-09's disposition table (`agent.ts`, `bench.ts`, `task-worker.ts`, `demo/src/job.ts`, `demo/main.ts`) or handles `network-attested` explicitly (`submit.ts:3714-3749`, `reduce-job.ts`, `reduce-sovereign.ts`) |
+| 6 | #60's and #61's acceptance criteria pass as written (#61 rule 2 replaced by CAP-04) | VERIFIED (with a warning) | #60, all six bullets: `app-endpoint.node.test.ts` (15 passed), and `app-endpoint-webrtc.e2e.test.ts`, which proves "direct" by reading `connection.limits` after it closes every limited connection (chromium only; by record green in the e2e lane at 221fec3e). #61, all five bullets: `host-runtime.e2e.test.ts` "through the protocol alone" drives the in-tree Worker for app request, block put/get and provider lookups both ways; `host-runtime.node.test.ts` checks the frame in the manifest (HR1); `host-runtime-protocol.test.ts` covers the secret-key and unknown-op refusals; `purity.node.test.ts` is the StackBlitz guard (56 passed). **Warning:** #61 rule 3 (not an acceptance bullet) is half built, see Anti-patterns |
+| 7 | Each new guard has a ledger entry whose signature was read off a real planted run, restored by surgical inverse and `cmp` | UNCERTAIN (on record only) | Since 120550c1, 95 entry ids were added to `mutation-ledger.ts` (NR3-NR10, NF1-NF19, RF*, NA1, RA*, FS*, FR*, AR*, SD*, HC1, AD*, NG1, RQ*, RG*, AS*, AE*, HR1, STB1, RQ4e, B18a). `mutation-guard.node.test.ts` passed 287 here, which checks each `find` string and each lane. The readings are recorded in the 47-20..22 SUMMARYs and 47-GAPS-1..4. **This verifier watched no plant red**, as the brief required. Hand-only readings are named by 47-23: W1, AR3e, NG1's browser half, 47-16's browser plants, and the P-series |
+
+**Score:** 6/7 truths verified. 1 is uncertain on the record. 0 are present but behavior-unverified.
+
+### Requirements coverage
+
+| Requirement | Status | Evidence |
+|-------------|--------|----------|
+| CAP-02 | SATISFIED | SC1, SC2. `reach-grant.ts` is composed after provenance. The case "[T-47-30] never grants from an unverified record" passed. The narrowing case "[47-GAPS B17] an onward link narrows" passed (NR10) |
+| CAP-03 | SATISFIED (B2 open for the owner) | SC3. The canonical form and wildcard rule are in `reach-hosts.ts`. `*.co.uk` satisfies the requirement's own text, so B2 is an owner question, not a failure |
+| CAP-04 | SATISFIED | SC4, plus "runs a granted WASI guest through the same service" (passed) for the one `o2` namespace |
+| CAP-05 | SATISFIED | SC5. B18 is closed at c21eb061, and its case passed here |
+| APP-01 | SATISFIED | SC6 (#60). WebRTC is read on chromium only |
+| APP-02 | SATISFIED on #61's acceptance criteria | SC6 (#61). `delegate`/`publish` are refused in v1 and consent/visibility are not built. 47-14's plan records both as owner items, and neither is in APP-02's text. Rule 3's start-report half is not recorded anywhere (below) |
+
+**Bookkeeping, not code:** `REQUIREMENTS.md` still shows CAP-02..05 and APP-01/02 unticked (lines
+2225-2265), and the traceability table still says `Not started` (2381-2386). `47-VALIDATION.md` is
+still `status: draft`, `nyquist_compliant: false`, and every row is `pending`. 47-23-SUMMARY is
+`status: checkpoint` and its "Not met" list (e2e red, B18/B19 open) is out of date. Later 47-GAPS
+rows supersede it (B18 c21eb061; B19 28940294/deb1b407; B19b 1d371333).
+
+### Anti-patterns and findings
+
+| Where | Finding | Severity |
+|-------|---------|----------|
+| `packages/net/src/host-runtime.ts:215` | #61 rule 3 says the provider's name and version "go into the node's start report and telemetry". The host stores them on `HostRuntime.provider`. Outside tests, nothing in `packages/` reads that field (`git grep '\.provider\b'`). No plan, SUMMARY or 47-GAPS row records this narrowing. It is not one of #61's acceptance bullets | Warning |
+| gate evidence | f1867c4d (after the last green e2e lane at 221fec3e) changed `fabric-node.ts`'s relay admission gate. That code is used by every relayed join. The e2e and agents lanes were not re-run in full after it | Warning |
+| `reach-fetch.node.test.ts:1665` (no-reach-grants row) and `two-tabs`/`demo-byo` B9a negatives | The zero-request assertion is structural, because that node has no fetch service. This is stated in the code comment and in B9(a). The named `reach-not-offered` refusal carries the row. It is not hidden, but that assertion cannot fail on its own | Info |
+| `reach-fetch.node.test.ts:1714` | In "runs a module that declares nothing", `requests` = `[]` cannot fail, because `MODULE_WRITES_PARTITION` never fetches. The case's claim (it runs and its output is right) is carried by its other assertions | Info |
+| browser tier | 47-16's browser refusal rows had no plant watched for expired, undeclared, no-delegation, unsigned or no-reach-grants (47-23 list). The guard code is shared, and the node-tier rows carry it | Info |
+| debt markers | `git diff 120550c1 HEAD -- packages vitest.config.ts`, added lines: no `TBD`/`FIXME`/`XXX`, no `TODO`/`HACK`. One added `ctx.skip()` (host-runtime close event, documented as engine-specific) | None |
+
+### 47-GAPS state (read 2026-11-23)
+
+- **Open:** B2 (no public-suffix list).
+- **Stated limits by owner ruling:** A14 (2026-11-22). B11(a)(b) as stated limits under 47-24.
+- **Stated limits by orchestrator ruling** (the header promises owner rulings): B3, B6, B21. B21 says
+  "owner may override".
+- Every other row carries closure SHAs, and each SHA I checked exists.
+
+## Human verification required
+
+See `human_verification` in the frontmatter: (1) B2 ruling; (2) owner confirmation of B3/B6/B21;
+(3) e2e and agents lanes on HEAD; (4) re-observe the Phase 47 ledger plants; (5) #61 rule 3's
+start-report half.
+
+## Gaps summary
+
+No must-have FAILED. For each of success criteria 1-6, the code exists, is wired into both
+factories, and has a passing test that can fail. Each test was read for what it actually asserts,
+not taken from its title. The phase does not reach `passed` for four reasons: one gap row (B2)
+still needs the owner's decision; three closures stand on orchestrator rulings; criterion 7 could
+only be checked on the record; and the last production change (f1867c4d) has no full e2e/agents
+lane after it.
+
+---
+
+_Verified: 2026-11-23_
+_Verifier: Claude (gsd-verifier)_
