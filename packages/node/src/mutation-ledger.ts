@@ -4421,6 +4421,72 @@ export const MUTATIONS: readonly Mutation[] = [
     signature: 'a port that ignores the signal still cannot hold the task past its timeout',
     signatureSource: 'test-title',
   },
+  // ── AR1-AR3, 47-GAPS B10 (2026-11-22): an app endpoint is released, after its replies ──
+  //
+  // Each was planted and watched red at real nodes, restored by the surgical inverse and
+  // checked with `cmp`. The same plants on `browser-node.ts` and on `host-runtime.ts` were
+  // read in the browser lane too (9, 3 and 3 of 21 red on chromium, firefox and webkit); that
+  // lane is not a `MutationLane`, so those readings are recorded in 47-GAPS.md, row B10.
+  {
+    id: 'AR1',
+    why:
+      'B10, the id goes back to libp2p. A release that drains and closes but never deregisters ' +
+      'the protocol leaves the id handled by a stopped transport: a peer still negotiates it and ' +
+      'its message reaches nothing, and a reopen on the same id fails because libp2p already ' +
+      'holds a handler for it, so a second host runtime on the node cannot open the id at all.',
+    file: 'packages/node/src/fabric-node.ts',
+    find:
+      '        await this.libp2p.unhandle(protocol).catch(() => {})\n' +
+      '        await draining\n' +
+      '        rpc.close()\n' +
+      '        await entry.transport?.stop().catch(() => {})\n',
+    replace: '        await draining\n        rpc.close()\n',
+    caughtBy: ['packages/node/src/app-endpoint.node.test.ts', 'packages/node/src/host-runtime.node.test.ts'],
+    // Observed: EXIT=1, `Tests  4 failed | 14 passed (18)`, `AssertionError: expected [
+    // '/ipfs/id/1.0.0', …(8) ] to not include '/spic/rpc/1.0.0'` and `Error: timed out waiting
+    // for the id to be unhandled`; the second-host case read `expected { v: 1, id: 2, ok: false,
+    // …(2) } to match object { ok: true }`.
+    signature: 'after a release a peer dialing the id fails send-failed at once',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
+  {
+    id: 'AR2',
+    why:
+      'B10, a closed host gives its ids back. A close that refuses and settles everything but ' +
+      'skips the release keeps every app id the port opened held until the node stops, which is ' +
+      'the defect B10 reports: a second runtime on the node, or the same runtime reconnecting, ' +
+      'is refused already-open.',
+    file: 'packages/net/src/host-runtime.ts',
+    find: 'opened.map((protocol) => this.#node.releaseAppEndpoint(protocol).catch(() => {})),',
+    replace: 'opened.map(async () => {}),',
+    caughtBy: ['packages/node/src/host-runtime.node.test.ts'],
+    // Observed: EXIT=1, `Tests  2 failed | 5 passed (7)`, the close case `expected [
+    // '/ipfs/id/1.0.0', …(7) ] to not include '/spic/rpc/1.0.0'`, the second-host case
+    // `expected { v: 1, id: 2, ok: false, …(2) } to match object { ok: true }`.
+    signature: 'a second host on the same node opens the same app id after the first closes',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
+  {
+    id: 'AR3',
+    why:
+      'B10, replies in flight go out before the endpoint closes. Closing before the drain ' +
+      'resolves is the order 47-14 first wrote: the handler reply to a request taken before the ' +
+      'release is dropped by the closed endpoint, and the refusal the bound would send is dropped ' +
+      'too, so the remote peer learns nothing until its own 30 s timeout.',
+    file: 'packages/node/src/fabric-node.ts',
+    find: '        await draining\n        rpc.close()\n        await entry.transport',
+    replace: '        rpc.close()\n        await draining\n        await entry.transport',
+    caughtBy: ['packages/node/src/app-endpoint.node.test.ts'],
+    // Observed: EXIT=1, `Tests  1 failed | 17 passed (18)`, the case failed at 30150 ms with
+    // `RpcFailure: rpc to 12D3KooW... timed out after 30000ms`. The host-runtime close case
+    // stayed green under this plant: its reply leaves before the unhandle resolves, so this
+    // case alone carries the order.
+    signature: 'a release sends the reply to a request in flight',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
   // ── CL1, RETIRED 2026-08-24 ───────────────────────────────────────────────────────────
   //
   // It planted `export { Subject } from './cert-lifecycle.ts'` onto `@o2/core`'s barrel and was
