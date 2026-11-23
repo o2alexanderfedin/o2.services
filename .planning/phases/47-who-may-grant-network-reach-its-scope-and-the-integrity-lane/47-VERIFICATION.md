@@ -17,12 +17,12 @@ human_verification:
   - test: "Run the e2e lane and the agents lane once each, separately, on the current HEAD"
     expected: "EXIT=0 for each, read on the next line"
     why_human: "The last full e2e lane (EXIT=0) was at 221fec3e. After it, f1867c4d changed production code in fabric-node.ts (the relay admission gate). After that change only gated-seed.e2e and gated-admission.e2e (alone) and relay-admission.node (agents) were run. The node and browser lanes were run at 5a8402f6. This verifier was told not to run full lanes"
-  - test: "Re-observe the Phase 47 ledger plants: `npm run test:mutations -- --only=<id>` for NR3-NR10, NF1-NF19, RF1/RF4/RF5, NA1, AE1-AE5b, HR1, STB1, RQ4e, AD1b, HC1, NG1, AR1-AR5b, SD1-SD4, B18a, at a time when no other agent is in the tree"
+  - test: "Re-observe the Phase 47 ledger plants: `npm run test:mutations -- --only=<id>` for AE1 (#60's plant: reuse `node.rpc`), AE5 (#61's plant: bypass the tap), NR3-NR10, NF1-NF19, RF1/RF4/RF5, NA1, AE1-AE5b, HR1, STB1, RQ4e, AD1b, HC1, NG1, AR1-AR5b, SD1-SD4, B18a, at a time when no other agent is in the tree"
     expected: "Each reports caught, and the script reports the tree as it found it"
     why_human: "Success criterion 7 is checked here on the record only. The brief forbade plants, so no plant was watched red by this verifier"
   - test: "Decide #61 rule 3's second half: the runtime provider's name and version going into the node's start report and telemetry"
     expected: "Either built, or written down as deferred with the reason (it is not in #61's acceptance criteria)"
-    why_human: "The host records `hello` on `HostRuntime.provider` only. Nothing reads that field outside tests, and no plan, SUMMARY or 47-GAPS row records that the start-report half was left out"
+    why_human: "The host records `hello` on `HostRuntime.provider` only. Nothing reads that field outside tests. A grep for `start report|telemetry|rule 3` over the whole phase directory finds only the `hello` half (47-14-PLAN, 47-24-PLAN). No file records that the start-report half was left out"
 ---
 
 # Phase 47: Who May Grant Network Reach, and What Its Results Can Prove — Verification Report
@@ -42,10 +42,22 @@ human_verification:
   840 passed, 0 skipped, 0 failed**. `real` 32.02 s, `user` 54.78 s, `sys` 18.16 s, so
   `(user+sys)/real` = 2.28. Load 17.5 -> 18.4 on 32 cores. Each cited title was read as `passed` in
   the JSON. No cited title was skipped.
-- I confirmed that every closure SHA cited in 47-GAPS and 47-23 is a commit (37 checked, none missing).
+- I checked every backticked 7-10 hex string in `47-GAPS*.md` and every `47-*-SUMMARY.md` (177
+  strings) with `git cat-file -e <sha>^{commit}`. 176 are commits. The 177th, `2130706433`, is
+  127.0.0.1 written as an integer, not a SHA. I also checked by hand 37 SHAs cited without
+  backticks in 47-GAPS status cells. None was missing.
 - I read #60 and #61 with `gh issue view`. Both are still OPEN.
-- **No plant, no source edit, no full lane.** The brief forbade them. So success criterion 7 is checked
-  on the record only.
+- **No plant, no source edit, no full lane.** The brief forbade them. So success criterion 7, and the
+  plant clause of criterion 6, are checked on the record only.
+- **Scope:** the must-haves are the seven roadmap success criteria and the six requirements. I did
+  not merge the plan-frontmatter `must_haves`, including the `prohibitions:` blocks that all 25
+  plans carry. 47-23 is the plan that maps the criteria to tests.
+- **Test bodies read:** I read the assertions, not only the titles, of: the SC2 matrix
+  (`reach-fetch` 1271-1717), the SC4 one-service case (1919-1956), the SC3 literal
+  (`naming.test.ts` 852), the SC5 cases (`submit.test.ts` 5555-5830, 5920), the #60 refused-peer
+  and over-the-bound cases (`app-endpoint.node.test.ts` 247-330), and the #61 manifest-frame cases
+  (`host-runtime.node.test.ts` 171-207, `host-runtime.e2e.test.ts` 320-380). For the other cases
+  named in the tables, only the title and a `passed` status were read.
 
 ## Goal achievement
 
@@ -58,7 +70,7 @@ human_verification:
 | 3 | The host list is inside the signature, older records verify byte-identically, and the wire round trip re-verifies through `accept` | VERIFIED | `naming.ts:290` puts `wantedHosts` into `payloadOf`, spread-omitted. `naming.test.ts:852` pins a LITERAL signature taken from `signName` at 120550c1. `git show 120550c1:packages/core/src/naming.ts \| grep -c wantedHosts` = 0, so the literal comes from before the field existed. `capability.test.ts:451` pins the same thing for `delegate` (120550c1 has no `reach`/`hosts`/`subject` field). `protocol.test.ts` calls `SignedNameResolver.accept` on the carried record and refuses a swapped `wantedHosts` (`:262`). All passed |
 | 4 | One fetch service for the guest import and the APP-02 message; a node without one does not advertise reach and refuses by name | VERIFIED | `fabric-node.ts:2956` and `browser-node.ts:2533` each build exactly one `FetchService` (only with `reachGrants`, verified artifacts and a certificate). The task fetcher, the WASI arm and `openReachSession` all read that instance, and the advertisement is `fetchService !== null` (`:2993`, `:2605`). The reach-fetch case "serves a guest fetch and a runtime fetch through the one FetchService ... both in its one manifest" (a spy shows two calls on one instance) and the fabric-node "publishes network-reach only on the node with a fetch service" and "refuses the identical declaring module ..." cases passed |
 | 5 | network-attested: one executor at a time, never compared, never `agreed`, attempts counted, re-placement recorded | VERIFIED | `verify.ts:292` arm (answeredBy, attempts, failures). `submit.test.ts` cases at 5555, 5677, 5706, 5757, 5777, 5830, 5876, 5920 and 5961 (B18) all passed. Each reads executor call counts, not only the result. Every `status === 'agreed'` consumer in `packages/` was listed. Each is either 47-09's disposition table (`agent.ts`, `bench.ts`, `task-worker.ts`, `demo/src/job.ts`, `demo/main.ts`) or handles `network-attested` explicitly (`submit.ts:3714-3749`, `reduce-job.ts`, `reduce-sovereign.ts`) |
-| 6 | #60's and #61's acceptance criteria pass as written (#61 rule 2 replaced by CAP-04) | VERIFIED (with a warning) | #60, all six bullets: `app-endpoint.node.test.ts` (15 passed), and `app-endpoint-webrtc.e2e.test.ts`, which proves "direct" by reading `connection.limits` after it closes every limited connection (chromium only; by record green in the e2e lane at 221fec3e). #61, all five bullets: `host-runtime.e2e.test.ts` "through the protocol alone" drives the in-tree Worker for app request, block put/get and provider lookups both ways; `host-runtime.node.test.ts` checks the frame in the manifest (HR1); `host-runtime-protocol.test.ts` covers the secret-key and unknown-op refusals; `purity.node.test.ts` is the StackBlitz guard (56 passed). **Warning:** #61 rule 3 (not an acceptance bullet) is half built, see Anti-patterns |
+| 6 | #60's and #61's acceptance criteria pass as written (#61 rule 2 replaced by CAP-04), including their plants | VERIFIED for the criteria; plants on record only (with a warning) | #60, all six bullets: `app-endpoint.node.test.ts` (15 passed), and `app-endpoint-webrtc.e2e.test.ts`, which proves "direct" by reading `connection.limits` after it closes every limited connection (chromium only; by record green in the e2e lane at 221fec3e). #61, all five bullets: `host-runtime.e2e.test.ts` "through the protocol alone" drives the in-tree Worker for app request, block put/get and provider lookups both ways; `host-runtime.node.test.ts` checks the frame in the manifest (HR1); `host-runtime-protocol.test.ts` covers the secret-key and unknown-op refusals; `purity.node.test.ts` is the StackBlitz guard (56 passed). **The two named plants are on record only,** like SC7: ledger AE1 (`browser-node.ts` `const rpc = this.rpc`, caught by the WebRTC e2e) and AE5 (`fabric-node.ts` `new RpcEndpoint(admitted, options)`; 47-22 records `3 failed \| 19 passed (22)`). **Warning:** #61 rule 3 (not an acceptance bullet) is half built, see Anti-patterns |
 | 7 | Each new guard has a ledger entry whose signature was read off a real planted run, restored by surgical inverse and `cmp` | UNCERTAIN (on record only) | Since 120550c1, 95 entry ids were added to `mutation-ledger.ts` (NR3-NR10, NF1-NF19, RF*, NA1, RA*, FS*, FR*, AR*, SD*, HC1, AD*, NG1, RQ*, RG*, AS*, AE*, HR1, STB1, RQ4e, B18a). `mutation-guard.node.test.ts` passed 287 here, which checks each `find` string and each lane. The readings are recorded in the 47-20..22 SUMMARYs and 47-GAPS-1..4. **This verifier watched no plant red**, as the brief required. Hand-only readings are named by 47-23: W1, AR3e, NG1's browser half, 47-16's browser plants, and the P-series |
 
 **Score:** 6/7 truths verified. 1 is uncertain on the record. 0 are present but behavior-unverified.
@@ -108,8 +120,8 @@ start-report half.
 ## Gaps summary
 
 No must-have FAILED. For each of success criteria 1-6, the code exists, is wired into both
-factories, and has a passing test that can fail. Each test was read for what it actually asserts,
-not taken from its title. The phase does not reach `passed` for four reasons: one gap row (B2)
+factories, and has a passing test that can fail. The tests listed under "How this was verified"
+were read for what they actually assert, not taken from their titles. The phase does not reach `passed` for four reasons: one gap row (B2)
 still needs the owner's decision; three closures stand on orchestrator rulings; criterion 7 could
 only be checked on the record; and the last production change (f1867c4d) has no full e2e/agents
 lane after it.
