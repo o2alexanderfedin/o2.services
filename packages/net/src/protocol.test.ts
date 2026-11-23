@@ -17,7 +17,15 @@ import { describe, expect, it } from 'vitest'
 // export map exposes only its public entry, and adding a fixtures export would modify
 // the kernel package. Reaching the file directly keeps the fixture DRY.
 import { MODULE_WRITES_PARTITION } from '../../core/src/executor/fixtures.ts'
-import { encodeRequest, encodeResponse, parseRequest, parseResponse } from './protocol.ts'
+import {
+  decodeReachGrantsFile,
+  describeReachGrantsFileFailure,
+  encodeRequest,
+  encodeResponse,
+  parseRequest,
+  parseResponse,
+} from './protocol.ts'
+import type { ReachGrantsFileFailure } from './protocol.ts'
 
 /**
  * DET-03 / DATA-08 at the wire — a signed name record survives the crossing.
@@ -890,5 +898,111 @@ describe('CAP-02 - a reach delegation crosses the wire and still verifies', () =
     const link = (frame['capability'] as { [k: string]: CanonicalValue }[])[0]!
     expect(Object.hasOwn(link, 'hosts')).toBe(false)
     expect(Object.hasOwn(link, 'subject')).toBe(false)
+  })
+})
+
+/**
+ * CAP-04 (47-18) - the operator's reach-grants file, which `bin/agent.ts --reach-grants` reads.
+ * The strong claim is that the file and the wire cannot disagree about a link: the same link
+ * edits that refuse an `exec` frame refuse the file, and a link the file admits re-verifies.
+ */
+describe('CAP-04 - a reach-grants file is decoded by the wire\'s own delegation parser', () => {
+  const operator = keypair(41)
+  const node = keypair(42)
+  const reachOptions = {
+    ownerKey: operator.pub,
+    ownerId: operator.pub,
+    audience: node.pub,
+    ability: 'reach' as const,
+    now: NOW,
+  }
+  const link = delegate(operator.priv, {
+    audience: node.pub,
+    ownerId: operator.pub,
+    abilities: ['reach'],
+    expiresAt: EXPIRES,
+    hosts: ['api.example.com'],
+    subject: { moduleCid: moduleCid.toString() },
+  })
+  /** The file text, as an operator would write it: plain JSON. */
+  const fileOf = (value: unknown): string => JSON.stringify(value)
+  const valid = { operatorKey: operator.pub, chains: [[link]], addresses: { 'api.example.com': ['10.0.0.0/8'] } }
+
+  function failureOf(text: string): ReachGrantsFileFailure | 'decoded' {
+    const decoded = decodeReachGrantsFile(text)
+    return decoded.ok ? 'decoded' : decoded.failure
+  }
+
+  it('decodes a valid file, and its chain re-verifies after the round trip through JSON', () => {
+    const decoded = decodeReachGrantsFile(fileOf(valid))
+    expect(decoded.ok).toBe(true)
+    if (!decoded.ok) return
+    expect(decoded.grants.operatorKey).toBe(operator.pub)
+    expect(decoded.grants.chains).toHaveLength(1)
+    expect(verifyChain(decoded.grants.chains[0] ?? [], reachOptions).ok).toBe(true)
+    expect(decoded.grants.addresses).toStrictEqual({ 'api.example.com': ['10.0.0.0/8'] })
+    // `addresses` is optional, and absent means no key at all, not `undefined`.
+    const bare = decodeReachGrantsFile(fileOf({ operatorKey: operator.pub, chains: [[link]] }))
+    expect(bare.ok && !('addresses' in bare.grants)).toBe(true)
+  })
+
+  it('refuses each malformed shape by name, naming the first bad field', () => {
+    const cases: readonly [string, ReachGrantsFileFailure][] = [
+      ['{', { kind: 'not-json', detail: (failureOf('{') as { detail: string }).detail }],
+      [fileOf([valid]), { kind: 'not-an-object' }],
+      [fileOf({ ...valid, adresses: {} }), { kind: 'unknown-field', field: 'adresses' }],
+      [fileOf({ ...valid, operatorKey: undefined }), { kind: 'bad-operator-key' }],
+      [fileOf({ ...valid, operatorKey: operator.pub.toUpperCase() }), { kind: 'bad-operator-key' }],
+      [fileOf({ ...valid, operatorKey: operator.pub.slice(2) }), { kind: 'bad-operator-key' }],
+      [fileOf({ ...valid, chains: { 0: [link] } }), { kind: 'chains-not-an-array' }],
+      [fileOf({ ...valid, chains: [[link], link] }), { kind: 'chain-not-an-array', chain: 1 }],
+      [fileOf({ ...valid, chains: [[link], []] }), { kind: 'empty-chain', chain: 1 }],
+      [fileOf({ ...valid, chains: [[link], [link, { ...link, hosts: ['b.example.com', 'a.example.com'] }]] }), { kind: 'bad-link', chain: 1, link: 1 }],
+      [fileOf({ ...valid, addresses: ['10.0.0.1'] }), { kind: 'addresses-not-an-object' }],
+      [fileOf({ ...valid, addresses: { 'api.example.com': '10.0.0.1' } }), { kind: 'bad-address-list', host: 'api.example.com' }],
+      [fileOf({ ...valid, addresses: { 'api.example.com': [10] } }), { kind: 'bad-address-list', host: 'api.example.com' }],
+    ]
+    for (const [text, expected] of cases) expect(failureOf(text)).toStrictEqual(expected)
+    expect((failureOf('{') as { kind: string }).kind).toBe('not-json')
+  })
+
+  it('agrees with the wire about every link edit: refused in a frame exactly when refused in the file', () => {
+    const edits: readonly [string, (one: { [k: string]: unknown }) => void][] = [
+      ['unedited', () => {}],
+      ['hosts unsorted', (one) => void (one['hosts'] = ['b.example.com', 'a.example.com'])],
+      ['an upper-case host', (one) => void (one['hosts'] = ['API.example.com'])],
+      ['subject with both keys', (one) => void (one['subject'] = { moduleCid: moduleCid.toString(), publisher: node.pub })],
+      ['an unknown ability', (one) => void (one['abilities'] = ['reach', 'fetch'])],
+      ['reach edited out under hosts', (one) => void (one['abilities'] = ['execute'])],
+      ['expiresAt not a number', (one) => void (one['expiresAt'] = 'soon')],
+    ]
+    for (const [name, edit] of edits) {
+      const edited: { [k: string]: unknown } = { ...link }
+      edit(edited)
+      const frame = encodeRequest({
+        kind: 'exec',
+        task: { moduleCid, inputCid: moduleCid, partitionIndex: 0, partitionCount: 1, label: 'public' },
+        capability: [link],
+      }) as { [k: string]: CanonicalValue }
+      const wire = parseRequest({ ...frame, capability: [edited as CanonicalValue] }) === null ? 'refused' : 'admitted'
+      const file = decodeReachGrantsFile(fileOf({ operatorKey: operator.pub, chains: [[edited]] })).ok ? 'admitted' : 'refused'
+      expect(`${name}: file ${file}`).toBe(`${name}: file ${wire}`)
+    }
+  })
+
+  it('describes every failure in one line naming the field', () => {
+    const lines: readonly [ReachGrantsFileFailure, string][] = [
+      [{ kind: 'not-json', detail: 'x' }, 'is not JSON: x'],
+      [{ kind: 'not-an-object' }, 'is not a JSON object'],
+      [{ kind: 'unknown-field', field: 'adresses' }, 'unknown field "adresses"'],
+      [{ kind: 'bad-operator-key' }, 'operatorKey'],
+      [{ kind: 'chains-not-an-array' }, 'chains is not an array'],
+      [{ kind: 'chain-not-an-array', chain: 2 }, 'chains[2]'],
+      [{ kind: 'empty-chain', chain: 3 }, 'chains[3] holds no links'],
+      [{ kind: 'bad-link', chain: 1, link: 4 }, 'chains[1][4]'],
+      [{ kind: 'addresses-not-an-object' }, 'addresses is not an object'],
+      [{ kind: 'bad-address-list', host: 'h.example' }, 'addresses["h.example"]'],
+    ]
+    for (const [failure, part] of lines) expect(describeReachGrantsFileFailure(failure)).toContain(part)
   })
 })

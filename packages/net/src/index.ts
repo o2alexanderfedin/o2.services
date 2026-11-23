@@ -17,6 +17,9 @@ export type { AgentRequest, AgentResponse } from './protocol.ts'
 // second, more lenient parser beside it is exactly how a persisted certificate would
 // come to be trusted on terms the wire would have refused.
 export { decodeNodeRecords, encodeNodeRecords, parseCertificate } from './protocol.ts'
+// CAP-04 (47-18) - `bin/agent.ts --reach-grants <path>` reads its file through these.
+export { decodeReachGrantsFile, describeReachGrantsFileFailure } from './protocol.ts'
+export type { ReachGrantsFile, ReachGrantsFileFailure, ReachGrantsFileResult } from './protocol.ts'
 
 // Enrollment over the fabric's own protocol — AUTH-01, AUTH-04.
 export { enrolOverRpc, UNREACHABLE_PROVIDER } from './enrol-client.ts'

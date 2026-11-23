@@ -1223,6 +1223,136 @@ function parseDelegation(value: CanonicalValue): Delegation | null {
 }
 
 /**
+ * CAP-04 (47-18) - an operator's reach-grants file, decoded: what `bin/agent.ts
+ * --reach-grants <path>` reads into `FabricNodeOptions.reachGrants`.
+ *
+ * The file is JSON, `{ "operatorKey": "<64 hex>", "chains": [[<link>, ...], ...],
+ * "addresses": { "<host>": ["<address or CIDR>", ...] } }`, with `addresses` optional
+ * (47-GAPS A15, o2 #63: the hosts whose resolved addresses the operator lists; a host with no
+ * listing may resolve only to publicly routable addresses). A file and not argv because a
+ * delegation chain on a command line is in every process listing.
+ *
+ * **Every link goes through {@link parseDelegation}, the parser the wire uses**, so the file
+ * and an `exec` frame cannot disagree about what a reach link is. No link is verified here:
+ * the grant decision verifies the chain per dispatch, against the clock then.
+ *
+ * An unknown top-level field is refused rather than ignored, so a misspelt `addresses` is a
+ * named start failure and not a silently empty listing. Only the shape of an address entry is
+ * checked here (a string); whether it parses as an address or a CIDR range is the Node tier's
+ * check, because it needs `node:net` and this module is portable.
+ */
+export interface ReachGrantsFile {
+  readonly operatorKey: PublicKeyHex
+  readonly chains: readonly (readonly Delegation[])[]
+  readonly addresses?: Readonly<Record<string, readonly string[]>>
+}
+
+/** Why a reach-grants file was refused. The first failure found, by name. */
+export type ReachGrantsFileFailure =
+  | { readonly kind: 'not-json'; readonly detail: string }
+  | { readonly kind: 'not-an-object' }
+  | { readonly kind: 'unknown-field'; readonly field: string }
+  | { readonly kind: 'bad-operator-key' }
+  | { readonly kind: 'chains-not-an-array' }
+  | { readonly kind: 'chain-not-an-array'; readonly chain: number }
+  | { readonly kind: 'empty-chain'; readonly chain: number }
+  | { readonly kind: 'bad-link'; readonly chain: number; readonly link: number }
+  | { readonly kind: 'addresses-not-an-object' }
+  | { readonly kind: 'bad-address-list'; readonly host: string }
+
+export type ReachGrantsFileResult =
+  | { readonly ok: true; readonly grants: ReachGrantsFile }
+  | { readonly ok: false; readonly failure: ReachGrantsFileFailure }
+
+const REACH_GRANTS_FILE_FIELDS: ReadonlySet<string> = new Set(['operatorKey', 'chains', 'addresses'])
+
+/** A plain JSON object, not an array and not null. */
+function asJsonObject(value: unknown): { readonly [k: string]: unknown } | null {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+    ? (value as { readonly [k: string]: unknown })
+    : null
+}
+
+/** Decode a reach-grants file. See {@link ReachGrantsFile}. */
+export function decodeReachGrantsFile(text: string): ReachGrantsFileResult {
+  const refuse = (failure: ReachGrantsFileFailure): ReachGrantsFileResult => ({ ok: false, failure })
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(text)
+  } catch (cause) {
+    return refuse({ kind: 'not-json', detail: cause instanceof Error ? cause.message : String(cause) })
+  }
+  const file = asJsonObject(parsed)
+  if (file === null) return refuse({ kind: 'not-an-object' })
+  for (const field of Object.keys(file)) {
+    if (!REACH_GRANTS_FILE_FIELDS.has(field)) return refuse({ kind: 'unknown-field', field })
+  }
+
+  // The rule `parseKeyHex` (`@o2/libp2p`) applies to every key flag on the agent: 64
+  // lower-case hex characters. Not imported, because this package may not depend on that one.
+  const operatorKey = file['operatorKey']
+  if (typeof operatorKey !== 'string' || !/^[0-9a-f]{64}$/.test(operatorKey)) {
+    return refuse({ kind: 'bad-operator-key' })
+  }
+
+  const chainsValue = file['chains']
+  if (!Array.isArray(chainsValue)) return refuse({ kind: 'chains-not-an-array' })
+  const chains: (readonly Delegation[])[] = []
+  for (const [chain, linksValue] of chainsValue.entries()) {
+    if (!Array.isArray(linksValue)) return refuse({ kind: 'chain-not-an-array', chain })
+    // A chain of no links grants nothing, and an operator who wrote one meant something else.
+    if (linksValue.length === 0) return refuse({ kind: 'empty-chain', chain })
+    const links: Delegation[] = []
+    for (const [link, value] of linksValue.entries()) {
+      // A JSON value is a `CanonicalValue` (no bytes, no CIDs), so the wire parser takes it.
+      const parsedLink = parseDelegation(value as CanonicalValue)
+      if (parsedLink === null) return refuse({ kind: 'bad-link', chain, link })
+      links.push(parsedLink)
+    }
+    chains.push(links)
+  }
+
+  const addressesValue = file['addresses']
+  if (addressesValue === undefined) return { ok: true, grants: { operatorKey, chains } }
+  const listing = asJsonObject(addressesValue)
+  if (listing === null) return refuse({ kind: 'addresses-not-an-object' })
+  const addresses: Record<string, readonly string[]> = {}
+  for (const [host, entries] of Object.entries(listing)) {
+    if (!Array.isArray(entries) || !entries.every((entry) => typeof entry === 'string')) {
+      return refuse({ kind: 'bad-address-list', host })
+    }
+    Object.defineProperty(addresses, host, { value: [...entries], enumerable: true })
+  }
+  return { ok: true, grants: { operatorKey, chains, addresses } }
+}
+
+/** One operator-facing line naming the first bad field of a reach-grants file. */
+export function describeReachGrantsFileFailure(failure: ReachGrantsFileFailure): string {
+  switch (failure.kind) {
+    case 'not-json':
+      return `is not JSON: ${failure.detail}`
+    case 'not-an-object':
+      return 'is not a JSON object'
+    case 'unknown-field':
+      return `has an unknown field ${JSON.stringify(failure.field)}; the fields are operatorKey, chains and addresses`
+    case 'bad-operator-key':
+      return 'operatorKey is not 64 lower-case hex characters'
+    case 'chains-not-an-array':
+      return 'chains is not an array of chains'
+    case 'chain-not-an-array':
+      return `chains[${String(failure.chain)}] is not an array of links`
+    case 'empty-chain':
+      return `chains[${String(failure.chain)}] holds no links`
+    case 'bad-link':
+      return `chains[${String(failure.chain)}][${String(failure.link)}] is not a delegation link the wire would accept`
+    case 'addresses-not-an-object':
+      return 'addresses is not an object of host to address list'
+    case 'bad-address-list':
+      return `addresses[${JSON.stringify(failure.host)}] is not an array of strings`
+  }
+}
+
+/**
  * Parse a signed name record off the wire. Every field validated — a security input.
  *
  * The same rule `parseDelegation` carries, for the same reason: a parser that accepted

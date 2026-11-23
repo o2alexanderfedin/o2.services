@@ -1,10 +1,12 @@
 import { spawn } from 'node:child_process'
 import type { ChildProcessByStdio } from 'node:child_process'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { hostname, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { Readable, Writable } from 'node:stream'
 import { fileURLToPath } from 'node:url'
+import { ed25519 } from '@noble/curves/ed25519.js'
+import { delegate, toHex } from '@o2/core'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { FabricNode } from './fabric-node.ts'
 import { stopChild as stopSpawned } from './child-teardown.ts'
@@ -89,6 +91,12 @@ interface Handshake {
    * `ownRecords` docblock exists to name.
    */
   readonly peers: readonly string[]
+  /** The provider-signed certificate, or `null` when this process did not enrol. */
+  readonly certificate: unknown
+  /** CAP-04 (47-18) - whether `--reach-grants` was given and decoded. */
+  readonly reachGrants: 'configured' | 'none'
+  /** CAP-04 (47-18) - read off the started node, so a grant that never reached it is `false`. */
+  readonly offersNetworkReach: boolean
   /**
    * BENCH-06 — the host this process is running on, stated by the process running on it.
    *
@@ -333,4 +341,88 @@ describe('BENCH-07 — an agent can be told which node to dial, and a failed dia
       spawnAgent(join(workdir, 'unreachable'), ['--peer-addr', unreachable]),
     ).rejects.toThrow(/exited early/)
   }, 60_000)
+})
+
+/**
+ * CAP-04 (47-18) - an operator grants reach from a file named on argv, never from argv.
+ *
+ * The file's link is signed for real, so a decoded file is one a grant decision could verify;
+ * but nothing here dispatches through it (`reach-fetch.node.test.ts` holds the decision). What
+ * these cases hold is the agent's half: the flag is read, a bad file stops the agent by name,
+ * and a good one reaches the node, which `offersNetworkReach` reads off the started node.
+ */
+describe('CAP-04 - an agent reads its reach grants from the file --reach-grants names', () => {
+  const operatorSeed = new Uint8Array(32).fill(0x5a)
+  const operatorKey = toHex(ed25519.getPublicKey(operatorSeed))
+  const audience = toHex(ed25519.getPublicKey(new Uint8Array(32).fill(0x5b)))
+  const link = delegate(operatorSeed, {
+    audience,
+    ownerId: operatorKey,
+    abilities: ['reach'],
+    expiresAt: Date.now() + 3_600_000,
+    hosts: ['api.example.com'],
+  })
+
+  async function grantsFile(name: string, value: unknown): Promise<string> {
+    const path = join(workdir, `${name}.json`)
+    await writeFile(path, typeof value === 'string' ? value : JSON.stringify(value), { mode: 0o600 })
+    return path
+  }
+
+  it('reports reachGrants none and no reach without the flag, and configured with a valid file', async () => {
+    const plain = await spawnAgent(join(workdir, 'plain'))
+    expect(plain.handshake.reachGrants).toBe('none')
+    expect(plain.handshake.offersNetworkReach).toBe(false)
+
+    const path = await grantsFile('valid', {
+      operatorKey,
+      chains: [[link]],
+      addresses: { 'api.example.com': ['10.0.0.0/8', '192.168.1.7'] },
+    })
+    const granted = await spawnAgent(join(workdir, 'granted'), ['--reach-grants', path])
+    expect(granted.handshake.reachGrants).toBe('configured')
+    // No certificate, so no fetch service: the node offers nothing it could not sign for.
+    expect(granted.handshake.offersNetworkReach).toBe(false)
+  }, 60_000)
+
+  it('exits 2 naming --reach-grants and the first bad field for a malformed file', async () => {
+    const cases: readonly [string, unknown, RegExp][] = [
+      ['not-json', '{', /--reach-grants \S+ is not JSON/],
+      ['bad-key', { operatorKey: 'AB', chains: [[link]] }, /--reach-grants \S+ operatorKey is not 64 lower-case hex/],
+      ['bad-link', { operatorKey, chains: [[{ ...link, hosts: ['b.example.com', 'a.example.com'] }]] }, /--reach-grants \S+ chains\[0\]\[0\] is not a delegation link/],
+      // Shape-valid for the portable decoder, refused by the Node tier's address check.
+      ['bad-address', { operatorKey, chains: [[link]], addresses: { 'api.example.com': ['10.0.0.0/33'] } }, /--reach-grants \S+ reachGrants\.addresses\["api\.example\.com"\]: "10\.0\.0\.0\/33" is not an IP address or CIDR range/],
+    ]
+    for (const [name, value, message] of cases) {
+      const path = await grantsFile(name, value)
+      const refused = await spawnAgent(join(workdir, name), ['--reach-grants', path]).then(
+        () => 'started',
+        (cause: unknown) => (cause instanceof Error ? cause.message : String(cause)),
+      )
+      expect(refused).toMatch(/exited early with 2/)
+      expect(refused).toMatch(message)
+    }
+    const missing = join(workdir, 'absent.json')
+    await expect(spawnAgent(join(workdir, 'absent'), ['--reach-grants', missing])).rejects.toThrow(
+      /exited early with 2[\s\S]*--reach-grants \S+absent\.json could not be read/,
+    )
+  }, 120_000)
+
+  it('hands a valid file to the node: an enrolled agent with grants offers network reach, and without them does not', async () => {
+    const provider = await spawnAgent(join(workdir, 'provider'), ['--issues-certificates', '--max-issued-per-window', '64'])
+    const userKey = join(workdir, 'user.key')
+    await writeFile(userKey, new Uint8Array(32).fill(0x5c), { mode: 0o600 })
+    const enrol = ['--provider-addr', provider.handshake.multiaddrs[0] as string, '--user-key', userKey]
+
+    const path = await grantsFile('enrolled', { operatorKey, chains: [[link]] })
+    const granting = await spawnAgent(join(workdir, 'granting'), [...enrol, '--reach-grants', path])
+    expect(granting.handshake.certificate).not.toBeNull()
+    expect(granting.handshake.reachGrants).toBe('configured')
+    expect(granting.handshake.offersNetworkReach).toBe(true)
+
+    // The control: the same enrolment without the flag. So `true` above is the file's doing.
+    const plain = await spawnAgent(join(workdir, 'enrolled-plain'), enrol)
+    expect(plain.handshake.certificate).not.toBeNull()
+    expect(plain.handshake.offersNetworkReach).toBe(false)
+  }, 120_000)
 })
