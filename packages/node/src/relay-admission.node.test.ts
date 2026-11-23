@@ -1330,9 +1330,10 @@ describe('AUTH-02 — the relay consults RelayAdmission at the reservation, and 
    * was never answered. The gate threw those answers away. A peer whose every answer
    * lands just past its own window is therefore refused for not answering, though it
    * answered. A red run with the settlements logged was not caught, so that the red ones had
-   * exactly this shape is inferred, not observed. In another stressed run the same race
-   * refused the **enrolled** member's renewal, and a refused peer never retries, so this is a
-   * lockout and not only a wrong reason.
+   * exactly this shape is inferred from load alone. It was then shown directly: a check-phase
+   * stall planted in the seed's own process (B20 in `47-GAPS.md`) turned the old gate red with
+   * B20's text and left this one green. A refused peer never retries, so for an **enrolled**
+   * peer the same refusal would last until it reconnects; the admitted arm below pins that.
    *
    * ## The rule this pins
    *

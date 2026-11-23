@@ -1186,9 +1186,9 @@ export function relayAdmissionGate(
     // `gated-seed.e2e.test.ts`: this relay's own event loop stalled, the windows fired late,
     // and peers' answers to abandoned asks arrived 22-47 ms after their windows closed — read
     // by nobody. A gate that discards answers it is still inside its budget to read refuses a
-    // peer "for not answering" that did answer, and a refused peer never retries, so an
-    // enrolled one was locked out. `RELAY_ADMISSION_ATTEMPT_MS` is how often to ask again, not
-    // how long an answer stays worth reading. Neither number moved.
+    // peer "for not answering" that did answer. A refused peer never retries, so for an enrolled
+    // peer that refusal would last until it reconnects. `RELAY_ADMISSION_ATTEMPT_MS` is how
+    // often to ask again, not how long an answer stays worth reading. Neither number moved.
     const answer: { body?: CanonicalValue } = {}
     let answered: () => void = () => {}
     const anyAnswer = new Promise<void>((resolve) => {
