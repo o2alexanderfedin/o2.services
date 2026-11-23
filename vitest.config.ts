@@ -1234,8 +1234,17 @@ const NODE_MEASUREMENT = {
    * file existed and 252 with it, and the sorted diff is exactly this one path (the `agents`
    * project's 31 are unchanged, so the two-project figure moves by the same one). `tests`
    * stays at 4055 for the reason 47-01 gives above.
+   *
+   * ## 2026-11-22 (Phase 47, plan 14, APP-02): 280 -> 282, and `tests` again does NOT follow
+   *
+   * Two files: `packages/net/src/host-runtime-protocol.test.ts` (the host-runtime codec and the
+   * host's stateful refusals, no node) and `packages/node/src/host-runtime.node.test.ts` (#61's
+   * criteria at real `FabricNode`s). Measured by collection: `npx vitest list --project node
+   * --filesOnly` read 252 at this plan's base (47-12's reading, the tree unchanged since in that
+   * respect) and **254** with both, and the two new paths are exactly these (the `agents`
+   * project's 31 are unchanged). `tests` stays at 4055 for the reason 47-01 gives above.
    */
-  files: 280,
+  files: 282,
   tests: 4055,
   /**
    * Sum of the per-file costs the table below records, over **every** file of **both**
@@ -1305,7 +1314,15 @@ const NODE_MEASUREMENT = {
    * readings and the conditions. It is a listed row, so the listed total and this field move by
    * the same 12 302 and the slack over the listed rows does not change.
    */
-  sumOfFileSpansMs: 2_451_097,
+  /**
+   * **2 451 097 -> 2 455 005 on 2026-11-22 (Phase 47, plan 14, APP-02).** One file,
+   * `host-runtime.node.test.ts`, at **3 908 ms** by the same module-lifecycle instrument, the
+   * median of three solo runs; see its `MEASURED_NODE_SPANS` row. It is a listed row, so the
+   * listed total and this field move by the same 3 908. The other arrival of that plan,
+   * `packages/net/src/host-runtime-protocol.test.ts`, is a unit file (700, 768 and 730 ms by the
+   * same instrument) and is not listed.
+   */
+  sumOfFileSpansMs: 2_455_005,
   /**
    * What `--reporter=json` alone said the same two runs summed to: 979 703 ms for the
    * `node` project plus **343 313** ms for the eleven `aot` files as the `aot` run's own
@@ -1797,8 +1814,16 @@ const NODE_MEASUREMENT = {
    * joins `MEASURED_NODE_SPANS` (see its row) and leaves the unit set: `excludedInNode` moves by
    * that one file. Measured by collection: `O2_UNIT_ONLY=1 npx vitest list --project node
    * --filesOnly` reads one fewer with the row in place, and the file is absent from the list.
+   *
+   * **`unitFiles` 195 -> 196 on 2026-11-22 (Phase 47, plan 14, APP-02).** Of the two arrivals
+   * the `files` note names, `host-runtime-protocol.test.ts` joins the unit set (solo, three runs:
+   * 700, 768 and 730 ms by the module-lifecycle instrument, vitest `Duration` 880, 950 and
+   * 926 ms, load/core about 0.57) and `host-runtime.node.test.ts` joins `MEASURED_NODE_SPANS`
+   * above the cutoff, so `excludedInNode` moves by one and `unitFiles` by the other. Measured by
+   * collection: `O2_UNIT_ONLY=1 npx vitest list --project node --filesOnly` read 199 with both
+   * files and before the row, and reads one fewer with the row in place.
    */
-  unitFiles: 195,
+  unitFiles: 196,
   unitTests: 3280,
   // 10.24 s against the 2026-08-25 layer's 6.95 s, on the same contended host as the
   // run above and for the same reason — a fast loop is where a foreign core shows most.
@@ -2391,6 +2416,13 @@ const MEASURED_NODE_SPANS: readonly (readonly [string, number])[] = [
   ['packages/libp2p/src/certificate-renewal-loop.test.ts', 4_766],
   ['packages/node/src/checkpoint-agents.node.test.ts', 4_633],
   ['tools/aot/docker-gate.node.test.ts', 4_330],
+  // Added 2026-11-22 (Phase 47, plan 14, APP-02). Module-lifecycle instrument (`prepare + collect
+  // + setup + duration` off `TestModule.diagnostic()`), three solo runs on a 32-core host: 4 001,
+  // 3 889 and 3 908 ms, recorded at the median. 1-minute load 17.81 to 18.51 across them (load/core
+  // about 0.57), `real` 5.16, 5.13 and 5.13 s at `(user+sys)/real` 1.07 each. The file starts two
+  // real `FabricNode`s per real-node case, one of them an enrolment provider, so it clears
+  // `SLOW_CUTOFF_MS` about fourfold.
+  ['packages/node/src/host-runtime.node.test.ts', 3_908],
   ['packages/node/src/node-records.node.test.ts', 3_823],
   ['packages/core/src/sealed-secret.test.ts', 3_576],
   ['packages/node/src/reachability-guard.node.test.ts', 3_483],

@@ -1,8 +1,10 @@
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { verifyChain } from '@o2/core'
-import { HostRuntime } from '@o2/net'
+import { delegate, encodeCanonical, toHex, verifyChain } from '@o2/core'
+import type { CanonicalValue, NodeRecords } from '@o2/core'
+import { SEED_BYTES } from '@o2/libp2p'
+import { HostRuntime, blockCid } from '@o2/net'
 import type { HostRuntimeNode } from '@o2/net'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { FabricNode } from './fabric-node.ts'
@@ -15,6 +17,12 @@ import { FabricNode } from './fabric-node.ts'
  * a started node, exactly as page code would, and opens a `HostRuntime` on one port. The test
  * then holds the other port and acts as the runtime, sending only protocol messages.
  */
+
+/** The photo app's protocol id, from o2alexanderfedin/photo-compression#19. */
+const APP = '/spic/rpc/1.0.0'
+
+/** A's owner seed. It is the needle the secret scan looks for in every reply. */
+const USER_SEED = new Uint8Array(SEED_BYTES).fill(0x3c)
 
 let workdir: string
 const running: FabricNode[] = []
@@ -158,4 +166,191 @@ describe('APP-02 - #61 acceptance criteria against a real FabricNode', () => {
     expect(before['peerId']).toBeUndefined()
     expect(host.provider).toBeNull()
   })
+
+  it('carries app request and response both ways through the port, and the runtime frame is in the manifest', async () => {
+    const { a, b } = await enrolledPair()
+    const { runtime } = open(a)
+    await hello(runtime)
+
+    // B answers on the same app id with its own endpoint, as a remote app would.
+    const atB = await b.openAppEndpoint(APP)
+    let servedAtB = 0
+    atB.serve(async (_from, body) => {
+      servedAtB += 1
+      return Uint8Array.from((body as Uint8Array).toReversed())
+    })
+
+    expect(await runtime.ask({ op: 'app.open', protocol: APP })).toEqual({ v: 1, id: 1, ok: true })
+    // An odd size on purpose, so the manifest entry is identified by its exact length.
+    const body = new Uint8Array(1237).map((_, i) => i % 251)
+    const asked = await runtime.ask({ op: 'app.request', protocol: APP, to: b.peerId, body })
+    expect(asked['ok']).toBe(true)
+    expect([...(asked['body'] as Uint8Array)]).toEqual([...body].reverse())
+    expect(servedAtB).toBe(1)
+    // CAP-04 / T-47-36: the frame the runtime sent left through A's one egress tap.
+    expect(a.egress.manifest.entries).toContainEqual({ to: b.peerId, bytes: requestFrameBytes(1, body) })
+
+    // The other way: B asks A's app id, the runtime gets it as an event and answers it.
+    expect(await runtime.ask({ op: 'app.serve', protocol: APP })).toMatchObject({ ok: true })
+    const question = new Uint8Array([7, 7, 7])
+    const answerAtB = atB.request(a.peerId, question)
+    const incoming = await runtime.nextEvent('app.incoming')
+    expect(incoming).toMatchObject({ v: 1, event: 'app.incoming', protocol: APP, from: b.peerId })
+    expect([...(incoming['body'] as Uint8Array)]).toEqual([7, 7, 7])
+    const replied = await runtime.ask({ op: 'app.reply', incomingId: incoming['incomingId'], body: new Uint8Array([42]) })
+    expect(replied).toMatchObject({ ok: true })
+    expect([...((await answerAtB) as Uint8Array)]).toEqual([42])
+
+    assertNoSecretIn(runtime)
+  }, 90_000)
+
+  it('[probe APP-02/boundary] refuses an app body over the node message bound by name, and sends nothing', async () => {
+    const { a, b } = await enrolledPair()
+    const { runtime } = open(a)
+    await hello(runtime)
+    const atB = await b.openAppEndpoint(APP)
+    let servedAtB = 0
+    atB.serve(async (_from, body) => {
+      servedAtB += 1
+      return body
+    })
+    await runtime.ask({ op: 'app.open', protocol: APP })
+    const bound = a.transport.maxMessageBytes
+    const before = a.egress.manifest.entries.length
+    const over = await runtime.ask({ op: 'app.request', protocol: APP, to: b.peerId, body: new Uint8Array(bound + 1) })
+    expect(over).toMatchObject({ ok: false, refusal: 'body-too-large' })
+    expect(a.egress.manifest.entries.length).toBe(before)
+    expect(servedAtB).toBe(0)
+    // An app id the port never opened is refused by name, not timed out.
+    const unopened = await runtime.ask({ op: 'app.request', protocol: '/other/1.0.0', to: b.peerId, body: new Uint8Array(1) })
+    expect(unopened).toMatchObject({ ok: false, refusal: 'app-not-open' })
+    // The node's own refusal of a fabric id reaches the runtime by name.
+    const fabric = await runtime.ask({ op: 'app.open', protocol: '/o2/rpc/2.0.0' })
+    expect(fabric).toMatchObject({ ok: false, refusal: 'op-failed' })
+    expect(String(fabric['reason'])).toContain('/o2/')
+  }, 90_000)
+
+  it('puts and gets a block, finds its provider and records from a second node, and verifies a chain', async () => {
+    const { a, b } = await enrolledPair()
+    const atA = open(a).runtime
+    await hello(atA)
+
+    const bytes = new TextEncoder().encode('a block a runtime put through the port, 47-14')
+    const put = await atA.ask({ op: 'block.put', bytes })
+    const expected = (await blockCid(bytes)).toString()
+    expect(put).toEqual({ v: 1, id: 1, ok: true, cid: expected })
+    const got = await atA.ask({ op: 'block.get', cid: expected })
+    expect([...(got['bytes'] as Uint8Array)]).toEqual([...bytes])
+
+    // Discovery is asked from B's port: a node's asking index excludes the node itself
+    // (`DhtRecordIndexOptions.self`), so A's own runtime would never list A.
+    const atB = open(b).runtime
+    await hello(atB)
+    const providers = await atB.ask({ op: 'providers', cid: expected })
+    expect(providers['ok']).toBe(true)
+    expect(providers['nodeKeys']).toContain(a.nodeKey)
+    const records = await atB.ask({ op: 'recordsFor', nodeKey: a.nodeKey })
+    expect(records['ok']).toBe(true)
+    expect((records['records'] as NodeRecords).certificate.nodeKey).toBe(a.nodeKey)
+
+    // whoami names the owner; a chain from that owner to this node verifies, an empty one does not.
+    const who = await atA.ask({ op: 'whoami' })
+    // Scanned before anything reads the reply, so a leak through whoami is named as one.
+    assertNoSecretIn(atA)
+    expect(who['ownerKey']).toBe(a.certificate?.userKey)
+    const chain = [
+      delegate(USER_SEED, {
+        audience: a.nodeKey,
+        ownerId: 'photo-owner',
+        abilities: ['read'],
+        expiresAt: Date.now() + 60_000,
+      }),
+    ]
+    const base = { ownerKey: who['ownerKey'], ownerId: 'photo-owner', audience: a.nodeKey, ability: 'read' }
+    const good = await atA.ask({ op: 'verifyChain', chain, ...base })
+    expect(good['verdict']).toMatchObject({ ok: true, audience: a.nodeKey })
+    const empty = await atA.ask({ op: 'verifyChain', chain: [], ...base })
+    expect(empty['verdict']).toMatchObject({ ok: false, failure: { kind: 'empty-chain' } })
+
+    // Until 47-19 the fetch op is refused by name.
+    expect(await atA.ask({ op: 'fetch', url: 'https://example.org/' })).toMatchObject({ ok: false, refusal: 'fetch-not-wired' })
+
+    assertNoSecretIn(atA)
+    assertNoSecretIn(atB)
+  }, 90_000)
+
+  it('on close, refuses an outstanding app request, settles an unanswered incoming one, and sends stop', async () => {
+    const { a, b } = await enrolledPair()
+    const { host, runtime } = open(a)
+    await hello(runtime)
+    const atB = await b.openAppEndpoint(APP)
+    // B never answers, so the runtime's request stays outstanding.
+    atB.serve(() => new Promise<CanonicalValue>(() => {}))
+    await runtime.ask({ op: 'app.open', protocol: APP })
+    await runtime.ask({ op: 'app.serve', protocol: APP })
+    const outstanding = runtime.ask({ op: 'app.request', protocol: APP, to: b.peerId, body: new Uint8Array([1]) })
+    // And B asks A's app, which the runtime never answers.
+    const unanswered = atB.request(a.peerId, new Uint8Array([2]))
+    await runtime.nextEvent('app.incoming')
+
+    const closedAt = Date.now()
+    host.close()
+    expect(await outstanding).toMatchObject({ ok: false, refusal: 'closed' })
+    await runtime.nextEvent('stop')
+    // B is answered by name at once, not after its 30 s timeout.
+    expect(await unanswered).toEqual({ error: 'the host runtime closed' })
+    expect(Date.now() - closedAt).toBeLessThan(10_000)
+  }, 90_000)
 })
+
+/** B issues certificates and A enrols with it, so A has an owner and records to find. */
+async function enrolledPair(): Promise<{ readonly a: FabricNode; readonly b: FabricNode }> {
+  const b = await startNode('b', { issuesCertificates: 'issues-without-an-aggregate-budget' })
+  const a = await startNode('a', { enrollment: { userPrivateKey: USER_SEED, providerAddr: b.multiaddrs[0]! } })
+  expect(a.certificate, 'A enrolled without a certificate').not.toBeNull()
+  return { a, b }
+}
+
+async function hello(runtime: Runtime): Promise<void> {
+  const reply = await runtime.ask({ op: 'hello', name: 'o2-node-lane', version: '1' })
+  expect(reply['ok']).toBe(true)
+}
+
+/** The byte length of the request frame an app endpoint sends for request `id`. */
+function requestFrameBytes(id: number, body: CanonicalValue): number {
+  const encoded = encodeCanonical({ k: 'req', id, body })
+  if (!encoded.ok) throw new Error('request frame does not encode')
+  return encoded.bytes.byteLength
+}
+
+/**
+ * T-47-34: no reply or event carries A's owner seed, as bytes or as hex, nor a field named for
+ * secret key material. The needle is the seed this test supplied, so a public key or a digest
+ * of the same length cannot trip it.
+ */
+function assertNoSecretIn(runtime: Runtime): void {
+  const seedHex = toHex(USER_SEED)
+  const offences: string[] = []
+  const walk = (value: unknown, path: string): void => {
+    if (value instanceof Uint8Array) {
+      if (value.byteLength === USER_SEED.byteLength && value.every((byte, i) => byte === USER_SEED[i])) {
+        offences.push(`${path} is the seed`)
+      }
+      return
+    }
+    if (typeof value === 'string') {
+      if (value.toLowerCase().includes(seedHex)) offences.push(`${path} holds the seed in hex`)
+      return
+    }
+    if (value === null || typeof value !== 'object') return
+    for (const [key, inner] of Object.entries(value)) {
+      if (/secret|private|seed/i.test(key)) offences.push(`${path}.${key} names a secret`)
+      walk(inner, `${path}.${key}`)
+    }
+  }
+  const seen = [...runtime.replies, ...runtime.events]
+  expect(seen.length).toBeGreaterThan(0)
+  seen.forEach((message, i) => walk(message, `message[${i}]`))
+  expect(offences).toEqual([])
+}
+

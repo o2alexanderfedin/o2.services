@@ -68,6 +68,11 @@ function failed(detail: string): Outcome {
   return { ok: false, refusal: 'op-failed', detail }
 }
 
+/** The handler an app endpoint keeps after its host closed: every peer is refused by name. */
+async function refuseAfterClose(): Promise<never> {
+  throw new Error('the host runtime closed')
+}
+
 function messageOf(cause: unknown): string {
   if (cause instanceof RpcFailure) return `${cause.detail.kind}: ${cause.message}`
   return cause instanceof Error ? cause.message : String(cause)
@@ -102,8 +107,14 @@ export class HostRuntime {
 
   /**
    * Refuse every outstanding request `closed`, fail every app request the runtime has not
-   * answered, close the app endpoints this port opened, post a `stop` event and close the port.
-   * Idempotent.
+   * answered, post a `stop` event and close the port. Idempotent.
+   *
+   * **The app endpoints this port opened are not closed, and cannot be.** A node holds an app id
+   * until it stops (`openAppEndpoint` refuses a second open `already-open`, and no node method
+   * releases one), and closing the endpoint here would also drop the replies to the requests
+   * failed just above, so a remote peer would wait out its timeout. So each endpoint's handler is
+   * replaced by one that refuses at once, by name, and the node closes the endpoint when it
+   * stops. Releasing the id is 47-GAPS B10.
    */
   close(): void {
     if (this.#closed) return
@@ -114,7 +125,7 @@ export class HostRuntime {
       waiting.reject(new Error('the host runtime closed'))
     }
     this.#incoming.clear()
-    for (const [, rpc] of this.#apps) rpc.close()
+    for (const [, rpc] of this.#apps) rpc.serve(refuseAfterClose)
     this.#apps.clear()
     this.#post({ v: HOST_RUNTIME_PROTOCOL_VERSION, event: 'stop' })
     this.#closed = true
