@@ -44,6 +44,7 @@ import {
   DutyCycleGovernor,
   FetchSessions,
   LocalCapacity,
+  NETWORK_REACH_FEATURE,
   SelfRecordIndex,
   SignedNameResolver,
   StartOutcomeLedger,
@@ -1236,17 +1237,23 @@ export async function enrolledUserKey(blockstoreName?: string): Promise<PublicKe
  * `recordsFrom`, split out for the identical reason. One function computes it and the
  * index, the DHT publisher and `BrowserNode.certificate` all read through it, so a
  * certificate that changes under them cannot leave the three disagreeing.
+ *
+ * CAP-04 (47-17): `features` carries {@link NETWORK_REACH_FEATURE} exactly when this tab built
+ * a fetch service, by the Node tier's rule and for its reason (`fabric-node.ts`'s
+ * `ownRecords` doc): advertisement and the `reach-not-offered` refusal read one value, and a
+ * tab with no fetch service signs the `[]` it signed before.
  */
 function recordsFrom(
   certificate: NodeCertificate | null,
   identity: NodeIdentity,
   canExecuteSovereign: boolean,
+  offersNetworkReach: boolean,
 ): NodeRecords | 'holds-no-records' {
   if (certificate === null) return 'holds-no-records'
   return {
     certificate,
     capabilities: publishCapabilities(identity.seed, {
-      features: [],
+      features: offersNetworkReach ? [NETWORK_REACH_FEATURE] : [],
       sovereignFor: canExecuteSovereign ? [certificate.userKey] : [],
       issuedAt: certificate.issuedAt,
       expiresAt: certificate.expiresAt,
@@ -1263,6 +1270,7 @@ function ownRecords(
   canExecuteSovereign: boolean,
   store: Blockstore,
   withhold: SelfRecordIndexOptions['withhold'],
+  offersNetworkReach: boolean,
 ): SelfRecordIndex {
   return new SelfRecordIndex({
     nodeKey: identity.nodeKey,
@@ -1270,7 +1278,7 @@ function ownRecords(
     // A thunk — AUTH-04 renewal. A tab renews on the same fraction a server does, because
     // this module's own rule is that all nodes have equal functionality and the only
     // difference is discovery. A tab that could not renew would be a tab that expired.
-    records: () => recordsFrom(holder.current, identity, canExecuteSovereign),
+    records: () => recordsFrom(holder.current, identity, canExecuteSovereign, offersNetworkReach),
     withhold,
   })
 }
@@ -2521,6 +2529,7 @@ export class BrowserNode {
       sovereignty.canExecuteSovereign,
       store,
       withholdingFrom(egressDisposition),
+      fetchService !== null,
     )
 
     // SCHED-01 / NET-06 — this tab's *asking* index, reaching past the peers it happens to
@@ -2973,6 +2982,7 @@ export class BrowserNode {
               certificates.current,
               identity,
               sovereignty.canExecuteSovereign,
+              fetchService !== null,
             )
             return held === 'holds-no-records' ? undefined : held
           })
