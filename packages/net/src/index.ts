@@ -146,14 +146,12 @@ export { DEFAULT_FETCH_TIMEOUT_MS, FetchService } from './fetch-service.ts'
 export type { AddressPin, AddressPinner, FetchPort, FetchRefusal, FetchScope, PinnedAddress } from './fetch-service.ts'
 // APP-02 (o2 #61) - the host-runtime protocol v1 and the node side of one runtime port. No
 // in-tree entry point constructs `HostRuntime`: it is library surface for an embedder, first
-// consumed by o2alexanderfedin/photo-compression#19, so its callables are `OPEN_FINDINGS` rows.
-export {
-  HOST_RUNTIME_MAX_IN_FLIGHT,
-  HOST_RUNTIME_PROTOCOL_VERSION,
-  describeHostRuntimeRefusal,
-  encodeHostRuntimeReply,
-  parseHostRuntimeRequest,
-} from './host-runtime-protocol.ts'
+// consumed by o2alexanderfedin/photo-compression#19, so it is an `OPEN_FINDINGS` row. The three
+// codec functions (`parseHostRuntimeRequest`, `encodeHostRuntimeReply`,
+// `describeHostRuntimeRefusal`) stay module exports, off this barrel (47-GAPS B16, 2026-11-22):
+// they parse requests and encode replies, which is the node side, and only `HostRuntime` calls
+// them. A provider does the opposite and has imported none of them.
+export { HOST_RUNTIME_MAX_IN_FLIGHT, HOST_RUNTIME_PROTOCOL_VERSION } from './host-runtime-protocol.ts'
 export type {
   HostRuntimeOp,
   HostRuntimeOutbound,

@@ -1623,8 +1623,19 @@ interface OpenFinding {
  * `acceptInboundSocket`. The guard's first run over that tree named it as a stale row:
  * `expected [ 'cloudflare/acceptWebSocket' ] to deeply equal []`, with the reported set at 125
  * against registers at 126. Lowered by exactly the one row deleted; no other name moved.
+ *
+ * ## LOWERED 125 -> 122 on 2026-11-22 (Phase 47, 47-GAPS B16) - three rows deleted
+ *
+ * `net/parseHostRuntimeRequest`, `net/encodeHostRuntimeReply` and `net/describeHostRuntimeRefusal`
+ * came off `@o2/net`'s barrel (orchestrator ruling; the functions stay, and `HostRuntime` still
+ * calls them in-package). They are the node side of the codec: a provider encodes requests and
+ * parses replies, and the in-tree reference provider imported none of them. Off the barrel they
+ * are not exports the guard walks, so their rows went stale. The guard's first run over that tree
+ * named all three (`expected [ …(3) ] to deeply equal []`) with the reported set at 122 against
+ * registers at 125. Lowered by exactly the three rows deleted. `net/HostRuntime` stays, and so do
+ * the 47-14 RAISED note above and its reasoning.
  */
-const UNREACHABLE_CEILING = 125
+const UNREACHABLE_CEILING = 122
 
 const OPEN_FINDINGS: readonly OpenFinding[] = [
   {
@@ -1765,39 +1776,6 @@ const OPEN_FINDINGS: readonly OpenFinding[] = [
       + 'reference Worker is 47-24\'s and constructs nothing on the node side either. Read '
       + 'behaviourally by `packages/node/src/host-runtime.node.test.ts` at real FabricNodes. Closes '
       + 'when an entry point opens a host-runtime port.',
-  },
-  {
-    key: 'net/describeHostRuntimeRefusal',
-    declaredIn: 'packages/net/src/host-runtime-protocol.ts',
-    callers: 'unreachable-only',
-    reason:
-      'APP-02 (o2 #61), Phase 47 plan 47-14 - the sentence for each host-runtime refusal. Called '
-      + 'only by `HostRuntime` (`packages/net/src/host-runtime.ts`), which no entry point '
-      + 'constructs (see `net/HostRuntime`); on the barrel so a runtime provider renders the same '
-      + 'sentence. First consumer o2alexanderfedin/photo-compression#19. Closes with '
-      + '`net/HostRuntime`.',
-  },
-  {
-    key: 'net/encodeHostRuntimeReply',
-    declaredIn: 'packages/net/src/host-runtime-protocol.ts',
-    callers: 'unreachable-only',
-    reason:
-      'APP-02 (o2 #61), Phase 47 plan 47-14 - copies every Uint8Array of an outbound host-runtime '
-      + 'message and builds its transfer list. Called only by `HostRuntime` '
-      + '(`packages/net/src/host-runtime.ts`), which no entry point constructs (see '
-      + '`net/HostRuntime`). First consumer o2alexanderfedin/photo-compression#19. Closes with '
-      + '`net/HostRuntime`.',
-  },
-  {
-    key: 'net/parseHostRuntimeRequest',
-    declaredIn: 'packages/net/src/host-runtime-protocol.ts',
-    callers: 'unreachable-only',
-    reason:
-      'APP-02 (o2 #61), Phase 47 plan 47-14 - validates every field of a runtime message before '
-      + 'the host acts on it. Called only by `HostRuntime` (`packages/net/src/host-runtime.ts`), '
-      + 'which no entry point constructs (see `net/HostRuntime`); on the barrel so a provider can '
-      + 'check a message with the host\'s own codec. First consumer '
-      + 'o2alexanderfedin/photo-compression#19. Closes with `net/HostRuntime`.',
   },
   {
     key: 'core/reachSessionForRecord',
