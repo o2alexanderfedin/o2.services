@@ -4547,6 +4547,40 @@ export const MUTATIONS: readonly Mutation[] = [
     signatureSource: 'test-title',
     project: 'node',
   },
+  {
+    id: 'AD1',
+    why:
+      'CAP-04 (47-17), what a peer reads over RPC. The serving index must publish `network-reach` ' +
+      'exactly when the node built a fetch service. Passing `false` there makes a node that offers ' +
+      'reach invisible to every requestor that asks for it, while its refusals say it offers it.',
+    file: 'packages/node/src/fabric-node.ts',
+    find: '      withholdingFrom(egressDisposition),\n      fetchService !== null,',
+    replace: '      withholdingFrom(egressDisposition),\n      false && fetchService !== null,',
+    caughtBy: ['packages/node/src/fabric-node.node.test.ts'],
+    // Observed 2026-11-22: EXIT=1, `Tests  1 failed | 18 skipped (19)`,
+    // `expected [] to strictly equal [ 'network-reach' ]` (the RPC reading). Restored by the
+    // surgical inverse; `cmp` exit 0.
+    signature: 'publishes network-reach only on the node with a fetch service, and discovery selects it by that feature',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
+  {
+    id: 'AD2',
+    why:
+      'CAP-04 (47-17), what the keyspace holds. The DHT publisher calls `recordsFrom` a second time, ' +
+      'so the RPC reading alone cannot see it: passing `false` there publishes a record into the ' +
+      'keyspace that disagrees with the one the node serves.',
+    file: 'packages/node/src/fabric-node.ts',
+    find: '              sovereignty.canExecuteSovereign,\n              fetchService !== null,',
+    replace: '              sovereignty.canExecuteSovereign,\n              false && fetchService !== null,',
+    caughtBy: ['packages/node/src/fabric-node.node.test.ts'],
+    // Observed 2026-11-22: EXIT=1, `Tests  1 failed | 18 skipped (19)`,
+    // `expected [ [], [], [] ] to strictly equal [ [ 'network-reach' ], [], [] ]` (the keyspace
+    // reading). Restored by the surgical inverse; `cmp` exit 0.
+    signature: 'publishes network-reach only on the node with a fetch service, and discovery selects it by that feature',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
   // ── CL1, RETIRED 2026-08-24 ───────────────────────────────────────────────────────────
   //
   // It planted `export { Subject } from './cert-lifecycle.ts'` onto `@o2/core`'s barrel and was
