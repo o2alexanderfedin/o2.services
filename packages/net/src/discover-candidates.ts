@@ -71,20 +71,27 @@
  * certificate the user key was read off, so a reader sees both spellings of the same node
  * side by side instead of inferring one from the other.
  *
- * ## `requiredFeatures` is deliberately left to the caller, and callers pass none
+ * ## `requiredFeatures` comes from the module record, through {@link requiredFeaturesFor}
  *
- * `CapabilityRecord.features` is `[]` on every node this repository builds, and no
- * feature-detection dependency exists, so a query naming a feature excludes
- * everybody. Nothing here supplies one.
+ * Since 47-17 a node publishes `network-reach` in `CapabilityRecord.features` exactly when
+ * it has a fetch service; it publishes no other feature. A module whose signed record
+ * declares network reach is refused by every node that does not offer it, so a requestor
+ * that did not ask for the feature would place shards on nodes that can only refuse them.
+ * So every caller of {@link discoverCandidates} (`bin/agent.ts`, `bin/bench.ts`,
+ * `browser/demo/main.ts`) passes `requiredFeatures: requiredFeaturesFor(<the job's
+ * record>)`. One helper, so the three callers cannot come to disagree about what a
+ * declaring record asks for (47-18). This function itself still supplies none: the query
+ * is the caller's.
  *
  * Pure module.
  */
 
 import type { CID } from 'multiformats/cid'
-import { discoverExecutors, resolveReplicaSets } from '@o2/core'
+import { NETWORK_REACH_FEATURE, discoverExecutors, resolveReplicaSets } from '@o2/core'
 import type {
   Exclusion,
   ExecutorQuery,
+  NameRecord,
   NodeDescriptor,
   PublicKeyHex,
   RecordIndex,
@@ -196,6 +203,17 @@ export interface CandidateSet {
    * replica set never contains a node the lookup's own intersection excluded.
    */
   readonly replicaSets: readonly ReplicaSet[]
+}
+
+/**
+ * CAP-04 - the features a job's discovery query must ask for, read off its signed record.
+ *
+ * `['network-reach']` for a record that declares network reach (`wantsNetworkReach: true`),
+ * and `[]` for one that does not or for no record at all. A fresh array each call, so a
+ * caller that mutates its query cannot change what the next caller asks for.
+ */
+export function requiredFeaturesFor(record: NameRecord | undefined): readonly string[] {
+  return record?.wantsNetworkReach === true ? [NETWORK_REACH_FEATURE] : []
 }
 
 /**

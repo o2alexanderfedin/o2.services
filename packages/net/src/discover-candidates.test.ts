@@ -12,12 +12,12 @@ import {
   submitJob,
   toHex,
 } from '@o2/core'
-import type { NodeRecords, PublicKeyHex } from '@o2/core'
+import type { NameRecord, NodeRecords, PublicKeyHex } from '@o2/core'
 import type { CID } from 'multiformats/cid'
 import { describe, expect, it } from 'vitest'
 // Test-only relative import — see the note in distributed.test.ts.
 import { MODULE_WRITES_PARTITION } from '../../core/src/executor/fixtures.ts'
-import { RpcEndpoint, discoverCandidates, serveAgent } from './index.ts'
+import { RpcEndpoint, discoverCandidates, requiredFeaturesFor, serveAgent } from './index.ts'
 
 /**
  * SCHED-01's requestor half, end to end over `MemoryNetwork`.
@@ -70,6 +70,8 @@ async function fabricOf(options: {
   sovereignFor?: (i: number) => boolean
   /** Sign node `i`'s certificate with an issuer the requestor did not pin. */
   rogueIssuer?: (i: number) => boolean
+  /** The features node `i` publishes. Defaults to none. */
+  features?: (i: number) => readonly string[]
 }): Promise<Fabric> {
   const network = new MemoryNetwork()
   const authority = new EnrollmentAuthority({
@@ -107,7 +109,7 @@ async function fabricOf(options: {
     const records: NodeRecords = {
       certificate: enrolled.certificate,
       capabilities: publishCapabilities(priv, {
-        features: [],
+        features: [...(options.features?.(i) ?? [])],
         // Cleared for its OWN user key, which is what makes the descriptor's
         // `canExecuteSovereign` true for that user's work.
         sovereignFor: (options.sovereignFor?.(i) ?? true) ? [userKey] : [],
@@ -450,6 +452,52 @@ describe('AUTH-05 — the certificate that qualified a node survives into the de
       expect(found.replicaSets).toHaveLength(1)
       expect(found.replicaSets[0]?.certificates).toHaveLength(1)
       expect(found.replicaSets[0]?.canVerifyWithinOwnerDomain).toBe(false)
+    } finally {
+      fabric.close()
+    }
+  })
+})
+
+describe('CAP-04 - a declaring job asks only for nodes that offer network reach', () => {
+  // Only `wantsNetworkReach` is read; the other fields are shaped, not signed, because
+  // `requiredFeaturesFor` checks no signature (the executor does, at dispatch).
+  const plainRecord = { wantsNetworkReach: undefined } as unknown as NameRecord
+  const declaringRecord = { wantsNetworkReach: true } as unknown as NameRecord
+
+  it('asks for network-reach for a declaring record, and for nothing otherwise', () => {
+    expect(requiredFeaturesFor(declaringRecord)).toStrictEqual(['network-reach'])
+    expect(requiredFeaturesFor(plainRecord)).toStrictEqual([])
+    expect(requiredFeaturesFor(undefined)).toStrictEqual([])
+    // A fresh array each call: mutating one query cannot change the next.
+    expect(requiredFeaturesFor(declaringRecord)).not.toBe(requiredFeaturesFor(declaringRecord))
+  })
+
+  it('returns only the advertising node for a declaring record, and both for a plain one', async () => {
+    // Node 0 advertises network reach, node 1 does not.
+    const fabric = await fabricOf({ count: 2, features: (i) => (i === 0 ? ['network-reach'] : []) })
+    try {
+      const options = {
+        rpc: fabric.requestorRpc,
+        peers: () => fabric.nodes.map((n) => n.peerId),
+        index: 'asks-connected-peers-only' as const,
+        trustedIssuers: fabric.trustedIssuers,
+        now: () => NOW,
+        peerIdFor: fabric.peerIdFor,
+        dispatch: 'dispatches-unauthenticated' as const,
+      }
+      const declaring = await discoverCandidates(
+        { inputCid: fabric.inputCid, requiredFeatures: requiredFeaturesFor(declaringRecord) },
+        options,
+      )
+      expect(declaring.executors.map((e) => e.nodeId)).toStrictEqual(['peer-0'])
+      expect(declaring.excluded.map((one) => one.reason.kind)).toStrictEqual(['missing-features'])
+
+      // The control: the same index, a plain record, both nodes.
+      const plain = await discoverCandidates(
+        { inputCid: fabric.inputCid, requiredFeatures: requiredFeaturesFor(plainRecord) },
+        options,
+      )
+      expect(plain.executors.map((e) => e.nodeId).sort()).toStrictEqual(['peer-0', 'peer-1'])
     } finally {
       fabric.close()
     }

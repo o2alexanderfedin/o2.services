@@ -120,7 +120,7 @@ export type { AdmissionOptions, LocalAdmission } from './discovery.ts'
 // SCHED-01's requestor half — a data CID and a peer list become dispatchable
 // candidates. The bridge `discoverExecutors` never had: it answers in node keys and
 // a transport is addressed by peer ids.
-export { discoverCandidates } from './discover-candidates.ts'
+export { discoverCandidates, requiredFeaturesFor } from './discover-candidates.ts'
 export type { CandidateOptions, CandidateSet } from './discover-candidates.ts'
 
 // DATA-02 — one addressing contract, checked against every Blockstore adapter.

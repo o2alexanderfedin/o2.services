@@ -151,6 +151,7 @@ import {
   RemoteExecutor,
   discoverCandidates,
   reduceSovereignJob,
+  requiredFeaturesFor,
   rpcAdmission,
   submitJobWithEgress,
 } from '@o2/net'
@@ -2481,7 +2482,13 @@ if (sovereignOwners.length > 0) {
   let excluded = 0
   for (const contribution of contributions) {
     const found = await discoverCandidates(
-      { inputCid: contribution.cid, sovereignFor: contribution.ownerKey },
+      {
+        inputCid: contribution.cid,
+        sovereignFor: contribution.ownerKey,
+        // CAP-04 - read off the record `submitJobWithEgress` dispatches below, so a declaring
+        // module is only offered to nodes that advertise network reach (47-18).
+        requiredFeatures: requiredFeaturesFor(PRIMES_RECORD),
+      },
       {
         rpc: node.rpc,
         peers: () => node.verifiedPeers,
