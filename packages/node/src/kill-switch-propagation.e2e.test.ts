@@ -130,13 +130,16 @@ let workerPeerId: string
  * loses that connection was NOT found: client-side aborts and a 15 s `SIGSTOP` of the user
  * worker, each tried on a standalone instance, did not reproduce it.
  *
- * **CORRECTED 2026-11-23 (47-GAPS B19b).** A trigger WAS found, and the death is survivable since
- * `wrangler` 4.158.0. On a standalone `wrangler dev` of this worker, seven clients each held an
- * open WebSocket and sent a body-bearing POST every 4.9-5.1 s. On 4.125.0 the dev server exited
- * with code 1 after an empty `[ERROR]` in 5 of 5 runs. Two of the five debug logs flushed
- * `Error inside ProxyWorker` / `Network connection lost.` before the exit. On 4.158.0, 5 of 5 ran
- * 60 s with every request answered. Upstream fixed it in workers-sdk PR #15252 (issues #15451 and
- * #16741): `ProxyController` now logs that error as non-fatal, and the dev server continues.
+ * **CORRECTED 2026-11-23 (47-GAPS B19b).** A trigger for the same exit WAS found. It is not
+ * shown to be what loses the connection under host load. On a standalone `wrangler dev` of this
+ * worker, seven concurrent clients each held an open WebSocket and sent a body-bearing POST every
+ * 4.9-5.1 s. One such client alone, for 90 s, did not trigger it. On 4.125.0, seven clients made
+ * the dev server exit with code 1 after an empty `[ERROR]` in 5 of 5 runs. Two of the five debug
+ * logs flushed `Error inside ProxyWorker` / `Network connection lost.` before the exit. On 4.158.0
+ * the same stimulus ran 60 s in 5 of 5 runs, with every request answered and no error logged. So
+ * it no longer raises the error at all, and 4.158.0's tolerance of the error, when it does occur,
+ * was not observed. That tolerance is read from source: since workers-sdk PR #15252 (issues
+ * #15451, #15317), `ProxyController` logs the error as non-fatal and the dev server continues.
  * The race below stays, so that any other exit is still named and immediate: the arm rejects
  * with the exit and the dev server's last stderr, instead of a tab's dial error or a timeout.
  */
