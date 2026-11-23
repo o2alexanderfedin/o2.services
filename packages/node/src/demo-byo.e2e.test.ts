@@ -7,6 +7,7 @@ import { ed25519 } from '@noble/curves/ed25519.js'
 import { delegate, signName, toHex } from '@o2/core'
 import type { Delegation } from '@o2/core'
 import { KERNEL_RECORD, KERNEL_TRUST_ANCHOR, kernelBytes, piKernelBytes } from '@o2/demo'
+import { CID } from 'multiformats/cid'
 import { chromium } from 'playwright'
 import type { Browser, BrowserContext, Page } from 'playwright'
 import { createServer } from 'vite'
@@ -14,6 +15,8 @@ import type { ViteDevServer } from 'vite'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { fixtureViteCacheDir, launchFixtureBrowser } from './e2e-browser-launch.ts'
 import { signInDemoTab } from './e2e-signin.ts'
+// Test-only relative import, the one `two-tabs.e2e.test.ts` takes.
+import { MODULE_FETCHES_ONCE } from '../../core/src/executor/fixtures.ts'
 import { FabricNode } from './fabric-node.ts'
 
 /**
@@ -1129,7 +1132,7 @@ describe('bring your own — a record that declares network reach, entered throu
   const reachOperatorPriv = new Uint8Array(32).fill(58)
   const reachOperatorPub = toHex(ed25519.getPublicKey(reachOperatorPriv))
 
-  async function openGrantingTab(name: string, moduleCid: string, grant: boolean): Promise<GrantingTab> {
+  async function openGrantingTab(name: string, moduleCid: string, grant: boolean, hosts: readonly string[] = HOSTS): Promise<GrantingTab> {
     const provider = await FabricNode.start({
       relayAdmission: 'admits-any-peer',
       startReporting: 'reports-its-own-start',
@@ -1147,7 +1150,9 @@ describe('bring your own — a record that declares network reach, entered throu
       (url) => url.protocol === 'https:',
       async (route) => {
         hits.push(route.request().url())
-        await route.fulfill({ status: 200, contentType: 'text/plain', body: 'reached' })
+        // The page is on http://localhost and the target is another origin, so without this a
+        // granted fetch would end as a CORS failure after the route had already counted it.
+        await route.fulfill({ status: 200, contentType: 'text/plain', headers: { 'access-control-allow-origin': '*' }, body: 'reached' })
       },
     )
     const page = await context.newPage()
@@ -1178,7 +1183,7 @@ describe('bring your own — a record that declares network reach, entered throu
           ownerId: reachOperatorPub,
           abilities: ['reach'],
           expiresAt: Date.now() + 600_000,
-          hosts: [...HOSTS],
+          hosts: [...hosts],
           subject: { moduleCid },
         }),
       ],
@@ -1204,17 +1209,20 @@ describe('bring your own — a record that declares network reach, entered throu
     return tab
   }
 
-  /** The declaring record, entered through the page's own inputs. */
-  async function enterDeclaringRecord(): Promise<void> {
+  /**
+   * The declaring record, entered through the page's own inputs: the kernel over {@link HOSTS}
+   * unless a module tab D already holds and its hosts are named (47-GAPS B9(a)).
+   */
+  async function enterDeclaringRecord(module: { readonly cid: string; readonly hosts: readonly string[] } = { cid: KERNEL_RECORD.cid.toString(), hosts: HOSTS }): Promise<void> {
     const declaring = signName(harnessPriv, {
       name: 'o2-byo-reach-fixture',
-      cid: KERNEL_RECORD.cid,
+      cid: CID.parse(module.cid),
       version: 1,
       expiresAt: Date.now() + 600_000,
       wantsNetworkReach: true,
-      wantedHosts: [...HOSTS],
+      wantedHosts: [...module.hosts],
     })
-    await tabD.fill('#byo-module-cid', KERNEL_RECORD.cid.toString())
+    await tabD.fill('#byo-module-cid', module.cid)
     await tabD.fill('#byo-record-name', declaring.name)
     await tabD.fill('#byo-record-cid', declaring.cid.toString())
     await tabD.fill('#byo-record-version', String(declaring.version))
@@ -1222,7 +1230,14 @@ describe('bring your own — a record that declares network reach, entered throu
     await tabD.fill('#byo-record-signer', declaring.signer)
     await tabD.fill('#byo-record-signature', declaring.signature)
     await tabD.check('#byo-wants-network-reach')
-    await tabD.fill('#byo-wanted-hosts', '*.cdn.example.org, api.example.org')
+    await tabD.fill('#byo-wanted-hosts', module.hosts.join(', '))
+  }
+
+  /** `MODULE_FETCHES_ONCE`, put into tab D's store: a module that really fetches (47-GAPS B9(a)). */
+  const FETCHED_HOST = 'reach.o2.test'
+  async function putFetchingModule(): Promise<{ readonly cid: string; readonly hosts: readonly string[] }> {
+    const cid = await tabD.evaluate(async (bytes) => window.o2.putModule(bytes), [...MODULE_FETCHES_ONCE])
+    return { cid, hosts: [FETCHED_HOST] }
   }
 
   beforeAll(async () => {
@@ -1266,10 +1281,15 @@ describe('bring your own — a record that declares network reach, entered throu
    * 47-GAPS B7, the paired negative - before any granting tab exists, every executor this
    * dispatch reaches (tab D itself and the solo relay) verifies the record and holds no reach
    * grants, so each refuses every shard by name as a capability mismatch. The route on tab D's
-   * context counts https requests; the kernel calls no `fetch`, so that count is 0 in the
-   * positive case too and cannot fail here. The named refusal is what carries this case.
+   * context counts https requests.
+   *
+   * **Amended 2026-11-22 (plan 47-16, 47-GAPS B9(a)).** This case sent the kernel, which calls
+   * no `fetch`, so its zero request count could not fail. It now sends `MODULE_FETCHES_ONCE`,
+   * and the last case of this describe sends the same module to a granting tab and reads its
+   * request at that tab's route. Tab D and the solo relay have no fetch service, so the zero
+   * here is still structural, and the named refusal carries this case.
    */
-  it('refuses it on nodes that hold no reach grants, by name, and fetches nothing', async () => {
+  it('refuses a declaring module that fetches on nodes that hold no reach grants, by name, and fetches nothing', async () => {
     const hits: string[] = []
     await tabD.context().route(
       (url) => url.protocol === 'https:',
@@ -1278,7 +1298,7 @@ describe('bring your own — a record that declares network reach, entered throu
         await route.fulfill({ status: 200, contentType: 'text/plain', body: 'reached' })
       },
     )
-    await enterDeclaringRecord()
+    await enterDeclaringRecord(await putFetchingModule())
     const elapsed = await dispatch(tabD, 600_000)
     await tabD.context().unrouteAll()
     const hook = await byoHook(tabD)
@@ -1333,4 +1353,29 @@ describe('bring your own — a record that declares network reach, entered throu
     await tabD.fill('#byo-wanted-hosts', 'api.example.org')
     expect((await control(tabD)).reason).toContain('does not declare network reach')
   }, 120_000)
+
+  /**
+   * 47-GAPS B9(a), the paired positive: the negative's fetching module, entered through the same
+   * form, reaches the route of a tab that grants it. The kernel's granting tab is stopped first,
+   * so it cannot take this module's shards and refuse them for a chain that names the kernel.
+   */
+  it('runs the same fetching module on a granting tab, and its route counts the request', async () => {
+    for (const tab of grantingTabs) await tab.page.evaluate(async () => window.o2capability.stop())
+    const fetching = await putFetchingModule()
+    const f = await openGrantingTab('f', fetching.cid, true, fetching.hosts)
+    const dAddrs = await tabD.evaluate(async () => window.o2.waitForWebrtcAddr(60_000))
+    expect(await f.page.evaluate(async (address) => window.o2capability.dial(address), dAddrs[0] as string)).toBeTruthy()
+    await enterDeclaringRecord(fetching)
+    const elapsed = await dispatch(tabD, 600_000)
+    const hook = await byoHook(tabD)
+    const fLog = await f.page.evaluate(() => window.o2capability.reachLog())
+    process.stderr.write(
+      `[B9a+] ${elapsed}ms complete=${String(hook.complete)} statuses=${hook.statuses.join(',')} hits=${f.hits.join(',')}\n` +
+        `[B9a+] reach log ${fLog.join(' | ')}\n`,
+    )
+    expect(f.hits.length, fLog.join(' | ')).toBeGreaterThan(0)
+    expect(f.hits).toContain(`https://${FETCHED_HOST}/one`)
+    expect(fLog.some((line) => line.startsWith(`reach granted module=${fetching.cid}`))).toBe(true)
+    expect(hook.statuses).toContain('network-attested')
+  }, 900_000)
 })
