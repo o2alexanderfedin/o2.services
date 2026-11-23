@@ -2181,8 +2181,9 @@ const OPEN_FINDINGS: readonly OpenFinding[] = [
       "`BootstrapObject` calls and which takes `state.acceptWebSocket` through " +
       '`HibernatableSockets.adopt`, never `socket.accept()`; that file records the ' +
       '`socket.accept()` path being aborted after six idle minutes. So this function is the ' +
-      'superseded path, and its only callers are the 15 cases of `websocket-connection.test.ts`, ' +
-      'which drive `CloudflareWebSocketConnection` through it. Whether to delete it and re-drive ' +
+      'superseded path, and its only callers are 8 of the 12 cases of ' +
+      '`websocket-connection.test.ts`, which drive `CloudflareWebSocketConnection` through its ' +
+      '`connect()` helper. Whether to delete it and re-drive ' +
       'those cases is routed to the owner as 47-GAPS B15, because the fix is outside the register.',
   },
   {
