@@ -260,7 +260,16 @@ export class ReservationWatcher {
         return
       }
 
-      const failure = classifyReservationFailure(message)
+      // 47-GAPS B29: one failed RESERVE is one failure. libp2p logs the error where it throws
+      // it, with the message as the format string (`this.log.error(errMsg)`), and then each
+      // catch on the way up logs the same Error again as a `%e` argument: the store's, and for
+      // a discovered relay the transport's. Counting every line recorded 3 refusals for one
+      // refused RESERVE (measured 2026-11-24: 3 against 1 gate consult, 7 against 3). So only
+      // the throw site counts: a line whose format string is itself the failure.
+      // `relaying.node.test.ts` pins that site against the installed source.
+      const formatter = args[0]
+      if (typeof formatter !== 'string') return
+      const failure = classifyReservationFailure(formatter)
       if (failure === null) return
       this.#failures.push(failure)
       for (const listener of [...this.#listeners]) listener(failure)

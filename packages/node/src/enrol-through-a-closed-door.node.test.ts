@@ -714,6 +714,14 @@ describe('AUTH-04 — the two questions the gate’s revocation story rests on',
     )
     expect(consulted.filter((p) => p === joiner.peerId).length).toBe(3)
     expect(door.reservedPeerIds).not.toContain(joiner.peerId)
+    // 47-GAPS B29: the first refusal and the two re-asks are three RESERVEs, three refusals.
+    await until(
+      () => watcher.failures.filter((f) => f.kind === 'refused').length >= 3,
+      15_000,
+      'a refusal recorded for each of the three refused RESERVEs',
+      () => ({ failures: watcher.failures.length, consulted: consulted.length }),
+    )
+    expect(watcher.failures.filter((f) => f.kind === 'refused')).toHaveLength(3)
     const asksBeforeOpening = consulted.length
 
     // The door opens. Nothing else changes — the peer is not restarted, not re-dialled, and
@@ -1008,6 +1016,14 @@ describe('47-GAPS B26 — a joiner whose enrolment outlasted the relay admission
       () => ({ consulted }),
     )
     expect(consulted.filter((p) => p === joiner.peerId)).toHaveLength(1)
+    // **47-GAPS B29: one refused RESERVE is one recorded refusal.** libp2p logs the one thrown
+    // error on three lines (where it is thrown, the store's catch, the transport's catch), and
+    // the watcher counted every line, so this read 3 against 1 consult. `bin/agent.ts` writes a
+    // stderr line per recorded failure.
+    expect(
+      { refusals: watcher.failures.filter((f) => f.kind === 'refused').length, consulted: consulted.length },
+      'one refusal recorded per RESERVE the gate refused',
+    ).toEqual({ refusals: 1, consulted: 1 })
   }, 60_000)
 })
 
