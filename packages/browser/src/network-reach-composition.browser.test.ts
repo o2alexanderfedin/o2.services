@@ -194,9 +194,20 @@ describe('CAP-01 — a real BrowserNode refuses a declared module against sovere
     // Criterion 4, the second control: a non-declaring module must never be
     // refused for network reach either. Same reasoning as the public-control
     // case above — measured at full strength, so asserted at full strength.
-    expect(outcome.ok).toBe(true)
+    //
+    // 47-GAPS B28: a refusal prints its `reason` and the whole outcome. The bare
+    // `expect(outcome.ok).toBe(true)` read `expected false to be true` once in the browser lane
+    // under load, and nothing said why.
+    const observed = (): string => {
+      try {
+        return JSON.stringify(outcome, (_key, value: unknown) => (typeof value === 'bigint' ? value.toString() : value))
+      } catch {
+        return String(outcome)
+      }
+    }
+    expect(outcome.ok, outcome.ok ? '' : `refused: ${outcome.reason}; outcome ${observed()}`).toBe(true)
     if (!outcome.ok) return
-    expect(outcome.output).toBe(10)
+    expect(outcome.output, `outcome ${observed()}`).toBe(10)
   }, 60_000)
 })
 
