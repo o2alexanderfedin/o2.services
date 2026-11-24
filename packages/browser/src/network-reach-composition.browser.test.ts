@@ -64,8 +64,9 @@ const createWorker = (): Worker => new TaskExecutorWorker()
  * answers, the worker's own start-up included (stated in `worker-executor.ts`; not changed
  * here). In this lane a worker's module graph is served unbundled by the Vite dev server, and
  * under load that start-up, not the guest, ran past the 10 s default: the non-declaring
- * sovereign case read `refused: execution exceeded 10000ms` in the browser lane, chromium, 3
- * of 3 lane runs on 2026-11-24 at load 34-86 (32 cores), and green 14 of 15 alone, where its
+ * sovereign case read `refused: execution exceeded 10000ms` in the browser lane, chromium, in 3
+ * of 4 lane runs on 2026-11-24 (the reds started at load/core 1.07-1.93 on 32 cores, the green
+ * one at 0.45), and was green 14 of 15 alone, where its
  * first `execute()` took 93-388 ms. Traced in the lane (temporary lines, since removed), as the
  * time from a worker's creation to its first message: chromium's first worker sent none before
  * the deadline took its thread, its replacement 3 281 ms; WebKit 8 038 ms of an 8 047 ms
