@@ -2,6 +2,7 @@ import { spawn } from 'node:child_process'
 import type { ChildProcess } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
 import { readdirSync, rmSync } from 'node:fs'
+import { createServer } from 'node:net'
 import { join } from 'node:path'
 /**
  * How the e2e fixtures launch a browser, and the one Chromium flag they all pass.
@@ -572,4 +573,56 @@ function pruneStaleFixtureViteCaches(root: string): void {
     }
     rmSync(join(modules, entry), { recursive: true, force: true })
   }
+}
+
+/**
+ * A port free on the wildcard address AND on `127.0.0.1`, for a spawned `bin/seed.ts`'s
+ * `--port` — 47-GAPS B25, shared since B27.
+ *
+ * Neither probe alone is enough, measured on this host 2026-11-23: a `127.0.0.1` bind succeeds
+ * while another process holds the port on the wildcard, and a wildcard bind succeeds while
+ * another process holds it on `127.0.0.1` alone. The seed binds the wildcard and the specs dial
+ * `127.0.0.1`. The port can still be taken between this probe and the seed's bind, which is
+ * why a spawner uses the port {@link seedBannerPorts} reads, not this one.
+ *
+ * The HTTP port is still chosen by the spawner because `--port 0` is not "any port" to Vite: it
+ * falls back to 5173, a port other projects on a shared host use. `--ws-port 0` is the OS's
+ * choice, and the banner names it.
+ */
+export async function freeSeedHttpPort(): Promise<number> {
+  const bind = async (port: number, host?: string): Promise<number | null> =>
+    new Promise((resolve) => {
+      const probe = createServer()
+      probe.once('error', () => resolve(null))
+      const onListening = (): void => {
+        const address = probe.address()
+        const bound = address === null || typeof address === 'string' ? null : address.port
+        probe.close(() => resolve(bound))
+      }
+      if (host === undefined) probe.listen(port, onListening)
+      else probe.listen(port, host, onListening)
+    })
+  for (let attempt = 0; attempt < 8; attempt += 1) {
+    const port = await bind(0)
+    if (port !== null && (await bind(port, '127.0.0.1')) === port) return port
+  }
+  throw new Error('no port was free on both the wildcard address and 127.0.0.1 in 8 tries')
+}
+
+/**
+ * The HTTP and WebSocket ports a spawned `bin/seed.ts` actually bound, as its banner states
+ * them, or `undefined` while either line has not been written yet — 47-GAPS B25, shared since
+ * B27.
+ *
+ * The seed's Vite server binds every interface and is not `strictPort`: given a `--port` that
+ * another process holds on the wildcard, it moves to the next port without failing, and only
+ * the banner says so. The HTTP port is read off the join URL, which `bin/seed.ts` prints after
+ * its `trusts` and `enrol at` lines, and the WebSocket port off the first `relay` line. Each
+ * pattern needs text after the digits, so a chunk cut mid-number cannot match.
+ */
+export function seedBannerPorts(banner: string): { readonly httpPort: number; readonly wsPort: number } | undefined {
+  const httpPort = /^\s*http:\/\/\S+:(\d+)\/packages\/browser\/demo\/index\.html/m.exec(banner)?.[1]
+  const wsPort = /^\s*relay\s+\/ip4\/\S+\/tcp\/(\d+)\/ws\/p2p\//m.exec(banner)?.[1]
+  if (httpPort === undefined || wsPort === undefined) return undefined
+  return { httpPort: Number(httpPort), wsPort: Number(wsPort) }
 }

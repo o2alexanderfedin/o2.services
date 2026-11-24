@@ -1,7 +1,6 @@
 import { spawn } from 'node:child_process'
 import type { ChildProcessByStdio } from 'node:child_process'
 import { mkdtemp, readFile, rm } from 'node:fs/promises'
-import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -12,7 +11,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import type { PublicKeyHex } from '@o2/core'
 import type { IdentityProtection } from '@o2/libp2p'
 import { KERNEL_TRUST_ANCHOR } from '@o2/demo'
-import { launchFixtureBrowser } from './e2e-browser-launch.ts'
+import { freeSeedHttpPort, launchFixtureBrowser, seedBannerPorts } from './e2e-browser-launch.ts'
 import { E2E_PASSPHRASE, signInDemoTab } from './e2e-signin.ts'
 import { FabricNode, RELAY_ADMISSION_DEADLINE_MS } from './fabric-node.ts'
 import { stripComments } from './strip-comments.ts'
@@ -216,35 +215,6 @@ let pageUrl: string
 let harnessUrl: string
 let seedRelayAddr: string
 
-/**
- * A port free on the wildcard address AND on `127.0.0.1`, for the seed's HTTP server.
- *
- * Neither probe alone is enough, measured on this host 2026-11-23: a `127.0.0.1` bind succeeds
- * while another process holds the port on the wildcard, and a wildcard bind succeeds while
- * another process holds it on `127.0.0.1` alone. The seed binds the wildcard and this file
- * dials `127.0.0.1`. The port can still be taken before the seed binds it, which is why
- * {@link startSeed} uses the port the banner names, not this one.
- */
-async function freeHttpPort(): Promise<number> {
-  const bind = async (port: number, host?: string): Promise<number | null> =>
-    new Promise((resolve) => {
-      const probe = createServer()
-      probe.once('error', () => resolve(null))
-      const onListening = (): void => {
-        const address = probe.address()
-        const bound = address === null || typeof address === 'string' ? null : address.port
-        probe.close(() => resolve(bound))
-      }
-      if (host === undefined) probe.listen(port, onListening)
-      else probe.listen(port, host, onListening)
-    })
-  for (let attempt = 0; attempt < 8; attempt += 1) {
-    const port = await bind(0)
-    if (port !== null && (await bind(port, '127.0.0.1')) === port) return port
-  }
-  throw new Error('no port was free on both the wildcard address and 127.0.0.1 in 8 tries')
-}
-
 /** A node's own listening WebSocket address — never a circuit, which also matches `/ws`. */
 function directWsAddr(node: FabricNode): string {
   const found = node.browserDialableAddrs.find((address) => !address.includes('/p2p-circuit'))
@@ -331,7 +301,7 @@ async function startSeed(dir: string): Promise<Seed> {
       '--dir',
       dir,
       '--port',
-      String(await freeHttpPort()),
+      String(await freeSeedHttpPort()),
       '--ws-port',
       '0',
       '--reservations',
@@ -379,14 +349,13 @@ async function startSeed(dir: string): Promise<Seed> {
       // says the banner is complete rather than mid-write.
       const complete = /^\s*enrol at\s+/m.test(banner)
       // The ports the seed actually bound, as it states them — see the note at the spawn.
-      const httpPort = /^\s*http:\/\/\S+:(\d+)\/packages\/browser\/demo\/index\.html/m.exec(banner)?.[1]
-      const wsPort = /^\s*relay\s+\/ip4\/\S+\/tcp\/(\d+)\/ws\/p2p\//m.exec(banner)?.[1]
-      if (peerId === undefined || !complete || httpPort === undefined || wsPort === undefined) return
+      const ports = seedBannerPorts(banner)
+      if (peerId === undefined || !complete || ports === undefined) return
       clearTimeout(timer)
       resolve({
         child,
-        httpPort: Number(httpPort),
-        wsPort: Number(wsPort),
+        httpPort: ports.httpPort,
+        wsPort: ports.wsPort,
         peerId,
         banner,
         stderr: () => stderr,
