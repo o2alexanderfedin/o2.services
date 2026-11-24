@@ -1102,6 +1102,22 @@ const REGISTER: readonly StoreEntry[] = [
     ],
   },
   {
+    // 47-GAPS B24, 2026-11-23: `bin/agent.ts`'s user-key reader, moved here so `bin/seed.ts`
+    // enrols through the same one. It reads; it writes nothing.
+    file: 'packages/node/src/user-seed-file.ts',
+    media: ['filesystem'],
+    persists: 0,
+    named: 0,
+    secretShaped: 0,
+    holds: [
+      {
+        value: 'nothing — it reads the user key FILE an operator places, and hands the bytes to enrolment',
+        kind: 'not-a-secret',
+        why: 'a reader; in the register because it reaches the medium. The file it reads is a credential the operator places, not a value this module writes',
+      },
+    ],
+  },
+  {
     file: 'packages/node/src/sovereign-cids.ts',
     media: ['filesystem'],
     persists: 1,
@@ -1170,8 +1186,17 @@ const REGISTER: readonly StoreEntry[] = [
  * not a secret. The full node lane named it, verbatim: *"+ packages/net/src/host-runtime.ts
  * media=[] persists=1 named=0 secret=0"*. Closing condition, checkable: none; a host that offers
  * `block.put` writes a block.
+ *
+ * **54 -> 55 on 2026-11-23 (Phase 47, 47-GAPS B24), a reader-shaped entry, and
+ * {@link PERSIST_SITE_CEILING} is unmoved at the same commit**, the pairing the 52 -> 53
+ * paragraph above accepts. `packages/node/src/user-seed-file.ts` is `bin/agent.ts`'s user-key
+ * reader, moved out so `bin/seed.ts` enrols through the same one (owner ruling: relays and seeds
+ * hold certificates). Its only call is `readFile`, and it declares `persists: 0`. The full node
+ * lane named it, verbatim: *"+ packages/node/src/user-seed-file.ts media=[filesystem]
+ * persists=0 named=0 secret=0"*. No new store arrived: the read was already in `bin/agent.ts`.
+ * Closing condition, checkable: none; both binaries read a user key.
  */
-const STORE_CEILING = 54
+const STORE_CEILING = 55
 // **73 -> 75 on 2026-09-09, and the two sites are the pair named in the block above.** Both are
 // in `hosted-enrolment.ts`'s `flush`: one `put` for the aggregate issuance row and one for the
 // asking user key's. They move together with `STORE_CEILING` because this is a store arriving

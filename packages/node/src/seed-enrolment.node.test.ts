@@ -5,6 +5,9 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { afterEach, describe, expect, it } from 'vitest'
+import { ed25519 } from '@noble/curves/ed25519.js'
+import { toHex } from '@o2/core'
+import type { PublicKeyHex } from '@o2/core'
 import { SEED_BYTES } from '@o2/libp2p'
 import { stopChild } from './child-teardown.ts'
 import { FabricNode } from './fabric-node.ts'
@@ -22,6 +25,7 @@ import { FabricNode } from './fabric-node.ts'
  * the provider this file started, never with the argv it passed.
  */
 
+const PUBLISHER = toHex(ed25519.getPublicKey(new Uint8Array(32).fill(0x62))) as PublicKeyHex
 const SEED = fileURLToPath(new URL('./bin/seed.ts', import.meta.url))
 const SENTINEL = 'Ctrl-C to stop.'
 
@@ -74,7 +78,9 @@ describe('47-GAPS B24 — a seed holds a certificate from the provider it is tol
       relayAdmission: 'admits-any-peer',
       startReporting: 'reports-its-own-start',
       listen: ['/ip4/127.0.0.1/tcp/0'],
-      trustAnchors: 'runs-unsigned-artifacts',
+      // A pinned publisher key, not the opt-out: this node runs no artifact, and the opt-out is
+      // counted by `trust-anchors.node.test.ts`.
+      trustAnchors: [PUBLISHER],
       blockstoreDir: await madeDir('provider'),
       issuesCertificates: 'issues-without-an-aggregate-budget',
     })
