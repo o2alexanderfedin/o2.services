@@ -15,6 +15,10 @@ import type { PeerId } from '@libp2p/interface'
  * provider. So a tab whose enrolment took more than 3.5 s held a certificate and was never
  * reserved on the relay it was configured with.
  *
+ * `FabricNode.start` had the same order and the same defect (47-GAPS B26): a Node joiner whose
+ * enrolment was held 4.5 s through a TCP hop was refused by a relay pinning its issuer, and
+ * never reserved there. It calls this class after `serveAgent` too.
+ *
  * Measured 2026-11-23 against the real `bin/seed.ts`: the RESERVE-to-confirmation span was
  * 817-924 ms on a host at load 17-18 (32 cores). A 4 s hold planted before the tab's
  * `resolveCertificate` gave `denied by connection gater` 4.0 s after the RESERVE and

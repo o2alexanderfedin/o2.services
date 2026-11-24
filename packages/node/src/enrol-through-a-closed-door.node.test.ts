@@ -1,4 +1,6 @@
 import { mkdtemp, rm } from 'node:fs/promises'
+import { connect as connectNet, createServer as createNetServer } from 'node:net'
+import type { Socket } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
@@ -8,7 +10,7 @@ import { verifyCertificate } from '@o2/core'
 import type { PublicKeyHex } from '@o2/core'
 import { O2_RPC_PROTOCOL, SEED_BYTES, nodeKeyForPeerId } from '@o2/libp2p'
 import { encodeRequest, parseResponse } from '@o2/net'
-import { FabricNode } from './fabric-node.ts'
+import { FabricNode, RELAY_ADMISSION_DEADLINE_MS } from './fabric-node.ts'
 import type { FabricNodeOptions } from './fabric-node.ts'
 import { ReservationWatcher, STATUS_PERMISSION_DENIED } from './reservation-watch.ts'
 
@@ -694,6 +696,23 @@ describe('AUTH-04 — the two questions the gate’s revocation story rests on',
       () => ({ failures: watcher.failures, consulted }),
     )
     expect(joiner.certificate).not.toBeNull()
+
+    // **47-GAPS B26: the node asks again once, by itself, and the gate decides it.** Since
+    // 2026-11-23 `FabricNode.start` re-asks each relay after `serveAgent` when it holds a
+    // certificate (`RelayReask`: as `discovered`, and once more if that is refused), because a
+    // gated relay can refuse the RESERVE sent before enrolment finished. Until then this case
+    // read the gate's count straight after the first refusal and asserted it never moved;
+    // with the re-ask wired, that read lands inside the re-ask and the door opened under it.
+    // So the case waits for the two re-asks, both refused here, and reads libp2p's own
+    // behaviour after them: what is measured below is still that nothing asks again.
+    await until(
+      () => consulted.filter((p) => p === joiner.peerId).length >= 3,
+      30_000,
+      'the node’s own two re-asks after enrolment, both refused',
+      () => ({ failures: watcher.failures, consulted }),
+    )
+    expect(consulted.filter((p) => p === joiner.peerId).length).toBe(3)
+    expect(door.reservedPeerIds).not.toContain(joiner.peerId)
     const asksBeforeOpening = consulted.length
 
     // The door opens. Nothing else changes — the peer is not restarted, not re-dialled, and
@@ -714,7 +733,7 @@ describe('AUTH-04 — the two questions the gate’s revocation story rests on',
     )
     expect(door.reservedPeerIds).not.toContain(joiner.peerId)
     // And the gate was not even asked again, which is the sharper half: this is not a peer
-    // being re-judged and refused, it is a peer that never asks a second time.
+    // being re-judged and refused, it is a peer that asks no more after its own re-ask.
     expect(consulted.length).toBe(asksBeforeOpening)
 
     // What *does* work, short of a restart: a new connection. The reservation is attempted
@@ -830,4 +849,163 @@ describe('AUTH-04 — the two questions the gate’s revocation story rests on',
     expect(droppedAfterMs).toBeLessThan(ttlMs * 2)
     expect(door.reservedPeerIds).not.toContain(joiner.peerId)
   }, 180_000)
+})
+
+/**
+ * **47-GAPS B26 — a Node joiner whose enrolment outlasts the relay's admission deadline.**
+ *
+ * `FabricNode.start` dials its relays before `resolveCertificate` and `serveAgent`, the order
+ * a tab had until B25. The dial is what sends RESERVE, so a relay that pins issuers asks the
+ * joiner for `records` while it cannot answer yet, keeps asking for
+ * `RELAY_ADMISSION_DEADLINE_MS`, and refuses. libp2p does not ask that relay again on the same
+ * connection (the case above), so a joiner whose enrolment took longer than the deadline holds
+ * a certificate and is never reserved on the relay it was configured with.
+ *
+ * The slowness is made from the fixture side, with no change to the node: the provider is a
+ * separate node reached through a TCP hop that holds the joiner's first connection past the
+ * deadline. A separate provider is required, because a provider that is also the relay is
+ * already connected when enrolment dials it, and nothing could be held.
+ */
+describe('47-GAPS B26 — a joiner whose enrolment outlasted the relay admission deadline', () => {
+  /** Past the 3.5 s deadline, and under libp2p's 6 s per-address dial ceiling. */
+  const HOLD_MS = 4_500
+
+  /** Forward 127.0.0.1:<port> to `upstreamPort`, holding the first connection `HOLD_MS`. */
+  async function holdingHop(upstreamPort: number): Promise<{
+    readonly port: number
+    readonly heldMs: () => number | null
+    readonly close: () => Promise<void>
+  }> {
+    let connections = 0
+    let heldMs: number | null = null
+    const sockets = new Set<Socket>()
+    const server = createNetServer((client) => {
+      sockets.add(client)
+      client.pause()
+      connections += 1
+      const first = connections === 1
+      const openedAt = Date.now()
+      const forward = (): void => {
+        if (first) heldMs = Date.now() - openedAt
+        const upstream = connectNet(upstreamPort, '127.0.0.1')
+        sockets.add(upstream)
+        upstream.on('error', () => client.destroy())
+        client.on('error', () => upstream.destroy())
+        client.pipe(upstream)
+        upstream.pipe(client)
+        client.resume()
+      }
+      if (first) setTimeout(forward, HOLD_MS)
+      else forward()
+    })
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()))
+    const address = server.address()
+    if (address === null || typeof address === 'string') throw new Error('the hop has no port')
+    return {
+      port: address.port,
+      heldMs: () => heldMs,
+      close: async () => {
+        for (const socket of sockets) socket.destroy()
+        await new Promise<void>((resolve) => server.close(() => resolve()))
+      },
+    }
+  }
+
+  it('reserves the joiner on the gated relay once it holds a certificate', async () => {
+    const provider = await openDoor()
+    const issuer = provider.issuerKey
+    expect(issuer, 'the provider must issue certificates').not.toBeNull()
+    // **The subject: the real gate**, pinned to the provider's issuer, not a test gater.
+    const relay = await start({
+      blockstoreDir: join(workdir, 'gated-relay'),
+      relayAdmission: new Set<PublicKeyHex>([issuer as PublicKeyHex]),
+    })
+    const relayAddr = wsAddrOf(relay)
+    const providerAddr = wsAddrOf(provider)
+    const port = /\/tcp\/(\d+)\/ws\//.exec(providerAddr)?.[1]
+    if (port === undefined) throw new Error(`no /tcp/<port>/ws/ in ${providerAddr}`)
+    const hop = await holdingHop(Number(port))
+    try {
+      const watcher = new ReservationWatcher()
+      const joiner = await start({
+        blockstoreDir: join(workdir, 'slow-joiner'),
+        listen: [],
+        relayAddrs: [relayAddr],
+        reservationWatcher: watcher,
+        rpcTimeoutMs: 20_000,
+        enrollment: {
+          userPrivateKey: USER_SEED,
+          providerAddr: `/ip4/127.0.0.1/tcp/${hop.port}/ws/p2p/${provider.peerId}`,
+        },
+      })
+
+      // The premise, read rather than assumed: enrolment was held past the gate's deadline,
+      // and the relay refused the RESERVE it was sent before the joiner could answer. The
+      // hold is read against the deadline itself (B25's `a08`: a 4 s timer read 3999 ms).
+      expect(hop.heldMs()).not.toBeNull()
+      expect(hop.heldMs() as number).toBeGreaterThan(RELAY_ADMISSION_DEADLINE_MS)
+      await until(
+        () => watcher.failures.some((f) => f.kind === 'refused'),
+        30_000,
+        'the gated relay to refuse the joiner’s first RESERVE',
+        () => ({ failures: watcher.failures }),
+      )
+      expect(joiner.certificate).not.toBeNull()
+      const verdict = verifyCertificate(
+        joiner.certificate as NonNullable<typeof joiner.certificate>,
+        new Set<PublicKeyHex>([issuer as PublicKeyHex]),
+        Date.now(),
+      )
+      expect(verdict.ok, verdict.ok ? '' : verdict.reason).toBe(true)
+
+      // **The claim.** The relay the joiner was configured with holds it, with no restart and
+      // no new connection, and the gate that refused it decided this reservation too.
+      await until(
+        () => relay.reservedPeerIds.includes(joiner.peerId),
+        30_000,
+        'the gated relay to hold the enrolled joiner',
+        () => ({ reserved: relay.reservedPeerIds, failures: watcher.failures }),
+      )
+      expect(relay.reservedPeerIds).toContain(joiner.peerId)
+    } finally {
+      await hop.close()
+    }
+  }, 120_000)
+
+  /**
+   * **Never without a certificate.** The re-ask is for a node that can now prove who it is; a
+   * node that holds no certificate has nothing new to show a gated relay, so it is not asked
+   * again. Read against a test gater that refuses everything, so the count is the gate's own.
+   */
+  it('does not ask a refusing relay again for a joiner that holds no certificate', async () => {
+    const door = await openDoor()
+    const consulted: string[] = []
+    gaterOf(door).denyInboundRelayReservation = (source: PeerId): boolean => {
+      consulted.push(source.toString())
+      return true
+    }
+    const watcher = new ReservationWatcher()
+    const joiner = await start({
+      blockstoreDir: join(workdir, 'uncertified'),
+      listen: [],
+      relayAddrs: [wsAddrOf(door)],
+      reservationWatcher: watcher,
+    })
+    expect(joiner.certificate).toBeNull()
+    await until(
+      () => watcher.failures.some((f) => f.kind === 'refused'),
+      30_000,
+      'the uncertified joiner to be refused',
+      () => ({ failures: watcher.failures, consulted }),
+    )
+    // The re-ask, when it runs, runs within milliseconds of `serveAgent`, before `start`
+    // resolves; this window is many times that.
+    await stays(
+      () => consulted.filter((p) => p === joiner.peerId).length > 1,
+      5_000,
+      'the gate being asked about the uncertified joiner only once',
+      () => ({ consulted }),
+    )
+    expect(consulted.filter((p) => p === joiner.peerId)).toHaveLength(1)
+  }, 60_000)
 })

@@ -1651,8 +1651,15 @@ interface OpenFinding {
  * reached through `window.o2`. The guard's first run over that tree named it (`expected [
  * 'libp2p/RelayReask' ] to deeply equal []`), with the reported set at 124 against this bound at
  * 123. Raised by exactly the one row added.
+ *
+ * ## LOWERED 124 -> 123 on 2026-11-23 (Phase 47, 47-GAPS B26) - one row removed
+ *
+ * `libp2p/RelayReask` left `GLOBAL_OBJECT_HOP`: `FabricNode.start` builds it as well, so a Node
+ * joiner asks a gated relay again once it can answer `records`, and the guard reaches it without
+ * the hop. The guard named it (`expected [ 'libp2p/RelayReask' ] to deeply equal []`), with the
+ * reported set at 123 against this bound at 124. Lowered by exactly the one row removed.
  */
-const UNREACHABLE_CEILING = 124
+const UNREACHABLE_CEILING = 123
 
 const OPEN_FINDINGS: readonly OpenFinding[] = [
   {

@@ -157,11 +157,10 @@ export interface Disposition {
  * wrong.
  */
 const GLOBAL_OBJECT_HOP: readonly string[] = [
-  // 47-GAPS B25, 2026-11-23. `BrowserNode.start` constructs it and calls `wrap` and `reask`, so
-  // a tab whose enrolment outlasted a gated relay's deadline is asked for again. `BrowserNode.start`
-  // is reached through the `window.o2` assignment. Not read off the source: the derived case
-  // named it, *"expected [ 'libp2p/RelayReask' ] to deeply equal []"*.
-  'libp2p/RelayReask',
+  // `libp2p/RelayReask` sat here from 47-GAPS B25 until B26 (2026-11-23), when `FabricNode.start`
+  // became a second caller and the guard reached it: *"these symbols carry a disposition but the
+  // guard now reaches them — delete the entries: expected [ 'libp2p/RelayReask' ] to deeply
+  // equal []"*.
   // 47-GAPS B23, 2026-11-23 (owner ruling: the hosted runtime's name and version in the usage
   // telemetry). `FunnelReporter.hostedRuntime` calls it, and the demo calls that from
   // `main.ts#start` through `node.hostedRuntimes.observe`. `start` is a member of the `api`
@@ -922,8 +921,13 @@ export const DISPOSITIONS: readonly Disposition[] = [
  * answer `records`, and `BrowserNode.start` is hidden by the `window.o2` assignment. It is on
  * `@o2/libp2p`'s barrel because the caller is in `@o2/browser`. The derived case went red first
  * and named it, *"expected [ 'libp2p/RelayReask' ] to deeply equal []"*.
+ *
+ * **Lowered 75 -> 74 on 2026-11-23 (Phase 47, 47-GAPS B26)**, exactly that one entry removed:
+ * `FabricNode.start` now builds `RelayReask` too, so the guard reaches it without the hop and
+ * the derived case named it, *"these symbols carry a disposition but the guard now reaches them
+ * — delete the entries: expected [ 'libp2p/RelayReask' ] to deeply equal []"*.
  */
-export const DISPOSITION_CEILING = 75
+export const DISPOSITION_CEILING = 74
 
 /** `barrel/symbol` for every disposed entry — the form the guard's verdict list uses. */
 export function disposedKeys(register: readonly Disposition[] = DISPOSITIONS): Set<string> {

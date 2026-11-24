@@ -199,6 +199,7 @@ import {
   startCertificateRenewal,
   RELAY_MAX_RESERVATION_TTL_MS,
   PeerVerifier,
+  RelayReask,
   ADMITS_NO_PEER,
   FabricDhtGate,
   admitsAnyPeer,
@@ -2467,6 +2468,8 @@ export class FabricNode {
       }
     }
 
+    // 47-GAPS B26 — holds the relay transport so a refused RESERVE can be asked again.
+    const relayReask = new RelayReask()
     const libp2p = await createLibp2p({
       // AUTH-01. Without this line libp2p mints a fresh ephemeral key on every start, so
       // a node has no identity that outlives its process and no certificate could refer
@@ -2502,8 +2505,10 @@ export class FabricNode {
           ? {}
           : { appendAnnounce: [...options.appendAnnounce] }),
       },
+      // 47-GAPS B26 — the relay transport is held so a refused RESERVE can be asked again
+      // once this node holds a certificate. See the re-ask after `serveAgent` below.
       transports: viaRelay
-        ? [tcp(), webSockets(), circuitRelayTransport()]
+        ? [tcp(), webSockets(), relayReask.wrap(circuitRelayTransport())]
         : [tcp(), webSockets()],
       connectionEncrypters: [noise()],
       // Bare on purpose. `yamux({ maxEarlyStreams: N })` is available here and is
@@ -3695,6 +3700,16 @@ export class FabricNode {
       // A per-node setting, not a node kind — see this hook's own doc in `agent.ts`.
       attest: attestor,
     })
+
+    // 47-GAPS B26 — every relay was dialled above, before this node held a certificate or
+    // could answer `records`, so a gated relay whose deadline ran out during enrolment refused
+    // the RESERVE that dial sent, and libp2p does not ask again on that connection. This node
+    // can answer now, so each relay is asked once more, as a tab is (B25). Not awaited: a
+    // start is not held on a relay. The relay's gate decides every RESERVE this sends. See
+    // `RelayReask` for the asks and their bound.
+    if (certificate !== null && relayPeerIds.length > 0) {
+      void relayReask.reask(relayPeerIds.map((relay) => peerIdFromString(relay)))
+    }
 
     // Started here, and the trigger is start **and every peer arrival** rather than start
     // alone.
