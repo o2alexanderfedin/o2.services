@@ -6242,6 +6242,24 @@ export const MUTATIONS: readonly Mutation[] = [
     signatureSource: 'test-title',
     project: 'node',
   },
+  // 47-GAPS B29: one refused RESERVE recorded once. Observed by hand 2026-11-24 with the
+  // planted text shown, EXIT=1; restored by the surgical inverse, `cmp` 0.
+  {
+    id: 'B29a',
+    why:
+      '47-GAPS B29: `ReservationWatcher` records a failure only from the line libp2p logs where ' +
+      'it throws it. Classifying every line counts the same Error again at each catch on the way ' +
+      'up: three refusals for one refused RESERVE.',
+    file: 'packages/node/src/reservation-watch.ts',
+    find: '      const failure = classifyReservationFailure(formatter)\n',
+    replace: '      const failure = classifyReservationFailure(message)\n',
+    caughtBy: ['packages/node/src/enrol-through-a-closed-door.node.test.ts'],
+    // Observed: `Tests  1 failed | 7 skipped (8)`, `one refusal recorded per RESERVE the gate
+    // refused: expected { refusals: 3, consulted: 1 } to deeply equal { refusals: 1, consulted: 1 }`.
+    signature: 'does not ask a refusing relay again for a joiner that holds no certificate',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
   // 47-GAPS B30: a node stopped while its relay re-ask was in flight. Each plant observed by
   // hand 2026-11-24 with the planted text shown, EXIT=1; restored by the surgical inverse,
   // `cmp` 0. The browser tier's matching call (`browser-node.ts` `stop`) has no entry: with it
