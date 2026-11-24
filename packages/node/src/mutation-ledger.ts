@@ -6144,6 +6144,71 @@ export const MUTATIONS: readonly Mutation[] = [
     signatureSource: 'test-title',
     project: 'node',
   },
+  // 47-GAPS B25: a visitor enrolling while the tab is slow. Each plant observed by hand
+  // 2026-11-23 with the planted text shown, EXIT=1; restored by the surgical inverse, `cmp` 0.
+  {
+    id: 'B25a',
+    why:
+      '47-GAPS B25: `#enrol` waits for the start in flight and restarts on `appliedToRunningNode`. ' +
+      'Reading only `activity()`, a start that read the old decision comes up unenrolled and is ' +
+      'never restarted, so the tab holds no certificate.',
+    file: 'packages/browser/demo/index.html',
+    find:
+      '          if (startInFlight !== null) await startInFlight\n' +
+      '          if (window.o2.activity() !== null\n' +
+      '            && !(await window.o2.enrolmentOffer()).appliedToRunningNode) {\n',
+    replace: '          if (window.o2.activity() !== null) {\n',
+    caughtBy: ['packages/node/src/visitor-enrolment.e2e.test.ts'],
+    // Observed: `Tests  1 failed | 12 skipped (13)`, `expected undefined to be '8452c7ea…'`
+    // after `Matcher did not succeed in time`.
+    signature: 'enrols a tab whose start was still in flight when #enrol was pressed',
+    signatureSource: 'test-title',
+    project: 'e2e',
+  },
+  {
+    id: 'B25b',
+    why:
+      '47-GAPS B25: a tab asks its relays again after `serveAgent`. Without it, a gated relay that ' +
+      'refused the RESERVE sent before the tab could answer `records` never holds the tab.',
+    file: 'packages/browser/src/browser-node.ts',
+    find: '    if (certificate !== null && relayPeerIds.length > 0) {\n      void relayReask.reask(',
+    replace: '    if (relayPeerIds.length < 0) {\n      void relayReask.reask(',
+    caughtBy: ['packages/node/src/visitor-enrolment.e2e.test.ts'],
+    // Observed: `Tests  1 failed | 12 skipped (13)`, `timed out waiting for the --admit-issuer
+    // seed to advertise the enrolled tab 12D3KooW…`.
+    signature: 'admits a tab whose enrolment outlasted the relay admission deadline',
+    signatureSource: 'test-title',
+    project: 'e2e',
+  },
+  {
+    id: 'B25c',
+    why:
+      '47-GAPS B25: when another relay took the one discovered slot, the re-ask asks as ' +
+      '`configured`. Without it the relay the tab was told to use never holds it.',
+    file: 'packages/libp2p/src/relay-reask.ts',
+    find: '        if (first.name === HAD_ENOUGH) return configured()\n',
+    replace: '',
+    caughtBy: ['packages/libp2p/src/relay-reask.test.ts'],
+    // Observed: `Tests  1 failed | 6 passed (7)`, `expected 'held-on-second-ask' to be 'held-as-configured'`.
+    signature: 'asks as configured when another relay took the one discovered slot',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
+  {
+    id: 'B25d',
+    why:
+      '47-GAPS B25: each re-ask is bounded. Unbounded, an ask queued behind a reservation that ' +
+      'filled the last slot never settles (`reserveQueue.clear()` drops it unsettled), and the ' +
+      'relay is never asked as `configured`.',
+    file: 'packages/libp2p/src/relay-reask.ts',
+    find: '      bound,\n    ])',
+    replace: '    ])',
+    caughtBy: ['packages/libp2p/src/relay-reask.test.ts'],
+    // Observed: `Tests  1 failed | 6 passed (7)`, `Error: Test timed out in 5000ms.`
+    signature: 'gives up on an ask that never settles, and goes on',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
   // 47-GAPS B23, owner ruling 2026-11-23: the hosted runtime's name and version in the usage
   // telemetry, length-capped, with the disclosure updated. Each plant observed by hand
   // 2026-11-23 with the planted text shown, EXIT=1; restored by the surgical inverse, `cmp` true.
