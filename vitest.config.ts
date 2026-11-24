@@ -1376,7 +1376,14 @@ const NODE_MEASUREMENT = {
    * procedure below forbids inside one project; it is the same blend 47-03 and 47-14 made, stated
    * here so nobody reads this field as one run. A whole-project retake was not done.
    */
-  sumOfFileSpansMs: 2_578_621,
+  /**
+   * **2 578 621 -> 2 588 013 on 2026-11-24 (47-GAPS B26, B29, B30).** One listed row retaken,
+   * `enrol-through-a-closed-door.node.test.ts`, 63 601 -> 72 993 ms (+9 392), the median of
+   * three solo runs by the module-lifecycle instrument; see its row. The listed total and this
+   * field move by the same 9 392, so the slack over the listed rows does not change. Still a
+   * blend of runs, as the note above says.
+   */
+  sumOfFileSpansMs: 2_588_013,
   /**
    * What `--reporter=json` alone said the same two runs summed to: 979 703 ms for the
    * `node` project plus **343 313** ms for the eleven `aot` files as the `aot` run's own
@@ -2431,7 +2438,14 @@ const MEASURED_NODE_SPANS: readonly (readonly [string, number])[] = [
   ['packages/node/src/admission-agents.node.test.ts', 104_662],
   ['packages/node/src/discovery-agents.node.test.ts', 82_827],
   ['tools/aot/elflift-wasm-determinism.node.test.ts', 76_097],
-  ['packages/node/src/enrol-through-a-closed-door.node.test.ts', 63_601],
+  // Retaken 2026-11-24 (47-GAPS B26, B29, B30): 63 601 -> 72 993 ms. B26 added two cases and
+  // changed `does not retry`, B29 added a 15 s-bounded count, B30 added one case (about 1.2 s).
+  // Module-lifecycle instrument (`prepare + collect + setup + duration` off
+  // `TestModule.diagnostic()`), three solo runs back to back, recorded at the median; 73 015,
+  // 72 993 and 72 930 ms. 1-minute load 18 to 28 on 32 cores (other processes), `real` 74.07 to
+  // 74.21 s at `(user+sys)/real` 0.57. A solo reading, not a lane one: the other rows came from
+  // a whole-project run.
+  ['packages/node/src/enrol-through-a-closed-door.node.test.ts', 72_993],
   ['packages/node/src/sovereign-arm.node.test.ts', 61_788],
   ['packages/node/src/enrollment.node.test.ts', 48_300],
   ['packages/node/src/tree-reduce-agents.node.test.ts', 43_318],
