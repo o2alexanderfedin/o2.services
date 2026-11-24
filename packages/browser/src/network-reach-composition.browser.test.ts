@@ -57,6 +57,57 @@ afterEach(async () => {
 
 const createWorker = (): Worker => new TaskExecutorWorker()
 
+/**
+ * **47-GAPS B28 — the task deadline every tab in this file runs under.**
+ *
+ * `WorkerExecutor`'s deadline starts when a task is submitted and covers everything until it
+ * answers, the worker's own start-up included (stated in `worker-executor.ts`; not changed
+ * here). In this lane a worker's module graph is served unbundled by the Vite dev server, and
+ * under load that start-up, not the guest, ran past the 10 s default: the non-declaring
+ * sovereign case read `refused: execution exceeded 10000ms` in the browser lane, chromium, 3
+ * of 3 lane runs on 2026-11-24 at load 34-86 (32 cores), and green 14 of 15 alone, where its
+ * first `execute()` took 93-388 ms. Traced in the lane (temporary lines, since removed), as the
+ * time from a worker's creation to its first message: chromium's first worker sent none before
+ * the deadline took its thread, its replacement 3 281 ms; WebKit 8 038 ms of an 8 047 ms
+ * `execute()`. With this tab's deadline at 50 s for one lane run: chromium 13 616 ms, WebKit
+ * 10 223 ms, Firefox 1 316 ms, no `error` or `messageerror`, lane green.
+ *
+ * So the cases here carry a deadline above that start-up. **Every claim in the file is
+ * unchanged**: what left the cases is harness start-up time, and no case here reads the
+ * deadline itself. Below the 60 s case timeouts, so a worker that never starts is still a red
+ * that names the deadline. `allows for a slow worker start` below holds the mechanism.
+ */
+const WORKER_START_TOLERANT_DEADLINE_MS = 45_000
+
+/**
+ * A worker whose messages are held `delayMs` from its creation in both directions: a stand-in
+ * for one whose start-up is slow, with the real worker behind it.
+ */
+function slowStartingWorker(delayMs: number): () => Worker {
+  return () => {
+    const inner = new TaskExecutorWorker()
+    const ready = new Promise<void>((resolve) => setTimeout(resolve, delayMs))
+    const facade = {
+      postMessage: (message: unknown) => {
+        void ready.then(() => {
+          inner.postMessage(message)
+        })
+      },
+      addEventListener: (type: string, listener: (event: Event) => void) => {
+        inner.addEventListener(type, (event) => {
+          void ready.then(() => {
+            listener(event)
+          })
+        })
+      },
+      terminate: () => {
+        inner.terminate()
+      },
+    }
+    return facade as unknown as Worker
+  }
+}
+
 /** The `naming.test.ts` fixture pattern — an ephemeral key derived from one byte. */
 function keypair(seed: number): { priv: Uint8Array; pub: string } {
   const priv = new Uint8Array(32).fill(seed)
@@ -76,10 +127,14 @@ let seq = 0
  * docblock claim — "must still apply when provenance is the identity wrapper" — be
  * exercised for real rather than only argued.
  */
-async function startTab(label: string): Promise<BrowserNode> {
+async function startTab(
+  label: string,
+  worker: { readonly createWorker?: () => Worker; readonly taskDeadlineMs?: number } = {},
+): Promise<BrowserNode> {
   const node = await BrowserNode.start({
     relayAddrs: [],
-    createWorker,
+    createWorker: worker.createWorker ?? createWorker,
+    taskDeadlineMs: worker.taskDeadlineMs ?? WORKER_START_TOLERANT_DEADLINE_MS,
     blockstoreName: `o2-cap01-${label}-${seq++}`,
     trustAnchors: 'runs-unsigned-artifacts',
     sovereignty: { ownerId: 'alice', canExecuteSovereign: true },
@@ -209,6 +264,37 @@ describe('CAP-01 — a real BrowserNode refuses a declared module against sovere
     if (!outcome.ok) return
     expect(outcome.output, `outcome ${observed()}`).toBe(10)
   }, 60_000)
+
+  /**
+   * **47-GAPS B28 — the deadline counts a worker's start-up, so this file's tabs allow for it.**
+   * The worker's messages are held {@link SLOW_START_MS}, a stand-in for the start-up measured
+   * in the lane. Under a deadline below that, the non-declaring sovereign task is refused with
+   * the lane's own reason, a timeout and not a reach refusal; under this file's deadline it runs.
+   */
+  it('allows for a slow worker start: the deadline counts it, and the file deadline covers it', async () => {
+    const SLOW_START_MS = 900
+    const runOn = async (node: BrowserNode) => {
+      const moduleCid = await node.store.put(PROBE_EMITS_TEN)
+      const inputCid = await node.store.put(new Uint8Array([0x0a]))
+      return node.executor.execute({
+        moduleCid,
+        inputCid,
+        partitionIndex: 0,
+        partitionCount: 1,
+        label: 'sovereign',
+        ownerId: 'alice',
+        moduleRecord: nonDeclaringRecord(moduleCid),
+      })
+    }
+    const short = await startTab('slow-start-short', { createWorker: slowStartingWorker(SLOW_START_MS), taskDeadlineMs: 300 })
+    expect(await runOn(short)).toStrictEqual({ ok: false, reason: `execution exceeded 300ms on ${short.peerId}` })
+
+    const covered = await startTab('slow-start-covered', { createWorker: slowStartingWorker(SLOW_START_MS) })
+    const outcome = await runOn(covered)
+    expect(outcome.ok, outcome.ok ? '' : `refused: ${outcome.reason}`).toBe(true)
+    if (!outcome.ok) return
+    expect(outcome.output).toBe(10)
+  }, 60_000)
 })
 
 // ── CAP-04, plan 47-12 Task 3: a tab offers network reach only when it can ───────────────
@@ -268,6 +354,7 @@ async function startReachTab(options: {
   const node = await BrowserNode.start({
     relayAddrs: [],
     createWorker,
+    taskDeadlineMs: WORKER_START_TOLERANT_DEADLINE_MS,
     blockstoreName,
     trustAnchors: options.trustAnchors ?? [],
     whenSeedIsGone: 'mints-a-new-identity',
@@ -387,6 +474,7 @@ describe('CAP-02 - a tab grants reach exactly as a server does', () => {
     const node = await BrowserNode.start({
       relayAddrs: [],
       createWorker,
+      taskDeadlineMs: WORKER_START_TOLERANT_DEADLINE_MS,
       blockstoreName,
       trustAnchors: [publisher.pub],
       whenSeedIsGone: 'mints-a-new-identity',
@@ -604,6 +692,7 @@ describe('CAP-02 - success criterion 2 at a real BrowserNode', () => {
     const node = await BrowserNode.start({
       relayAddrs: [],
       createWorker,
+      taskDeadlineMs: WORKER_START_TOLERANT_DEADLINE_MS,
       blockstoreName,
       trustAnchors: options.anchors === 'pinned' ? [publisher.pub] : 'runs-unsigned-artifacts',
       sovereignty: { ownerId: 'alice', canExecuteSovereign: true },
