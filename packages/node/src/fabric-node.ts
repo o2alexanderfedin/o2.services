@@ -2026,6 +2026,11 @@ export class FabricNode {
    */
   readonly #lifecycle: { stopping: boolean }
   /**
+   * 47-GAPS B30: the relay re-ask started after `serveAgent`, not awaited. {@link stop} stops it
+   * first, so an ask still pending settles at once and holds no timer past the stop.
+   */
+  readonly #relayReask: RelayReask
+  /**
    * The libp2p datastore this node created in its own directory, or `null` when it has none or
    * was handed one. {@link stop} closes it last (47-GAPS A14): see `FsDatastore.close`.
    */
@@ -2066,6 +2071,7 @@ export class FabricNode {
     appReach: AppReach
     ownDatastore: FsDatastore | null
     lifecycle: { stopping: boolean }
+    relayReask: RelayReask
   }) {
     this.libp2p = parts.libp2p
     this.transport = parts.transport
@@ -2100,6 +2106,7 @@ export class FabricNode {
     this.#startLedger = parts.startLedger
     this.#ownDatastore = parts.ownDatastore
     this.#lifecycle = parts.lifecycle
+    this.#relayReask = parts.relayReask
   }
 
   /**
@@ -2470,6 +2477,10 @@ export class FabricNode {
 
     // 47-GAPS B26 — holds the relay transport so a refused RESERVE can be asked again.
     const relayReask = new RelayReask()
+    // 47-GAPS B30 — a start that fails after the re-ask began leaves no ask pending.
+    undo.push(() => {
+      relayReask.stop()
+    })
     const libp2p = await createLibp2p({
       // AUTH-01. Without this line libp2p mints a fresh ephemeral key on every start, so
       // a node has no identity that outlives its process and no certificate could refer
@@ -3557,6 +3568,7 @@ export class FabricNode {
       },
       ownDatastore,
       lifecycle,
+      relayReask,
     })
 
     // Unconditional, and that is the point: there is no construction path through
@@ -4314,6 +4326,9 @@ export class FabricNode {
     // 47-REVIEW WR-03: it still answers, but new work is refused by name (`refusesWhileStopping`
     // in the executor stack), and a running task's fetch sessions send nothing more.
     this.#lifecycle.stopping = true
+    // 47-GAPS B30: first, so an ask still pending settles now and holds no timer, and none is
+    // sent after this point. Before the transport stops, whose `stop()` clears its queue.
+    this.#relayReask.stop()
     await Promise.all(
       [...this.#apps].map(async ([protocol, app]) => {
         if (app.rpc === null) return

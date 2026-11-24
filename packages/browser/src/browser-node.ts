@@ -1804,6 +1804,7 @@ export class BrowserNode {
     declinedReach: readonly string[]
     appReach: AppReach
     lifecycle: { stopping: boolean }
+    relayReask: RelayReask
   }) {
     this.libp2p = parts.libp2p
     this.transport = parts.transport
@@ -1836,6 +1837,7 @@ export class BrowserNode {
     this.#declinedReach = parts.declinedReach
     this.#appReach = parts.appReach
     this.#lifecycle = parts.lifecycle
+    this.#relayReask = parts.relayReask
   }
 
   /** CAP-04 - this tab's one fetch service, or `null`. The grant adapter fetches through it. */
@@ -1916,6 +1918,11 @@ export class BrowserNode {
    * node never hands out an endpoint it is about to tear down.
    */
   readonly #lifecycle: { stopping: boolean }
+  /**
+   * 47-GAPS B30: the relay re-ask started after `serveAgent`, not awaited. {@link stop} stops it
+   * first, so an ask still pending settles at once and holds no timer past the stop.
+   */
+  readonly #relayReask: RelayReask
 
   readonly #relayFailures: readonly RelayDialFailure[]
 
@@ -2247,6 +2254,10 @@ export class BrowserNode {
 
     // 47-GAPS B25 — holds the relay transport so a refused RESERVE can be asked again.
     const relayReask = new RelayReask()
+    // 47-GAPS B30 — a start that fails after the re-ask began leaves no ask pending.
+    undo.push(() => {
+      relayReask.stop()
+    })
     const libp2p = await createLibp2p({
       // The only listen set a browser can offer.
       addresses: { listen: [...BROWSER_LISTEN] },
@@ -3191,6 +3202,7 @@ export class BrowserNode {
         log: writeReach,
       },
       lifecycle,
+      relayReask,
     })
     serveAgent({
       rpc,
@@ -3765,6 +3777,9 @@ export class BrowserNode {
    */
   async stop(): Promise<void> {
     this.worker.terminate()
+    // 47-GAPS B30, as in `fabric-node.ts`: an ask still pending settles now and none is sent
+    // after this point.
+    this.#relayReask.stop()
     // APP-01: app endpoints close with the fabric's, and their transports stop before the
     // fabric transport below, so the last transport to leave the shared limits is the fabric's.
     //

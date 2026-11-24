@@ -48,6 +48,18 @@ import type { PeerId } from '@libp2p/interface'
  * 2026-11-23, `dist/src/queue/index.js`). Measured: a re-ask queued behind the provider's
  * reservation did not settle in 90 s.
  *
+ * ## Stopping (47-GAPS B30)
+ *
+ * The re-ask is not awaited by a node's start, so it can still be running when the node
+ * stops. With two relays the transport sends one RESERVE at a time, the second relay's ask
+ * waits in its queue, and the transport's own `stop()` clears that queue without settling it:
+ * the ask could then end only on its {@link REASK_BOUND_MS} timer, and further asks followed.
+ * Measured 2026-11-24 before this repair: a process exited 9.9 s after its last `stop()`
+ * instead of 1.0 s, and `enrol-through-a-closed-door.node.test.ts` read a re-ask timer still
+ * live 500 ms after `FabricNode.stop()` resolved. {@link RelayReask.stop} settles every
+ * pending ask at once, clears its timer, and asks nothing more. Both tiers call it first in
+ * their `stop()`. The timer is also unref'd where the host has `unref`, as a backstop only.
+ *
  * ## Why the transport is held, not reached into
  *
  * `@libp2p/circuit-relay-v2` exports only the factory, so {@link RelayReask.wrap} wraps it and
@@ -75,6 +87,7 @@ export type ReaskOutcome =
   | { readonly relay: string; readonly kind: 'held-as-configured' }
   | { readonly relay: string; readonly kind: 'refused'; readonly reason: string }
   | { readonly relay: string; readonly kind: 'no-transport' }
+  | { readonly relay: string; readonly kind: 'stopped' }
 
 type Asked = { readonly ok: true } | { readonly ok: false; readonly name: string; readonly message: string }
 
@@ -93,17 +106,32 @@ function askerOf(transport: unknown): ReservationAsker | null {
   }
 }
 
+/** What an ask settles to when {@link RelayReask.stop} ran first. Not a refusal by a relay. */
+const STOPPED = 'ReaskStoppedError'
+
 async function ask(
   asker: ReservationAsker,
   peerId: PeerId,
   type: 'discovered' | 'configured',
   boundMs: number,
+  stop: AbortSignal,
 ): Promise<Asked> {
+  const stopped: Asked = { ok: false, name: STOPPED, message: 'the re-ask was stopped' }
+  if (stop.aborted) return stopped
   let timer: ReturnType<typeof setTimeout> | undefined
+  let onStop: (() => void) | undefined
   const bound = new Promise<Asked>((resolve) => {
     timer = setTimeout(() => {
       resolve({ ok: false, name: 'ReaskBoundError', message: `no answer within ${boundMs}ms` })
     }, boundMs)
+    // A backstop only, where the host has it: `stop` below is what releases the timer.
+    if (typeof timer === 'object' && typeof (timer as { unref?: unknown }).unref === 'function') {
+      ;(timer as { unref: () => void }).unref()
+    }
+    onStop = () => {
+      resolve(stopped)
+    }
+    stop.addEventListener('abort', onStop, { once: true })
   })
   try {
     return await Promise.race([
@@ -118,12 +146,14 @@ async function ask(
     ])
   } finally {
     if (timer !== undefined) clearTimeout(timer)
+    if (onStop !== undefined) stop.removeEventListener('abort', onStop)
   }
 }
 
 export class RelayReask {
   #asker: ReservationAsker | null = null
   readonly #boundMs: number
+  readonly #stop = new AbortController()
 
   constructor(options: { readonly boundMs?: number } = {}) {
     this.#boundMs = options.boundMs ?? REASK_BOUND_MS
@@ -151,25 +181,39 @@ export class RelayReask {
   async reask(relays: readonly PeerId[]): Promise<readonly ReaskOutcome[]> {
     const asker = this.#asker
     const boundMs = this.#boundMs
+    const stop = this.#stop.signal
     return Promise.all(
       relays.map(async (peerId): Promise<ReaskOutcome> => {
         const relay = peerId.toString()
         if (asker === null) return { relay, kind: 'no-transport' }
+        if (stop.aborted) return { relay, kind: 'stopped' }
         if (asker.hasReservation(peerId)) return { relay, kind: 'held' }
         const configured = async (): Promise<ReaskOutcome> => {
-          const third = await ask(asker, peerId, 'configured', boundMs)
-          return third.ok
-            ? { relay, kind: 'held-as-configured' }
-            : { relay, kind: 'refused', reason: third.message }
+          const third = await ask(asker, peerId, 'configured', boundMs, stop)
+          if (third.ok) return { relay, kind: 'held-as-configured' }
+          if (third.name === STOPPED) return { relay, kind: 'stopped' }
+          return { relay, kind: 'refused', reason: third.message }
         }
-        const first = await ask(asker, peerId, 'discovered', boundMs)
+        const first = await ask(asker, peerId, 'discovered', boundMs, stop)
         if (first.ok) return { relay, kind: 'held' }
+        if (first.name === STOPPED) return { relay, kind: 'stopped' }
         if (first.name === HAD_ENOUGH) return configured()
-        const second = await ask(asker, peerId, 'discovered', boundMs)
+        const second = await ask(asker, peerId, 'discovered', boundMs, stop)
         if (second.ok) return { relay, kind: 'held-on-second-ask' }
+        if (second.name === STOPPED) return { relay, kind: 'stopped' }
         if (second.name === HAD_ENOUGH) return configured()
         return { relay, kind: 'refused', reason: second.message }
       }),
     )
+  }
+
+  /**
+   * Settle every ask still pending, clear its timer, and ask nothing more — 47-GAPS B30.
+   *
+   * Idempotent. A `reask` begun after this returns `'stopped'` for every relay without asking.
+   * A node calls it first in its `stop()`, before the transport clears its own queue.
+   */
+  stop(): void {
+    this.#stop.abort()
   }
 }

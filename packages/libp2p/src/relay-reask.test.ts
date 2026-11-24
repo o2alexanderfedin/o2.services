@@ -22,7 +22,7 @@ function named(name: string, message: string): Error {
 }
 
 /** A store that answers each `addRelay` with the next scripted answer, and records the asks. */
-function scripted(answers: readonly Answer[], held = false): {
+function scripted(answers: readonly Answer[], held = false, boundMs = 50): {
   readonly reask: RelayReask
   readonly asks: string[]
 } {
@@ -39,7 +39,7 @@ function scripted(answers: readonly Answer[], held = false): {
       throw new Error('reservation failed with status PERMISSION_DENIED')
     },
   }
-  const reask = new RelayReask({ boundMs: 50 })
+  const reask = new RelayReask({ boundMs })
   reask.wrap(() => ({ reservationStore: store }))(undefined)
   return { reask, asks }
 }
@@ -94,5 +94,27 @@ describe('RelayReask', () => {
     const transport = { name: 'not a relay transport' }
     expect(bare.wrap(() => transport)(undefined)).toBe(transport)
     expect(bare.ready).toBe(false)
+  })
+
+  // 47-GAPS B30. The bound is a minute here, so an ask that settles in this case's time
+  // settled because of `stop`, not on its timer.
+  it('settles an ask still pending when stopped, and asks nothing more', async () => {
+    const { reask, asks } = scripted(['never', 'ok'], false, 60_000)
+    const pending = reask.reask([RELAY])
+    await new Promise((r) => setTimeout(r, 10))
+    expect(asks).toEqual(['discovered'])
+    const stoppedAt = Date.now()
+    reask.stop()
+    expect(await pending).toEqual([{ relay: RELAY.toString(), kind: 'stopped' }])
+    expect(Date.now() - stoppedAt).toBeLessThan(1_000)
+    expect(asks).toEqual(['discovered'])
+  })
+
+  it('asks nothing when stopped before it begins', async () => {
+    const { reask, asks } = scripted(['ok'])
+    reask.stop()
+    reask.stop()
+    expect(await reask.reask([RELAY])).toEqual([{ relay: RELAY.toString(), kind: 'stopped' }])
+    expect(asks).toEqual([])
   })
 })

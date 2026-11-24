@@ -1,6 +1,7 @@
 import { mkdtemp, rm } from 'node:fs/promises'
 import { connect as connectNet, createServer as createNetServer } from 'node:net'
 import type { Socket } from 'node:net'
+import { createHook } from 'node:async_hooks'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
@@ -1007,5 +1008,101 @@ describe('47-GAPS B26 — a joiner whose enrolment outlasted the relay admission
       () => ({ consulted }),
     )
     expect(consulted.filter((p) => p === joiner.peerId)).toHaveLength(1)
+  }, 60_000)
+})
+
+/**
+ * **47-GAPS B30 — a node stopped while its re-ask is still in flight.**
+ *
+ * `FabricNode.start` does not await `RelayReask.reask`, and each ask is bounded by a 10 s timer.
+ * With two relays the transport sends one RESERVE at a time (`reservationConcurrency` 1), so
+ * the second relay's ask waits in the queue behind the first. `stop()` runs
+ * `reserveQueue.clear()`, which drops a queued job without settling it, so that ask could end
+ * only on its timer. Measured 2026-11-24 in a standalone process before the fix: the process
+ * exited 9 945 and 9 952 ms after the last `stop()` resolved, against 1 002 ms with one relay.
+ * No RESERVE reached either relay after `stop()` in a 25 s watch, so the defect is the held
+ * timer, and that is what this case reads.
+ *
+ * The timers are read through `async_hooks`: every `Timeout` that `relay-reask.ts` itself
+ * created is recorded at `init` and dropped at `destroy`, so what is left after `stop()` is
+ * what the re-ask still holds. libp2p's own `AbortSignal.timeout` inside an `addRelay` is not
+ * counted (a first version of this case counted it and read one live timer on the fix).
+ */
+describe('47-GAPS B30 — a node stopped while its re-ask is in flight', () => {
+  it('releases every re-ask timer when it stops', async () => {
+    const live = new Set<number>()
+    const hook = createHook({
+      init(asyncId, type) {
+        if (type !== 'Timeout') return
+        const limit = Error.stackTraceLimit
+        Error.stackTraceLimit = 40
+        const stack = new Error().stack ?? ''
+        Error.stackTraceLimit = limit
+        // The frame that called `setTimeout`, so libp2p's own `AbortSignal.timeout` inside an
+        // `addRelay` the re-ask made is not counted as the re-ask's.
+        const lines = stack.split('\n')
+        const at = lines.findIndex((line) => line.includes('at setTimeout (node:timers'))
+        if (at >= 0 && (lines[at + 1] ?? '').includes('relay-reask.ts')) live.add(asyncId)
+      },
+      destroy(asyncId) {
+        live.delete(asyncId)
+      },
+    })
+    hook.enable()
+    try {
+      // Two relays. The first refusal of each is immediate; after that the first relay holds
+      // its answer, so a re-ask is on the wire to it and the second relay's is queued.
+      const HOLD_MS = 3_000
+      const holding = (consulted: number[]) => async (): Promise<boolean> => {
+        consulted.push(Date.now())
+        if (consulted.length > 1) await new Promise((r) => setTimeout(r, HOLD_MS).unref())
+        return true
+      }
+      const first = await openDoor()
+      const firstConsulted: number[] = []
+      gaterOf(first).denyInboundRelayReservation = holding(firstConsulted)
+      const second = await start({ blockstoreDir: join(workdir, 'b30-second') })
+      const secondConsulted: number[] = []
+      gaterOf(second).denyInboundRelayReservation = holding(secondConsulted)
+
+      const joiner = await FabricNode.start({
+        relayAdmission: 'admits-any-peer',
+        startReporting: 'reports-its-own-start',
+        trustAnchors: 'runs-unsigned-artifacts',
+        blockstoreDir: join(workdir, 'b30-joiner'),
+        listen: [],
+        relayAddrs: [wsAddrOf(first), wsAddrOf(second)],
+        rpcTimeoutMs: 20_000,
+        enrollment: { userPrivateKey: USER_SEED, providerAddr: wsAddrOf(first) },
+      })
+      let stopped = false
+      try {
+        expect(joiner.certificate).not.toBeNull()
+        // The premise: a re-ask is in flight (the first relay was asked again and is holding
+        // its answer) and the second relay's has not been sent.
+        await until(
+          () => firstConsulted.length >= 2,
+          30_000,
+          'the re-ask to reach the first relay',
+          () => ({ first: firstConsulted.length, second: secondConsulted.length, live: live.size }),
+        )
+        expect(secondConsulted).toHaveLength(1)
+        expect(live.size, 'the re-ask holds its timers before stop').toBeGreaterThan(0)
+
+        await joiner.stop()
+        stopped = true
+        const consultsAtStop = firstConsulted.length + secondConsulted.length
+        // A settle far above a macrotask and far below the 10 s bound the defect waited on.
+        await new Promise((r) => setTimeout(r, 500))
+        expect(
+          { liveReaskTimers: live.size, consultsSinceStop: firstConsulted.length + secondConsulted.length - consultsAtStop },
+          'the stopped node still holds re-ask timers',
+        ).toEqual({ liveReaskTimers: 0, consultsSinceStop: 0 })
+      } finally {
+        if (!stopped) await joiner.stop().catch(() => {})
+      }
+    } finally {
+      hook.disable()
+    }
   }, 60_000)
 })
