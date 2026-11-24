@@ -6242,6 +6242,42 @@ export const MUTATIONS: readonly Mutation[] = [
     signatureSource: 'test-title',
     project: 'node',
   },
+  // 47-GAPS B30: a node stopped while its relay re-ask was in flight. Each plant observed by
+  // hand 2026-11-24 with the planted text shown, EXIT=1; restored by the surgical inverse,
+  // `cmp` 0. The browser tier's matching call (`browser-node.ts` `stop`) has no entry: with it
+  // removed the whole `browser` lane stayed green (`Tests  8343 passed`), because no browser
+  // spec holds a live relay. Recorded in 47-GAPS B30.
+  {
+    id: 'B30a',
+    why:
+      '47-GAPS B30: `FabricNode.stop` stops the relay re-ask first. Without it, an ask queued ' +
+      'behind another relay\'s RESERVE is dropped unsettled by the transport\'s stop and holds ' +
+      'its 10 s timer past the stop, keeping a Node process alive.',
+    file: 'packages/node/src/fabric-node.ts',
+    find: '    this.#relayReask.stop()\n    await Promise.all(',
+    replace: '    await Promise.all(',
+    caughtBy: ['packages/node/src/enrol-through-a-closed-door.node.test.ts'],
+    // Observed: `Tests  1 failed | 7 skipped (8)`, `the stopped node still holds re-ask timers:
+    // expected { liveReaskTimers: 1, …(1) } to deeply equal { liveReaskTimers: +0, …(1) }`.
+    signature: 'releases every re-ask timer when it stops',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
+  {
+    id: 'B30b',
+    why:
+      '47-GAPS B30: `RelayReask.stop` settles an ask still pending. Without it the ask waits ' +
+      'out its bound, and its timer, after the node stopped.',
+    file: 'packages/libp2p/src/relay-reask.ts',
+    find: '    onStop = () => {\n      resolve(stopped)\n    }\n',
+    replace: '    onStop = () => {\n      void stopped\n    }\n',
+    caughtBy: ['packages/libp2p/src/relay-reask.test.ts', 'packages/node/src/enrol-through-a-closed-door.node.test.ts'],
+    // Observed: `Tests  2 failed | 2 passed | 13 skipped (17)`, `Error: Test timed out in
+    // 5000ms.` (the unit case) and `liveReaskTimers: 1` (the node case).
+    signature: 'settles an ask still pending when stopped, and asks nothing more',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
   // 47-GAPS B23, owner ruling 2026-11-23: the hosted runtime's name and version in the usage
   // telemetry, length-capped, with the disclosure updated. Each plant observed by hand
   // 2026-11-23 with the planted text shown, EXIT=1; restored by the surgical inverse, `cmp` true.
