@@ -14,7 +14,7 @@ import type { IdentityProtection } from '@o2/libp2p'
 import { KERNEL_TRUST_ANCHOR } from '@o2/demo'
 import { launchFixtureBrowser } from './e2e-browser-launch.ts'
 import { E2E_PASSPHRASE, signInDemoTab } from './e2e-signin.ts'
-import { FabricNode } from './fabric-node.ts'
+import { FabricNode, RELAY_ADMISSION_DEADLINE_MS } from './fabric-node.ts'
 import { stripComments } from './strip-comments.ts'
 import { stopChild as stopSpawned } from './child-teardown.ts'
 
@@ -1478,8 +1478,10 @@ describe('a visitor enrols while the tab is slow, in chromium', () => {
           timeout: ADMIT_BUDGET_MS,
         })
         .toBe(providerIssuer)
-      // The premise: the enrolment really was held past the deadline.
-      expect(hold.heldMs(), 'the provider socket was not held, so no RESERVE was refused').toBeGreaterThanOrEqual(4_000)
+      // The premise: the enrolment really was held past the deadline. Read against the deadline,
+      // not the 4 s asked for: a run on 2026-11-23 measured 3999 ms for that 4 s timer.
+      expect(hold.heldMs(), 'the provider socket was not held past the deadline, so no RESERVE was refused')
+        .toBeGreaterThan(RELAY_ADMISSION_DEADLINE_MS)
 
       await untilNodeRunning(tab)
       const { peerId } = await tab.evaluate(() => window.o2.addresses())
