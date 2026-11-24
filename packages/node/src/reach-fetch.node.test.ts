@@ -91,7 +91,7 @@ import {
   SubjectAlternativeNameExtension,
   X509CertificateGenerator,
 } from '@peculiar/x509'
-import { MAX_FETCH_RESPONSE_BYTES, delegate, signName, verifyChain } from '@o2/core'
+import { MAX_FETCH_RESPONSE_BYTES, ReachSuffixConfigError, delegate, signName, verifyChain } from '@o2/core'
 import type {
   Delegation,
   ExecutionOutcome,
@@ -992,6 +992,52 @@ describe('CAP-04 - a node offers network reach only when it can', () => {
         ...enrolled(),
       }),
     ).rejects.toThrow(ReachAddressConfigError)
+  }, 60_000)
+
+  // 47-GAPS B2 (owner ruling 2026-11-23, "only if optional"): a small fixture list in the PSL
+  // text format, written here. No list is bundled and none is fetched.
+  const suffixList = '// fixture\nuk\nco.uk\ncom\n*.ck\n!www.ck\n// ===BEGIN PRIVATE DOMAINS===\ngithub.io\n'
+  const hostsLink = (hosts: readonly string[]): Delegation =>
+    delegate(new Uint8Array(32).fill(0xb4), {
+      audience: 'cd'.repeat(32),
+      ownerId: 'ab'.repeat(32),
+      abilities: ['reach'],
+      expiresAt: Date.now() + 3_600_000,
+      hosts,
+      subject: { publisher: 'ef'.repeat(32) },
+    })
+
+  it('[47-GAPS B2] off by default: with no public-suffix list a *.co.uk grant starts and offers reach as before', async () => {
+    const node = await startNode('suffix-off', { reachGrants: { ...grants, chains: [[hostsLink(['*.co.uk', 'github.io'])]] }, ...enrolled() })
+    expect(node.certificate).not.toBeNull()
+    expect(node.offersNetworkReach).toBe(true)
+  }, 60_000)
+
+  it('[47-GAPS B2] with a public-suffix list, refuses to start by name with a suffix grant and starts with a registrable domain', async () => {
+    const on = (chains: Delegation[][]) => ({ reachGrants: { ...grants, chains, publicSuffixList: suffixList } })
+    await expect(startNode('suffix-wild', on([[hostsLink(['*.co.uk'])]]))).rejects.toThrow(
+      new ReachSuffixConfigError('reachGrants.chains[0] grants "*.co.uk", which spans every registrable domain under the public suffix "co.uk"'),
+    )
+    await expect(startNode('suffix-exact', on([[hostsLink(['api.example.com'])], [hostsLink(['github.io'])]]))).rejects.toThrow(
+      'reachGrants.chains[1] grants "github.io", which is a public suffix in the operator\'s list',
+    )
+    // The wildcard rule `*.ck` makes `foo.ck` a suffix; the exception `!www.ck` keeps `www.ck` registrable.
+    await expect(startNode('suffix-ck', on([[hostsLink(['foo.ck'])]]))).rejects.toThrow('grants "foo.ck", which is a public suffix')
+    const node = await startNode('suffix-ok', {
+      ...on([[hostsLink(['*.example.co.uk', 'example.co.uk', 'www.ck'])]]),
+      ...enrolled(),
+    })
+    expect(node.offersNetworkReach).toBe(true)
+  }, 60_000)
+
+  it('[47-GAPS B2] refuses to start, by name, with a public-suffix list that does not parse or holds no rule', async () => {
+    const chains = [[hostsLink(['example.co.uk'])]]
+    await expect(startNode('suffix-bad', { reachGrants: { ...grants, chains, publicSuffixList: 'com\nfoo.*.example\n' } })).rejects.toThrow(
+      'reachGrants.publicSuffixList line 2: "foo.*.example": a wildcard is allowed only as one whole leftmost label',
+    )
+    await expect(startNode('suffix-empty', { reachGrants: { ...grants, chains, publicSuffixList: '// nothing\n' } })).rejects.toThrow(
+      ReachSuffixConfigError,
+    )
   }, 60_000)
 
   it('does not offer it on a node that holds no certificate', async () => {

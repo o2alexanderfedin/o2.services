@@ -6292,6 +6292,214 @@ export const MUTATIONS: readonly Mutation[] = [
     signatureSource: 'test-title',
     project: 'e2e',
   },
+  {
+    id: 'PSL1',
+    why:
+      '47-GAPS B2: an exception rule (`!www.ck`) is what keeps a name under a wildcard rule registrable. Without it the check refuses `www.ck`, a grant the operator\'s list allows.',
+    file: 'packages/core/src/public-suffix.ts',
+    find: '    if (rules.exception.has(labels.slice(i).join(\'.\')))',
+    replace: '    if (false as boolean)',
+    caughtBy: ['packages/core/src/public-suffix.test.ts'],
+    // Observed by hand 2026-11-23 EXIT=1, `Tests  2 failed | 5 passed (7)`, `expected 'www.ck' to be 'ck'`. Restored by the surgical inverse; `cmp` 0.
+    signature: 'reads wildcard and exception rules: *.ck makes foo.ck a suffix, !www.ck makes www.ck registrable',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
+  {
+    id: 'PSL2',
+    why:
+      '47-GAPS B2: a wildcard rule (`*.ck`) makes every name one label under it a public suffix. Without it `foo.ck` reads as registrable, and a grant of it, which spans every `*.foo.ck` registrant, is accepted.',
+    file: 'packages/core/src/public-suffix.ts',
+    find: 'if (i + 1 < labels.length && rules.wildcard.has(',
+    replace: 'if (false as boolean && rules.wildcard.has(',
+    caughtBy: ['packages/core/src/public-suffix.test.ts'],
+    // Observed by hand 2026-11-23 EXIT=1, `Tests  2 failed | 5 passed (7)`, `expected 'ck' to be 'foo.ck'`. Restored by the surgical inverse; `cmp` 0.
+    signature: 'reads wildcard and exception rules: *.ck makes foo.ck a suffix, !www.ck makes www.ck registrable',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
+  {
+    id: 'PSL3',
+    why:
+      '47-GAPS B2: the case the gap names. Without this branch a grant of `*.co.uk` (every registrable domain under `co.uk`) is accepted with the check on.',
+    file: 'packages/core/src/public-suffix.ts',
+    find: '  if (publicSuffixOf(rules, base) === base) {',
+    replace: '  if (false as boolean) {',
+    caughtBy: ['packages/core/src/public-suffix.test.ts'],
+    // Observed by hand 2026-11-23 EXIT=1, `Tests  3 failed | 4 passed (7)`, `expected null to be 'spans every registrable domain under …'`. Restored by the surgical inverse; `cmp` 0.
+    signature: 'refuses a public suffix and a wildcard over one, and accepts a registrable domain and a wildcard under it',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
+  {
+    id: 'PSL4',
+    why:
+      '47-GAPS B2: an exact grant of a public suffix (`co.uk`, `github.io`). Without it the check accepts a grant naming a suffix itself.',
+    file: 'packages/core/src/public-suffix.ts',
+    find: '    return publicSuffixOf(rules, pattern) === pattern ?',
+    replace: '    return (false as boolean) ?',
+    caughtBy: ['packages/core/src/public-suffix.test.ts'],
+    // Observed by hand 2026-11-23 EXIT=1, `Tests  4 failed | 3 passed (7)`, `expected null to be 'is a public suffix in the operator\'s…'`. Restored by the surgical inverse; `cmp` 0.
+    signature: 'refuses a public suffix and a wildcard over one, and accepts a registrable domain and a wildcard under it',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
+  {
+    id: 'PSL5',
+    why:
+      '47-GAPS B2: a wildcard over a registrable name with a listed suffix under it (`*.hosting.example` beside `user.hosting.example`) spans more than one registrable domain. Without this scan it is accepted.',
+    file: 'packages/core/src/public-suffix.ts',
+    find: '    if (name.endsWith(under)) {',
+    replace: '    if (false as boolean) {',
+    caughtBy: ['packages/core/src/public-suffix.test.ts'],
+    // Observed by hand 2026-11-23 EXIT=1, `Tests  1 failed | 6 passed (7)`, `expected null to be 'spans more than one registrable domai…'`. Restored by the surgical inverse; `cmp` 0.
+    signature: 'refuses a wildcard with a listed suffix under it, a U-label rule by its A-label, and a single label',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
+  {
+    id: 'PSL6',
+    why:
+      '47-GAPS B2: a list with no rule (an empty file, a page of comments) would check only the implicit `*` rule while the operator believes the list is in force. Without this refusal it parses.',
+    file: 'packages/core/src/public-suffix.ts',
+    find: '  if (normal.size + wildcard.size + exception.size === 0) {',
+    replace: '  if (false as boolean) {',
+    caughtBy: ['packages/core/src/public-suffix.test.ts'],
+    // Observed by hand 2026-11-23 EXIT=1, `Tests  2 failed | 5 passed (7)`, `expected { ok: true, …(1) } to deeply equal { ok: false, line: +0, …(1) }`. Restored by the surgical inverse; `cmp` 0.
+    signature: 'refuses a malformed list by line, and a list with no rule, never reading either as off',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
+  {
+    id: 'PSL7',
+    why:
+      '47-GAPS B2: the grant is the intersection over a chain\'s links. Reading link 0 alone refuses a chain whose onward link narrows `*.co.uk` to `example.co.uk`, which grants one registrable domain.',
+    file: 'packages/core/src/public-suffix.ts',
+    find: 'onward.reduce((set, link) => intersectHostPatterns(set, link.hosts ?? []), first?.hosts ?? [])',
+    replace: '(first?.hosts ?? [])',
+    caughtBy: ['packages/core/src/public-suffix.test.ts'],
+    // Observed by hand 2026-11-23 EXIT=1, `Tests  1 failed | 6 passed (7)`, `expected { chain: +0, pattern: '*.co.uk', …(1) } to be null`. Restored by the surgical inverse; `cmp` 0.
+    signature: 'checks each chain\'s granted set, the intersection over its links, and names the chain',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
+  {
+    id: 'PSL8',
+    why:
+      '47-GAPS B2: a real list holds U-label rules and grants hold A-labels. Without the conversion a U-label rule fails the canonical form and the operator\'s whole list is refused.',
+    file: 'packages/core/src/public-suffix.ts',
+    find: '    .map(aLabelOf)',
+    replace: '    .map((label) => label)',
+    caughtBy: ['packages/core/src/public-suffix.test.ts'],
+    // Observed by hand 2026-11-23 EXIT=1, 6 of 7 failed, `fixture did not parse: "公司.cn" is not a rule: host "公司.cn" is not lower-case ASCII`. Restored by the surgical inverse; `cmp` 0.
+    signature: 'reads every rule kind, both sections, U-labels as A-labels, and only up to the first whitespace',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
+  {
+    id: 'PSL9',
+    why:
+      '47-GAPS B2: the Node tier\'s start check. Without it a programmatic `reachGrants.publicSuffixList` is never read, and a node given a list starts with a `*.co.uk` grant.',
+    file: 'packages/node/src/fabric-node.ts',
+    find: '    if (suffixList !== undefined) refusePublicSuffixGrants(',
+    replace: '    if (false as boolean) refusePublicSuffixGrants(',
+    caughtBy: ['packages/node/src/reach-fetch.node.test.ts'],
+    // Observed by hand 2026-11-23 (`-t "B2\\]"`): EXIT=1, `Tests  2 failed | 1 passed | 68 skipped (71)`, the start resolved where a rejection was expected (vitest printed `PrettyFormatPluginError` formatting the node). Restored by the surgical inverse; `cmp` 0.
+    signature: '[47-GAPS B2] with a public-suffix list, refuses to start by name with a suffix grant and starts with a registrable domain',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
+  {
+    id: 'PSL10',
+    why:
+      '47-GAPS B2, the owner\'s "off by default": with no list the start must be the old start. Run unconditionally on a node with grants, the check refuses every such node.',
+    file: 'packages/node/src/fabric-node.ts',
+    find: '    if (suffixList !== undefined) refusePublicSuffixGrants(suffixList,',
+    replace: '    if (options.reachGrants !== undefined) refusePublicSuffixGrants(suffixList ?? \'\',',
+    caughtBy: ['packages/node/src/reach-fetch.node.test.ts'],
+    // Observed by hand 2026-11-23 (`-t "B2\\]"`): EXIT=1, `Tests  1 failed | 2 passed | 68 skipped (71)`, `ReachSuffixConfigError: reachGrants.publicSuffixList holds no rule`. A first plant that ran it on every node failed the provider in `beforeAll` and named no case. Restored by the surgical inverse; `cmp` 0.
+    signature: '[47-GAPS B2] off by default: with no public-suffix list a *.co.uk grant starts and offers reach as before',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
+  {
+    id: 'PSL11',
+    why:
+      '47-GAPS B2: the tab\'s start check, PSL9\'s rule. Without it a tab given a list starts with a `*.co.uk` grant.',
+    file: 'packages/browser/src/browser-node.ts',
+    find: '    if (suffixList !== undefined) refusePublicSuffixGrants(',
+    replace: '    if (false as boolean) refusePublicSuffixGrants(',
+    caughtBy: ['packages/browser/src/network-reach-composition.browser.test.ts'],
+    // Observed by hand 2026-11-23 (`-t "B2\\]"`): EXIT=1, `Tests  3 failed | 3 passed | 63 skipped (69)`, one per engine, the start resolved. Restored by the surgical inverse; `cmp` 0.
+    signature: '[47-GAPS B2] with a public-suffix list a tab refuses a suffix grant and a bad list by name, and starts with a registrable domain',
+    signatureSource: 'test-title',
+    project: 'browser',
+  },
+  {
+    id: 'PSL12',
+    why:
+      '47-GAPS B2, "off by default" on the tab: PSL10\'s rule.',
+    file: 'packages/browser/src/browser-node.ts',
+    find: '    if (suffixList !== undefined) refusePublicSuffixGrants(suffixList,',
+    replace: '    if (options.reachGrants !== undefined) refusePublicSuffixGrants(suffixList ?? \'\',',
+    caughtBy: ['packages/browser/src/network-reach-composition.browser.test.ts'],
+    // Observed by hand 2026-11-23 (`-t "B2\\]"`): EXIT=1, `Tests  3 failed | 3 passed | 63 skipped (69)`, `ReachSuffixConfigError: reachGrants.publicSuffixList holds no rule` on all three engines. Restored by the surgical inverse; `cmp` 0.
+    signature: '[47-GAPS B2] off by default: a tab with a *.co.uk grant and no public-suffix list offers reach as before',
+    signatureSource: 'test-title',
+    project: 'browser',
+  },
+  {
+    id: 'PSL13',
+    why:
+      '47-GAPS B2: the agent\'s refusal names the flags and exits 2. Without it the node start refuses the grant instead (exit 1, no flag named).',
+    file: 'packages/node/src/bin/agent.ts',
+    find: '  if (wide !== null) refuse(',
+    replace: '  if (false as boolean) refuse(',
+    caughtBy: ['packages/node/src/agent-handshake.node.test.ts'],
+    // Observed by hand 2026-11-23 (`-t "B2\\]"`): EXIT=1, `Tests  1 failed | 7 skipped (8)`, `expected 'the agent exited early with 1: agent.…' to match /exited early with 2/`. Restored by the surgical inverse; `cmp` 0.
+    signature: '[47-GAPS B2] --public-suffix-list is off by default, refuses a suffix grant and a bad list by name, and passes a registrable domain',
+    signatureSource: 'test-title',
+    project: 'agents',
+  },
+  {
+    id: 'PSL14',
+    why:
+      '47-GAPS B2, "off by default" at the agent: without `--public-suffix-list` the grants go to the node as they are. Read unconditionally, an agent with `--reach-grants` alone exits 2.',
+    file: 'packages/node/src/bin/agent.ts',
+    find: '  if (suffixPath === undefined) return decoded.grants',
+    replace: '  if (false as boolean) return decoded.grants',
+    caughtBy: ['packages/node/src/agent-handshake.node.test.ts'],
+    // Observed by hand 2026-11-23 (`-t "B2\\]"`): EXIT=1, `Tests  1 failed | 7 skipped (8)`, `expected 'the agent exited early with 2: agent.…' to be 'started configured'`. Restored by the surgical inverse; `cmp` 0.
+    signature: '[47-GAPS B2] --public-suffix-list is off by default, refuses a suffix grant and a bad list by name, and passes a registrable domain',
+    signatureSource: 'test-title',
+    project: 'agents',
+  },
+  {
+    id: 'PSL15',
+    why:
+      '47-GAPS B2: a list with no grants to check checks nothing. Without this refusal `--public-suffix-list` alone starts an agent that checks nothing.',
+    file: 'packages/node/src/bin/agent.ts',
+    find: '    if (suffixPath !== undefined) refuse(',
+    replace: '    if (false as boolean) refuse(',
+    caughtBy: ['packages/node/src/agent-handshake.node.test.ts'],
+    // Observed by hand 2026-11-23 (`-t "B2\\]"`): EXIT=1, `Tests  1 failed | 7 skipped (8)`, `expected 'started none' to match /exited early with 2[\\s\\S]*--public-su…/`. Restored by the surgical inverse; `cmp` 0.
+    signature: '[47-GAPS B2] --public-suffix-list is off by default, refuses a suffix grant and a bad list by name, and passes a registrable domain',
+    signatureSource: 'test-title',
+    project: 'agents',
+  },
+  {
+    id: 'PSL16',
+    why:
+      '47-GAPS B2: a malformed list must stop the agent by name. Without this refusal the agent crashes on the unparsed list (exit 1, no line named).',
+    file: 'packages/node/src/bin/agent.ts',
+    find: '  if (!suffixes.ok) refuse(',
+    replace: '  if (false as boolean) refuse(',
+    caughtBy: ['packages/node/src/agent-handshake.node.test.ts'],
+    // Observed by hand 2026-11-23 (`-t "B2\\]"`): EXIT=1, `Tests  1 failed | 7 skipped (8)`, `expected 'the agent exited early with 1: agent.…' to match /exited early with 2[\\s\\S]*--public-su…/` (`TypeError: … reading 'exception'`). Restored by the surgical inverse; `cmp` 0.
+    signature: '[47-GAPS B2] --public-suffix-list is off by default, refuses a suffix grant and a bad list by name, and passes a registrable domain',
+    signatureSource: 'test-title',
+    project: 'agents',
+  },
 ]
 
 /**

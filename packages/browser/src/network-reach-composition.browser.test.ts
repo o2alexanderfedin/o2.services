@@ -248,6 +248,9 @@ async function startReachTab(options: {
   readonly reachGrants?: boolean
   readonly trustAnchors?: [] | 'runs-unsigned-artifacts'
   readonly certificate?: boolean
+  /** 47-GAPS B2: replaces the empty chain list, and adds an operator's public-suffix list. */
+  readonly chains?: readonly (readonly Delegation[])[]
+  readonly publicSuffixList?: string
 }): Promise<BrowserNode> {
   const blockstoreName = `o2-cap04-${options.label}-${seq++}-${Math.trunc(performance.now() * 1000)}`
   if (options.certificate === true) await placeCertificate(blockstoreName)
@@ -262,7 +265,15 @@ async function startReachTab(options: {
     ...(options.certificate === true
       ? { enrollment: { userPrivateKey: new Uint8Array(32).fill(0xb4), providerAddr: '/dns4/provider.o2.test/tcp/443/tls/ws' } }
       : {}),
-    ...(options.reachGrants === true ? { reachGrants: { operatorKey: 'ab'.repeat(32), chains: [] } } : {}),
+    ...(options.reachGrants === true
+      ? {
+          reachGrants: {
+            operatorKey: 'ab'.repeat(32),
+            chains: options.chains ?? [],
+            ...(options.publicSuffixList === undefined ? {} : { publicSuffixList: options.publicSuffixList }),
+          },
+        }
+      : {}),
   })
   started.push(node)
   return node
@@ -294,6 +305,41 @@ describe('CAP-04 - a node offers network reach only when it can', () => {
     const node = await startReachTab({ label: 'unenrolled', reachGrants: true })
     expect(node.certificate).toBeNull()
     expect(node.offersNetworkReach).toBe(false)
+  }, 60_000)
+
+  // 47-GAPS B2 (owner ruling 2026-11-23, "only if optional"): the tab's half. A fixture list in
+  // the PSL text format, written here; none is bundled or fetched.
+  const suffixList = 'uk\nco.uk\ncom\n*.ck\n!www.ck\ngithub.io\n'
+  const hostsLink = (hosts: readonly string[]): Delegation =>
+    delegate(new Uint8Array(32).fill(0xb4), {
+      audience: 'cd'.repeat(32),
+      ownerId: 'ab'.repeat(32),
+      abilities: ['reach'],
+      expiresAt: Date.now() + 3_600_000,
+      hosts,
+      subject: { publisher: 'ef'.repeat(32) },
+    })
+
+  it('[47-GAPS B2] off by default: a tab with a *.co.uk grant and no public-suffix list offers reach as before', async () => {
+    const node = await startReachTab({ label: 'suffix-off', reachGrants: true, certificate: true, chains: [[hostsLink(['*.co.uk'])]] })
+    expect(node.offersNetworkReach).toBe(true)
+  }, 60_000)
+
+  it('[47-GAPS B2] with a public-suffix list a tab refuses a suffix grant and a bad list by name, and starts with a registrable domain', async () => {
+    await expect(
+      startReachTab({ label: 'suffix-wild', reachGrants: true, chains: [[hostsLink(['*.co.uk'])]], publicSuffixList: suffixList }),
+    ).rejects.toThrow('reachGrants.chains[0] grants "*.co.uk", which spans every registrable domain under the public suffix "co.uk"')
+    await expect(
+      startReachTab({ label: 'suffix-bad', reachGrants: true, chains: [[hostsLink(['example.co.uk'])]], publicSuffixList: '\n// none\n' }),
+    ).rejects.toThrow('reachGrants.publicSuffixList holds no rule, so it would check nothing')
+    const node = await startReachTab({
+      label: 'suffix-ok',
+      reachGrants: true,
+      certificate: true,
+      chains: [[hostsLink(['*.example.co.uk', 'www.ck'])]],
+      publicSuffixList: suffixList,
+    })
+    expect(node.offersNetworkReach).toBe(true)
   }, 60_000)
 })
 

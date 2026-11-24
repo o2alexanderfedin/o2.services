@@ -61,6 +61,7 @@ import {
   openWithKey,
   reachSessionForRecord,
   refuseDeclaredReach,
+  refusePublicSuffixGrants,
   requestEnrollment,
   sealedUnderSameKey,
   subtleUserSigner,
@@ -184,6 +185,12 @@ export interface BrowserReachGrantsOption {
   readonly operatorKey: PublicKeyHex
   readonly chains: readonly (readonly Delegation[])[]
   readonly port?: FetchPort
+  /**
+   * 47-GAPS B2 (added 2026-11-23) - the text of an operator-supplied public-suffix list, the
+   * Node tier's `ReachGrantsOption.publicSuffixList` with the same rule. Absent (the default),
+   * nothing is checked. A tab reads no files, so the embedding page passes the text.
+   */
+  readonly publicSuffixList?: string
 }
 
 /** How many fetch-service decisions a tab keeps, newest last. The Node tier's figure. */
@@ -2105,6 +2112,12 @@ export class BrowserNode {
     // does not. No-op in a secure context and in Node — see the module's own docblock for
     // why it installs `digest` and deliberately nothing else.
     installSubtleDigestFallback()
+
+    // 47-GAPS B2 (owner ruling 2026-11-23): before anything is opened, and only when the
+    // operator gave a list. Unset, this does nothing; set, a malformed list or a grant wider
+    // than one registrable domain refuses start by name, as on the Node tier.
+    const suffixList = options.reachGrants?.publicSuffixList
+    if (suffixList !== undefined) refusePublicSuffixGrants(suffixList, options.reachGrants?.chains ?? [])
 
     const blockstoreName = options.blockstoreName ?? DEFAULT_BLOCKSTORE_NAME
     // SCHED-01 — wrapped so the provider announcer learns what this tab comes to hold, on

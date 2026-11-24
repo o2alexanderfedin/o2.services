@@ -225,6 +225,20 @@ function punycodeEncode(input: readonly number[]): string {
 }
 
 /**
+ * 47-GAPS B2 - the A-label of one label holding a non-ASCII code point: `xn--` and the RFC 3492
+ * encoding of its code points, by {@link punycodeEncode}. An all-ASCII label is returned as it is.
+ * **No IDNA mapping is done** (no case folding beyond the caller's, no normalisation, no
+ * disallowed-code-point check), for this module's reason: those need Unicode tables, and tables
+ * differ by engine. Read only by `public-suffix.ts`, for the U-label rules of an operator's list.
+ */
+export function aLabelOf(label: string): string {
+  const points: number[] = []
+  for (const character of label) points.push(character.codePointAt(0) as number)
+  if (points.every((code) => code < 0x80)) return label
+  return `${A_LABEL_PREFIX}${punycodeEncode(points)}`
+}
+
+/**
  * 47-GAPS A2. Whether an `xn--` label is a real A-label: its Punycode decodes, the decoded name
  * holds no C1 control character, and encoding the decoded name gives back exactly this label.
  *

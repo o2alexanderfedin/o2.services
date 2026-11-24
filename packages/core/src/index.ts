@@ -399,6 +399,17 @@ export {
 } from './naming.ts'
 export type { NameDelegation, NameRecord, ResolveFailure, ResolveResult } from './naming.ts'
 export { canonicalHostPatterns, describeHostListRefusal, isCanonicalHostList } from './reach-hosts.ts'
+// 47-GAPS B2 - the operator's optional public-suffix check on granted hosts (off by default;
+// the operator supplies the list, none is bundled).
+export {
+  describePublicSuffixGrantRefusal,
+  describePublicSuffixListFailure,
+  parsePublicSuffixList,
+  publicSuffixGrantRefusal,
+  ReachSuffixConfigError,
+  refusePublicSuffixGrants,
+} from './public-suffix.ts'
+export type { PublicSuffixGrantRefusal, PublicSuffixListResult, PublicSuffixRules } from './public-suffix.ts'
 // A guest's network reach - CAP-04. `@o2/aot`'s WASI executor (47-11) is the first
 // cross-package production caller of four of these functions - `buildFetchImports`,
 // `fetchRunVerdict`, `describeGuestFetchRefusal` and `answerFetch` - and runs a WASI guest's

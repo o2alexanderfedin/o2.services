@@ -120,6 +120,7 @@ import {
   publishCapabilities,
   reachSessionForRecord,
   refuseDeclaredReach,
+  refusePublicSuffixGrants,
   requestEnrollment,
   subtleUserSigner,
   verifyCapabilityRecord,
@@ -1002,6 +1003,17 @@ export interface ReachGrantsOption {
   readonly chains: readonly (readonly Delegation[])[]
   readonly port?: FetchPort
   readonly addresses?: Readonly<Record<string, readonly string[]>>
+  /**
+   * 47-GAPS B2 (added 2026-11-23; owner ruling "only if optional") - the TEXT of a public-suffix
+   * list in the Public Suffix List's format, which the operator supplies; none is bundled.
+   * `bin/agent.ts --public-suffix-list <path>` reads it from a file. **Absent (the default),
+   * nothing is checked** and a grant of `*.co.uk` is accepted as before. Present, start refuses
+   * by name a chain whose granted set holds a public suffix (`co.uk`, `github.io`) or a wildcard
+   * wider than one registrable domain (`*.co.uk`), and refuses a list that does not parse or
+   * holds no rule. Which rules are read, and the implicit `*` rule's effect on single-label
+   * names, are in `@o2/core`'s `public-suffix.ts`.
+   */
+  readonly publicSuffixList?: string
   /**
    * Replaces the operating system resolver the pinner asks. Only a test harness sets this, so
    * a hermetic name such as `reach.o2.test` can be pinned through a real node.
@@ -2271,6 +2283,12 @@ export class FabricNode {
     // the host the operator meant may resolve to any public address. Refused by name.
     const listing = options.reachGrants?.addresses
     if (listing !== undefined) refuseUngrantedListing(listing, options.reachGrants?.chains ?? [])
+    // 47-GAPS B2 (owner ruling 2026-11-23, "only if optional"): the public-suffix check runs
+    // only when the operator gave a list. Unset, this line does nothing and the start below is
+    // the start before the option existed. Set, a malformed list or a grant wider than one
+    // registrable domain refuses start by name (`ReachSuffixConfigError`), never falls back to off.
+    const suffixList = options.reachGrants?.publicSuffixList
+    if (suffixList !== undefined) refusePublicSuffixGrants(suffixList, options.reachGrants?.chains ?? [])
     // SCHED-01 — the local-only tier, wrapped so the provider announcer learns what this
     // node comes to hold. **It announces nothing here**, and cannot: `libp2p.services.dht`
     // does not exist until `createLibp2p` below, which needs the identity that is read

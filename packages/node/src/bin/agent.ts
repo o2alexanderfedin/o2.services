@@ -111,8 +111,12 @@ import {
   checkpointsInto,
   decodeCanonical,
   delegate,
+  describePublicSuffixGrantRefusal,
+  describePublicSuffixListFailure,
   jobIdOf,
+  parsePublicSuffixList,
   publicNodes,
+  publicSuffixGrantRefusal,
   recoverCheckpoint,
   remainingWork,
 } from '@o2/core'
@@ -348,6 +352,17 @@ const { values } = parseArgs({
     // network reach, which is what every agent did before this flag existed. Present, it
     // offers reach only if it also holds a certificate: see `FabricNodeOptions.reachGrants`.
     'reach-grants': { type: 'string' },
+    // 47-GAPS B2 (added 2026-11-23; owner ruling "only if optional"): the path to a public-suffix
+    // list in the Public Suffix List's text format (`public_suffix_list.dat`), which the operator
+    // supplies; this repository bundles none. **Absent (the default), nothing is checked**, and a
+    // grant of `*.co.uk` is accepted as it always was. Present, it needs `--reach-grants`, and the
+    // agent exits 2 by name if the file cannot be read, if a rule does not parse or no rule is in
+    // it (never a silent "off"), or if a chain's granted hosts hold a public suffix (`co.uk`,
+    // `github.io`) or a wildcard wider than one registrable domain (`*.co.uk`). Normal, wildcard
+    // (`*.ck`) and exception (`!www.ck`) rules from both sections are read, with the format's
+    // implicit `*` rule, so a single-label grant (`intranet`) is refused too. See `@o2/core`'s
+    // `public-suffix.ts`. A path, for `--reach-grants`'s reason: it is policy, and it is large.
+    'public-suffix-list': { type: 'string' },
     // AUTH-01: the multiaddr of a node that issues certificates. Supplying it makes
     // enrollment part of starting: this process dials that address, asks to be certified,
     // and **does not start at all** if it is refused or the address is unreachable. That
@@ -822,7 +837,7 @@ const { values } = parseArgs({
 })
 
 const USAGE =
-  'usage: agent.ts --dir <blockstore-dir> [--identity-passphrase-file <path>] [--port <n>] [--owner-id <id — the enrolled user key when --user-key is given> [--owner-key <hex>] [--can-execute-sovereign]] [--trust-anchor <hex> ...] [--reach-grants <path>] [--issues-certificates --max-issued-per-window <n>] [--provider-addr <multiaddr> --user-key <path>] [--trusted-issuer <hex> ...] [--admit-issuer <hex> ...] [--peer-addr <multiaddr> ...] [--max-concurrent-tasks <n>] [--inbound-threshold <n>] [--duty-cycle <n>] [--relay-addr <multiaddr> ...] [--coordinate <shards> [--coordinate-n <n>] [--lease-ms <ms>] [--job-store <dir>] [--resume-from <cid> ...]] [--sovereign-owner <seed-path> --sovereign-row <row-path> ... (paired, at least twice)]\n'
+  'usage: agent.ts --dir <blockstore-dir> [--identity-passphrase-file <path>] [--port <n>] [--owner-id <id — the enrolled user key when --user-key is given> [--owner-key <hex>] [--can-execute-sovereign]] [--trust-anchor <hex> ...] [--reach-grants <path> [--public-suffix-list <path>]] [--issues-certificates --max-issued-per-window <n>] [--provider-addr <multiaddr> --user-key <path>] [--trusted-issuer <hex> ...] [--admit-issuer <hex> ...] [--peer-addr <multiaddr> ...] [--max-concurrent-tasks <n>] [--inbound-threshold <n>] [--duty-cycle <n>] [--relay-addr <multiaddr> ...] [--coordinate <shards> [--coordinate-n <n>] [--lease-ms <ms>] [--job-store <dir>] [--resume-from <cid> ...]] [--sovereign-owner <seed-path> --sovereign-row <row-path> ... (paired, at least twice)]\n'
 
 /**
  * The one exit-2 path, extended rather than duplicated.
@@ -1325,9 +1340,15 @@ const trustAnchors = values['trust-anchor'] ?? [KERNEL_TRUST_ANCHOR]
  * starts: the node builds its pinner only when it also holds a certificate, so without this
  * check an unenrolled agent with a malformed listing would start and say nothing.
  */
-async function readReachGrants(): Promise<ReachGrantsFile | undefined> {
+async function readReachGrants(): Promise<(ReachGrantsFile & { readonly publicSuffixList?: string }) | undefined> {
   const path = values['reach-grants']
-  if (path === undefined) return undefined
+  const suffixPath = values['public-suffix-list']
+  if (path === undefined) {
+    // 47-GAPS B2: a list with no grants to check would check nothing, which an operator who
+    // passed it did not mean. Refused by name rather than ignored.
+    if (suffixPath !== undefined) refuse(`--public-suffix-list ${suffixPath} needs --reach-grants: it checks the grants' hosts`)
+    return undefined
+  }
   let text: string
   try {
     text = await readFile(path, 'utf8')
@@ -1344,7 +1365,20 @@ async function readReachGrants(): Promise<ReachGrantsFile | undefined> {
       refuse(`--reach-grants ${path} ${cause.message}`)
     }
   }
-  return decoded.grants
+  // 47-GAPS B2: off unless the flag is given, and then the decoded grants go to the node as
+  // they are, beside the list's text, which the node's start checks again (`publicSuffixList`).
+  if (suffixPath === undefined) return decoded.grants
+  let suffixText: string
+  try {
+    suffixText = await readFile(suffixPath, 'utf8')
+  } catch (cause) {
+    refuse(`--public-suffix-list ${suffixPath} could not be read: ${cause instanceof Error ? cause.message : String(cause)}`)
+  }
+  const suffixes = parsePublicSuffixList(suffixText)
+  if (!suffixes.ok) refuse(`--public-suffix-list ${suffixPath} ${describePublicSuffixListFailure(suffixes)}`)
+  const wide = publicSuffixGrantRefusal(suffixes.rules, decoded.grants.chains)
+  if (wide !== null) refuse(`--reach-grants ${path} ${describePublicSuffixGrantRefusal(wide)} (--public-suffix-list ${suffixPath})`)
+  return { ...decoded.grants, publicSuffixList: suffixText }
 }
 const reachGrants = await readReachGrants()
 

@@ -412,6 +412,42 @@ describe('CAP-04 - an agent reads its reach grants from the file --reach-grants 
     )
   }, 120_000)
 
+  it('[47-GAPS B2] --public-suffix-list is off by default, refuses a suffix grant and a bad list by name, and passes a registrable domain', async () => {
+    // Owner ruling 2026-11-23, "only if optional". A fixture list in the PSL text format,
+    // written here: this repository bundles none and fetches none.
+    const wideLink = delegate(operatorSeed, { audience, ownerId: operatorKey, abilities: ['reach'], expiresAt: Date.now() + 3_600_000, hosts: ['*.co.uk'] })
+    const narrowLink = delegate(operatorSeed, { audience, ownerId: operatorKey, abilities: ['reach'], expiresAt: Date.now() + 3_600_000, hosts: ['example.co.uk'] })
+    const wide = await grantsFile('suffix-wide', { operatorKey, chains: [[wideLink]] })
+    const narrow = await grantsFile('suffix-narrow', { operatorKey, chains: [[narrowLink]] })
+    const list = join(workdir, 'suffixes.dat')
+    await writeFile(list, '// fixture\nuk\nco.uk\n// ===BEGIN PRIVATE DOMAINS===\ngithub.io\n', { mode: 0o600 })
+    const badList = join(workdir, 'suffixes-bad.dat')
+    await writeFile(badList, 'uk\nfoo.*.uk\n', { mode: 0o600 })
+    const outcome = (dir: string, args: readonly string[]): Promise<string> =>
+      spawnAgent(join(workdir, dir), args).then(
+        (agent) => `started ${agent.handshake.reachGrants}`,
+        (cause: unknown) => (cause instanceof Error ? cause.message : String(cause)),
+      )
+
+    // Off: the wide grant starts as it did before the flag existed.
+    expect(await outcome('suffix-off', ['--reach-grants', wide])).toBe('started configured')
+    // On: refused by name, exit 2.
+    const refused = await outcome('suffix-on-wide', ['--reach-grants', wide, '--public-suffix-list', list])
+    expect(refused).toMatch(/exited early with 2/)
+    expect(refused).toMatch(
+      /--reach-grants \S+ chains\[0\] grants "\*\.co\.uk", which spans every registrable domain under the public suffix "co\.uk" \(--public-suffix-list \S+suffixes\.dat\)/,
+    )
+    // On: a registrable domain starts.
+    expect(await outcome('suffix-on-narrow', ['--reach-grants', narrow, '--public-suffix-list', list])).toBe('started configured')
+    // A bad, an unreadable or an orphaned list fails start by name; none reads as off.
+    const bad = await outcome('suffix-bad', ['--reach-grants', narrow, '--public-suffix-list', badList])
+    expect(bad).toMatch(/exited early with 2[\s\S]*--public-suffix-list \S+suffixes-bad\.dat line 2: "foo\.\*\.uk": a wildcard is allowed only as one whole leftmost label/)
+    const absent = await outcome('suffix-absent', ['--reach-grants', narrow, '--public-suffix-list', join(workdir, 'absent.dat')])
+    expect(absent).toMatch(/exited early with 2[\s\S]*--public-suffix-list \S+absent\.dat could not be read/)
+    const orphan = await outcome('suffix-orphan', ['--public-suffix-list', list])
+    expect(orphan).toMatch(/exited early with 2[\s\S]*--public-suffix-list \S+suffixes\.dat needs --reach-grants/)
+  }, 120_000)
+
   it('hands a valid file to the node: an enrolled agent with grants offers network reach, and without them does not', async () => {
     const provider = await spawnAgent(join(workdir, 'provider'), ['--issues-certificates', '--max-issued-per-window', '64'])
     const userKey = join(workdir, 'user.key')
