@@ -6242,6 +6242,25 @@ export const MUTATIONS: readonly Mutation[] = [
     signatureSource: 'test-title',
     project: 'node',
   },
+  // 47-GAPS B28: the browser lane's cold worker start inside the task deadline. Observed by
+  // hand 2026-11-24 with the planted text shown, EXIT=1; restored by the surgical inverse,
+  // `cmp` 0.
+  {
+    id: 'B28a',
+    why:
+      '47-GAPS B28: this file\'s tabs run under a deadline above a worker\'s start-up, which the ' +
+      'deadline counts. Below it, a worker that starts slowly under load gets the task refused ' +
+      'as `execution exceeded`, and a case about network reach reads a timeout.',
+    file: 'packages/browser/src/network-reach-composition.browser.test.ts',
+    find: 'const WORKER_START_TOLERANT_DEADLINE_MS = 45_000\n',
+    replace: 'const WORKER_START_TOLERANT_DEADLINE_MS = 600\n',
+    caughtBy: ['packages/browser/src/network-reach-composition.browser.test.ts'],
+    // Observed: `Tests  3 failed | 69 skipped (72)`, `refused: execution exceeded 600ms on
+    // 12D3KooW…: expected false to be true`, on each of the three engines.
+    signature: 'allows for a slow worker start: the deadline counts it, and the file deadline covers it',
+    signatureSource: 'test-title',
+    project: 'browser',
+  },
   // 47-GAPS B29: one refused RESERVE recorded once. Observed by hand 2026-11-24 with the
   // planted text shown, EXIT=1; restored by the surgical inverse, `cmp` 0.
   {
