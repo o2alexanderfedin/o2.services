@@ -6209,6 +6209,39 @@ export const MUTATIONS: readonly Mutation[] = [
     signatureSource: 'test-title',
     project: 'node',
   },
+  // 47-GAPS B26: a Node joiner whose enrolment outlasted a gated relay's deadline. Each plant
+  // observed by hand 2026-11-23 with the planted text shown, EXIT=1; restored by the surgical
+  // inverse, `cmp` 0.
+  {
+    id: 'B26a',
+    why:
+      '47-GAPS B26: `FabricNode.start` asks its relays again after `serveAgent`. Without it, a ' +
+      'gated relay that refused the RESERVE sent before enrolment finished never holds the joiner.',
+    file: 'packages/node/src/fabric-node.ts',
+    find: '    if (certificate !== null && relayPeerIds.length > 0) {\n      void relayReask.reask(',
+    replace: '    if (certificate !== null && relayPeerIds.length < 0) {\n      void relayReask.reask(',
+    caughtBy: ['packages/node/src/enrol-through-a-closed-door.node.test.ts'],
+    // Observed: `Tests  2 failed | 1 passed | 4 skipped (7)`, `timed out waiting for the gated
+    // relay to hold the enrolled joiner; observed {"reserved":[],...}`.
+    signature: 'reserves the joiner on the gated relay once it holds a certificate',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
+  {
+    id: 'B26b',
+    why:
+      '47-GAPS B26: the re-ask runs only with a certificate held. Without the guard, a node that ' +
+      'has nothing new to show sends a gated relay another RESERVE.',
+    file: 'packages/node/src/fabric-node.ts',
+    find: '    if (certificate !== null && relayPeerIds.length > 0) {\n      void relayReask.reask(',
+    replace: '    if (relayPeerIds.length > 0) {\n      void relayReask.reask(',
+    caughtBy: ['packages/node/src/enrol-through-a-closed-door.node.test.ts'],
+    // Observed: `Tests  1 failed | 1 passed | 5 skipped (7)`, `the gate being asked about the
+    // uncertified joiner only once stopped holding after 0ms`.
+    signature: 'does not ask a refusing relay again for a joiner that holds no certificate',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
   // 47-GAPS B23, owner ruling 2026-11-23: the hosted runtime's name and version in the usage
   // telemetry, length-capped, with the disclosure updated. Each plant observed by hand
   // 2026-11-23 with the planted text shown, EXIT=1; restored by the surgical inverse, `cmp` true.
