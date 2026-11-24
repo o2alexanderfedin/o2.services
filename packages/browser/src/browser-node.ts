@@ -110,6 +110,7 @@ import {
   O2_RECORD_NAMESPACE,
   PeerVerifier,
   FabricDhtGate,
+  RelayReask,
   SEED_BYTES,
   SeedLengthError,
   assertUsablePassphrase,
@@ -2244,6 +2245,8 @@ export class BrowserNode {
             },
           })
 
+    // 47-GAPS B25 — holds the relay transport so a refused RESERVE can be asked again.
+    const relayReask = new RelayReask()
     const libp2p = await createLibp2p({
       // The only listen set a browser can offer.
       addresses: { listen: [...BROWSER_LISTEN] },
@@ -2268,7 +2271,7 @@ export class BrowserNode {
               relayOnly: options.iceRelayOnly === true,
             }),
         }),
-        circuitRelayTransport(),
+        relayReask.wrap(circuitRelayTransport()),
       ],
       connectionEncrypters: [noise()],
       streamMuxers: [yamux()],
@@ -3369,6 +3372,13 @@ export class BrowserNode {
       // which is the failure Phases 16 and 17 each shipped once.
       attest: attestor,
     })
+
+    // 47-GAPS B25 — every relay was dialled above, before this tab held a certificate or could
+    // answer `records`, so a gated relay may have refused its RESERVE. It can answer now, so
+    // each relay is asked once more. See `RelayReask` for the measurement and the bound.
+    if (certificate !== null && relayPeerIds.length > 0) {
+      void relayReask.reask(relayPeerIds.map((relay) => peerIdFromString(relay)))
+    }
 
     // Started here, and the trigger is start **and every peer arrival**.
     //

@@ -195,6 +195,8 @@ interface Seed {
   readonly child: SeedProcess
   readonly httpPort: number
   readonly wsPort: number
+  /** What the seed has written to stderr so far, for a failure message. */
+  readonly stderr: () => string
   readonly peerId: string
   readonly banner: string
 }
@@ -215,28 +217,32 @@ let harnessUrl: string
 let seedRelayAddr: string
 
 /**
- * A port the OS just told us was free.
+ * A port free on the wildcard address AND on `127.0.0.1`, for the seed's HTTP server.
  *
- * `seed-binary-join.e2e.test.ts`'s helper, copied rather than shared for the reason every
- * e2e helper in this directory is copied — there is no shared harness module, and its own
- * docblock explains why the small race is taken: `bin/seed.ts` prints its HTTP port nowhere,
- * so `--port` must be known in advance.
+ * Neither probe alone is enough, measured on this host 2026-11-23: a `127.0.0.1` bind succeeds
+ * while another process holds the port on the wildcard, and a wildcard bind succeeds while
+ * another process holds it on `127.0.0.1` alone. The seed binds the wildcard and this file
+ * dials `127.0.0.1`. The port can still be taken before the seed binds it, which is why
+ * {@link startSeed} uses the port the banner names, not this one.
  */
-async function freePort(): Promise<number> {
-  return new Promise((resolve, reject) => {
-    const probe = createServer()
-    probe.once('error', reject)
-    probe.listen(0, '127.0.0.1', () => {
-      const address = probe.address()
-      if (address === null || typeof address === 'string') {
-        probe.close()
-        reject(new Error('no port assigned'))
-        return
+async function freeHttpPort(): Promise<number> {
+  const bind = async (port: number, host?: string): Promise<number | null> =>
+    new Promise((resolve) => {
+      const probe = createServer()
+      probe.once('error', () => resolve(null))
+      const onListening = (): void => {
+        const address = probe.address()
+        const bound = address === null || typeof address === 'string' ? null : address.port
+        probe.close(() => resolve(bound))
       }
-      const { port } = address
-      probe.close(() => resolve(port))
+      if (host === undefined) probe.listen(port, onListening)
+      else probe.listen(port, host, onListening)
     })
-  })
+  for (let attempt = 0; attempt < 8; attempt += 1) {
+    const port = await bind(0)
+    if (port !== null && (await bind(port, '127.0.0.1')) === port) return port
+  }
+  throw new Error('no port was free on both the wildcard address and 127.0.0.1 in 8 tries')
 }
 
 /** A node's own listening WebSocket address — never a circuit, which also matches `/ws`. */
@@ -307,14 +313,17 @@ async function startProvider(): Promise<void> {
  * that pairing is the deployment `SeedServerOptions.relayAdmission` states in words.
  */
 async function startSeed(dir: string): Promise<Seed> {
-  const httpPort = await freePort()
-  let candidate = await freePort()
-  for (let attempt = 0; candidate === httpPort && attempt < 8; attempt += 1) {
-    candidate = await freePort()
-  }
-  if (candidate === httpPort) throw new Error('could not obtain two distinct free ports')
-  const wsPort = candidate
-
+  // **The ports are read back off the banner — 47-GAPS B25.** This spawn passed ports a
+  // `freePort()` probe had found free on `127.0.0.1`, and used them. Measured 2026-11-23: with
+  // another process holding the same port on the wildcard address, that probe still reports it
+  // free, and the seed's Vite server, which binds every interface and is not `strictPort`,
+  // moves to the next port without failing. Its banner names the port it moved to; the spawn
+  // kept the probed one. Every request after that reaches the other holder, or nobody once it
+  // closes. The probe's docblock said `bin/seed.ts` prints its HTTP port nowhere; its join URLs
+  // print it, and its `relay` line prints the WebSocket port.
+  //
+  // The HTTP port is still chosen here, because `--port 0` is not "any port" to Vite: it falls
+  // back to 5173, a port other projects on a shared host use. `--ws-port 0` is the OS's choice.
   const child: SeedProcess = spawn(
     process.execPath,
     [
@@ -322,9 +331,9 @@ async function startSeed(dir: string): Promise<Seed> {
       '--dir',
       dir,
       '--port',
-      String(httpPort),
+      String(await freeHttpPort()),
       '--ws-port',
-      String(wsPort),
+      '0',
       '--reservations',
       '32',
       // **The subject.** The door, and the way through it.
@@ -369,9 +378,19 @@ async function startSeed(dir: string): Promise<Seed> {
       // The `enrol at` line is printed last of the identity lines, so its presence is what
       // says the banner is complete rather than mid-write.
       const complete = /^\s*enrol at\s+/m.test(banner)
-      if (peerId === undefined || !complete) return
+      // The ports the seed actually bound, as it states them — see the note at the spawn.
+      const httpPort = /^\s*http:\/\/\S+:(\d+)\/packages\/browser\/demo\/index\.html/m.exec(banner)?.[1]
+      const wsPort = /^\s*relay\s+\/ip4\/\S+\/tcp\/(\d+)\/ws\/p2p\//m.exec(banner)?.[1]
+      if (peerId === undefined || !complete || httpPort === undefined || wsPort === undefined) return
       clearTimeout(timer)
-      resolve({ child, httpPort, wsPort, peerId, banner })
+      resolve({
+        child,
+        httpPort: Number(httpPort),
+        wsPort: Number(wsPort),
+        peerId,
+        banner,
+        stderr: () => stderr,
+      })
     })
   })
 }
@@ -392,8 +411,17 @@ async function stopSeed(): Promise<void> {
  */
 async function advertised(): Promise<readonly string[]> {
   if (seed === undefined) throw new Error('no seed')
+  const { child } = seed
   const response = await fetch(`http://127.0.0.1:${seed.httpPort}/bootstrap.json`, {
     cache: 'no-store',
+  }).catch((cause: unknown) => {
+    // 47-GAPS B25: a refused socket says nothing about which side is gone, so the seed's own
+    // state goes into the message.
+    throw new Error(
+      `/bootstrap.json on ${seed?.httpPort ?? 0} failed (${cause instanceof Error ? cause.message : String(cause)}); ` +
+        `seed exitCode=${String(child.exitCode)} signal=${String(child.signalCode)} ` +
+        `stderr tail=${JSON.stringify((seed?.stderr() ?? '').slice(-600))}`,
+    )
   })
   if (!response.ok) throw new Error(`the seed answered /bootstrap.json with ${response.status}`)
   const info = (await response.json()) as { peerAddrs?: unknown }
@@ -1292,4 +1320,178 @@ describe.each(ENGINES)('a visitor enrols this tab by clicking, in $name', ({ nam
     },
     CASE_TIMEOUT_MS,
   )
+})
+
+/**
+ * The TCP port of a `/ip4/<host>/tcp/<port>/ws/...` address, as the page will dial it.
+ */
+function wsPortOf(address: string): number {
+  const port = /\/tcp\/(\d+)\/ws/.exec(address)?.[1]
+  if (port === undefined) throw new Error(`no /tcp/<port>/ws in ${address}`)
+  return Number(port)
+}
+
+/**
+ * Hold the page's FIRST WebSocket to `port` until `release()` (or `maxMs`), then pass it on.
+ *
+ * Page-to-server frames are queued while held and flushed in order on release; server-to-page
+ * frames are not touched. Later sockets to the same port pass straight through. Playwright
+ * routes the socket inside the engine, so the page's own code is unchanged.
+ */
+async function holdFirstSocket(
+  page: Page,
+  port: number,
+  maxMs: number,
+): Promise<{ readonly opened: Promise<number>; release: () => void; readonly heldMs: () => number | null }> {
+  let sockets = 0
+  let openedAt: number | null = null
+  let releasedAt: number | null = null
+  let releaseNow: () => void = () => {}
+  let markOpened: (at: number) => void = () => {}
+  const opened = new Promise<number>((resolve) => {
+    markOpened = resolve
+  })
+  await page.routeWebSocket(
+    (url) => url.port === String(port),
+    (ws) => {
+      const server = ws.connectToServer()
+      sockets += 1
+      if (sockets > 1) {
+        ws.onMessage((message) => server.send(message))
+        return
+      }
+      const queue: (string | Buffer)[] = []
+      let held = true
+      openedAt = Date.now()
+      markOpened(openedAt)
+      const flush = (): void => {
+        if (!held) return
+        held = false
+        releasedAt = Date.now()
+        for (const message of queue.splice(0)) server.send(message)
+      }
+      releaseNow = flush
+      setTimeout(flush, maxMs)
+      ws.onMessage((message) => {
+        if (held) queue.push(message)
+        else server.send(message)
+      })
+    },
+  )
+  return {
+    opened,
+    release: () => releaseNow(),
+    heldMs: () => (openedAt === null || releasedAt === null ? null : releasedAt - openedAt),
+  }
+}
+
+/**
+ * **47-GAPS B25 — two orderings the clicking cases above reached only by chance.**
+ *
+ * Both were found as intermittent reds of the cases above and each was reproduced by a plant
+ * in production code before it was fixed. These cases make each ordering happen on every run,
+ * from the fixture side, with no change to the page or the node: Playwright holds one of the
+ * page's WebSockets. Chromium only. The orderings are in the page's script and in the tab's
+ * start, not in an engine, and the three-engine cases above still run both paths whenever the
+ * timing falls that way.
+ */
+describe('a visitor enrols while the tab is slow, in chromium', () => {
+  /**
+   * **The start still in flight when `#enrol` is pressed.** Unlocking starts a node, and that
+   * start reads the enrolment decision once, before it dials the relay. Holding the page's
+   * first socket to the seed keeps that start in flight, so the click lands after the read and
+   * before `activity()` is non-null. Until 2026-11-23 the `#enrol` handler read only
+   * `activity() !== null`, did not restart, and the tab came up unenrolled with `accepted:
+   * true`, `appliedToRunningNode: false` and no `heldIssuer`.
+   */
+  it('enrols a tab whose start was still in flight when #enrol was pressed', async () => {
+    let browser: Browser | undefined
+    let page: Page | undefined
+    try {
+      browser = await launchFixtureBrowser(chromium)
+      page = await browser.newPage()
+      const tab = page
+      if (seed === undefined) throw new Error('no seed')
+      // At most 4.5 s: libp2p abandons one address dial at 6 s (`ADDRESS_DIAL_TIMEOUT`), and a
+      // relay dial that failed would fail the start for a reason that is not this case's.
+      const hold = await holdFirstSocket(tab, seed.wsPort, 4_500)
+
+      await tab.goto(pageUrl)
+      await tab.waitForFunction(() => typeof window.o2 !== 'undefined', null, { timeout: 60_000 })
+      await tab.locator('#allow').click()
+      await signInDemoTab(tab)
+      await tab.locator('#enrol-offer').waitFor({ state: 'visible', timeout: 60_000 })
+      // The relay socket is open, so the start has already read the decision.
+      await hold.opened
+      await tab.locator('#enrol').click()
+      await expect
+        .poll(async () => tab.evaluate(async () => (await window.o2.enrolmentOffer()).accepted), {
+          timeout: 30_000,
+        })
+        .toBe(true)
+      // The premise. Without it the click did not land inside the start and this case proves
+      // nothing about the ordering.
+      expect(
+        await tab.evaluate(() => window.o2.activity()),
+        'the start finished before the decision was written, so the click did not land inside it',
+      ).toBeNull()
+      hold.release()
+
+      await expect
+        .poll(async () => tab.evaluate(async () => (await window.o2.enrolmentOffer()).heldIssuer), {
+          timeout: ADMIT_BUDGET_MS,
+        })
+        .toBe(providerIssuer)
+      await untilNodeRunning(tab)
+      expect((await tab.evaluate(async () => window.o2.enrolmentOffer())).appliedToRunningNode).toBe(true)
+    } finally {
+      await page?.close().catch(() => {})
+      await browser?.close().catch(() => {})
+    }
+  }, CASE_TIMEOUT_MS)
+
+  /**
+   * **An enrolment slower than the relay's admission deadline.** The tab dials the seed, which
+   * sends RESERVE and makes the seed's gate ask for `records`, and only then enrols with the
+   * provider. Holding the page's first socket to the provider for 4 s makes the tab unable to
+   * answer for at least 4 s after the RESERVE, so the gate refuses at its 3.5 s deadline every
+   * run. Until 2026-11-23 nothing asked again, and the seed never advertised the tab.
+   */
+  it('admits a tab whose enrolment outlasted the relay admission deadline', async () => {
+    let browser: Browser | undefined
+    let page: Page | undefined
+    try {
+      browser = await launchFixtureBrowser(chromium)
+      page = await browser.newPage()
+      const tab = page
+      // 4 s, past the 3.5 s deadline and inside libp2p's 6 s address-dial timeout.
+      const hold = await holdFirstSocket(tab, wsPortOf(providerAddr), 4_000)
+
+      await tab.goto(pageUrl)
+      await tab.waitForFunction(() => typeof window.o2 !== 'undefined', null, { timeout: 60_000 })
+      await tab.locator('#allow').click()
+      await signInDemoTab(tab)
+      await tab.locator('#enrol-offer').waitFor({ state: 'visible', timeout: 60_000 })
+      await tab.locator('#enrol').click()
+      await expect
+        .poll(async () => tab.evaluate(async () => (await window.o2.enrolmentOffer()).heldIssuer), {
+          timeout: ADMIT_BUDGET_MS,
+        })
+        .toBe(providerIssuer)
+      // The premise: the enrolment really was held past the deadline.
+      expect(hold.heldMs(), 'the provider socket was not held, so no RESERVE was refused').toBeGreaterThanOrEqual(4_000)
+
+      await untilNodeRunning(tab)
+      const { peerId } = await tab.evaluate(() => window.o2.addresses())
+      await until(
+        async () => (await advertised()).includes(peerId),
+        ADMIT_BUDGET_MS,
+        `the --admit-issuer seed to advertise the enrolled tab ${peerId}`,
+        advertised,
+      )
+    } finally {
+      await page?.close().catch(() => {})
+      await browser?.close().catch(() => {})
+    }
+  }, CASE_TIMEOUT_MS)
 })

@@ -1643,8 +1643,16 @@ interface OpenFinding {
  * `main.ts#start`, reached through `window.o2`. The guard's first run over that tree named it
  * (`expected [ 'net/funnelRuntimeLabel' ] to deeply equal []`), with the reported set at 123
  * against this bound at 122. Raised by exactly the one row added.
+ *
+ * ## RAISED 123 -> 124 on 2026-11-23 (Phase 47, 47-GAPS B25) - one row added
+ *
+ * `libp2p/RelayReask`, in `GLOBAL_OBJECT_HOP`, not in `OPEN_FINDINGS`. `BrowserNode.start` builds
+ * it so a tab asks a gated relay again once it can answer `records`; `BrowserNode.start` is
+ * reached through `window.o2`. The guard's first run over that tree named it (`expected [
+ * 'libp2p/RelayReask' ] to deeply equal []`), with the reported set at 124 against this bound at
+ * 123. Raised by exactly the one row added.
  */
-const UNREACHABLE_CEILING = 123
+const UNREACHABLE_CEILING = 124
 
 const OPEN_FINDINGS: readonly OpenFinding[] = [
   {

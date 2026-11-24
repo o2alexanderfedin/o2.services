@@ -1,0 +1,171 @@
+import type { PeerId } from '@libp2p/interface'
+
+/**
+ * Ask a gated relay for a reservation again once this node can prove who it is — 47-GAPS B25.
+ *
+ * ## The defect
+ *
+ * A tab dials its relays before it holds a certificate and before `serveAgent` answers a
+ * `records` request: the relay dial comes first, then `resolveCertificate`, then `serveAgent`.
+ * The dial is what makes libp2p send RESERVE, so a relay that pins issuers asks for `records`
+ * while the tab cannot answer yet. Its gate keeps asking for `RELAY_ADMISSION_DEADLINE_MS`
+ * (3.5 s) and then refuses. libp2p's client never asks that relay again on the same
+ * connection (`enrol-through-a-closed-door.node.test.ts` measures that), and its one
+ * reservation slot goes to the next relay it meets, which for an enrolling tab is the
+ * provider. So a tab whose enrolment took more than 3.5 s held a certificate and was never
+ * reserved on the relay it was configured with.
+ *
+ * Measured 2026-11-23 against the real `bin/seed.ts`: the RESERVE-to-confirmation span was
+ * 817-924 ms on a host at load 17-18 (32 cores). A 4 s hold planted before the tab's
+ * `resolveCertificate` gave `denied by connection gater` 4.0 s after the RESERVE and
+ * `timed out waiting for the --admit-issuer seed to advertise the enrolled tab` 90 s later;
+ * the tab's own log read `reservation failed with status PERMISSION_DENIED`, then `created
+ * reservation on relay peer <the provider>`.
+ *
+ * ## The repair
+ *
+ * After `serveAgent`, with a certificate held, each configured relay is asked through the
+ * transport's own `addRelay`:
+ *
+ * 1. as `'discovered'` — the path the first RESERVE took, so its addresses become this node's
+ *    listen addresses. It joins a RESERVE still queued for the peer, returns a reservation
+ *    already held, or sends a new one. If the attempt it joined fails, it is asked once more;
+ * 2. as `'configured'` when the transport answers that it has all the relays it wants —
+ *    another relay took the one slot after the refusal. A configured reservation needs no
+ *    slot, so the relay this node was told to use holds it again.
+ *
+ * **At most three asks per relay per start, each bounded, and never without a certificate.**
+ * The relay's gate decides every RESERVE exactly as before: this changes when a node is asked,
+ * never who is admitted.
+ *
+ * Each ask is bounded by {@link REASK_BOUND_MS} because a queued `addRelay` can never settle:
+ * when a reservation fills the last slot the store calls `reserveQueue.clear()`, and
+ * `@libp2p/utils`' `clear()` splices waiting jobs out without settling them (read
+ * 2026-11-23, `dist/src/queue/index.js`). Measured: a re-ask queued behind the provider's
+ * reservation did not settle in 90 s.
+ *
+ * ## Why the transport is held, not reached into
+ *
+ * `@libp2p/circuit-relay-v2` exports only the factory, so {@link RelayReask.wrap} wraps it and
+ * keeps the instance libp2p builds. The members read, `reservationStore.addRelay` and
+ * `hasReservation`, are public on the installed declaration (`dist/src/transport/index.d.ts`,
+ * `reservation-store.d.ts`). A release that drops them makes {@link RelayReask.ready} false,
+ * and `relay-reask.node.test.ts` fails on that.
+ */
+export interface ReservationAsker {
+  addRelay: (peerId: PeerId, type: 'discovered' | 'configured') => Promise<unknown>
+  hasReservation: (peerId: PeerId) => boolean
+}
+
+/**
+ * How long one `addRelay` is given. Two of libp2p's 5 s reservation-completion ceilings
+ * (`DEFAULT_RESERVATION_COMPLETION_TIMEOUT`): one for an attempt already in flight, one for
+ * the RESERVE this ask sends.
+ */
+export const REASK_BOUND_MS = 10_000
+
+/** What one relay's re-ask came to — the reading a test or a log line needs. */
+export type ReaskOutcome =
+  | { readonly relay: string; readonly kind: 'held' }
+  | { readonly relay: string; readonly kind: 'held-on-second-ask' }
+  | { readonly relay: string; readonly kind: 'held-as-configured' }
+  | { readonly relay: string; readonly kind: 'refused'; readonly reason: string }
+  | { readonly relay: string; readonly kind: 'no-transport' }
+
+type Asked = { readonly ok: true } | { readonly ok: false; readonly name: string; readonly message: string }
+
+/** The transport's answer that it wants no more discovered relays. Not a refusal by a relay. */
+const HAD_ENOUGH = 'HadEnoughRelaysError'
+
+function askerOf(transport: unknown): ReservationAsker | null {
+  if (transport === null || typeof transport !== 'object') return null
+  const store = (transport as { reservationStore?: unknown }).reservationStore
+  if (store === null || typeof store !== 'object') return null
+  const { addRelay, hasReservation } = store as { addRelay?: unknown; hasReservation?: unknown }
+  if (typeof addRelay !== 'function' || typeof hasReservation !== 'function') return null
+  return {
+    addRelay: async (peerId, type) => addRelay.call(store, peerId, type) as Promise<unknown>,
+    hasReservation: (peerId) => hasReservation.call(store, peerId) === true,
+  }
+}
+
+async function ask(
+  asker: ReservationAsker,
+  peerId: PeerId,
+  type: 'discovered' | 'configured',
+  boundMs: number,
+): Promise<Asked> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const bound = new Promise<Asked>((resolve) => {
+    timer = setTimeout(() => {
+      resolve({ ok: false, name: 'ReaskBoundError', message: `no answer within ${boundMs}ms` })
+    }, boundMs)
+  })
+  try {
+    return await Promise.race([
+      asker.addRelay(peerId, type).then(
+        (): Asked => ({ ok: true }),
+        (error: unknown): Asked =>
+          error instanceof Error
+            ? { ok: false, name: error.name, message: error.message }
+            : { ok: false, name: '', message: String(error) },
+      ),
+      bound,
+    ])
+  } finally {
+    if (timer !== undefined) clearTimeout(timer)
+  }
+}
+
+export class RelayReask {
+  #asker: ReservationAsker | null = null
+  readonly #boundMs: number
+
+  constructor(options: { readonly boundMs?: number } = {}) {
+    this.#boundMs = options.boundMs ?? REASK_BOUND_MS
+  }
+
+  /** Wrap `circuitRelayTransport()`'s factory so the instance libp2p builds is held here. */
+  wrap<C, T>(factory: (components: C) => T): (components: C) => T {
+    return (components: C): T => {
+      const transport = factory(components)
+      this.#asker = askerOf(transport)
+      return transport
+    }
+  }
+
+  /** Whether the wrapped transport was built and exposes the two members read. */
+  get ready(): boolean {
+    return this.#asker !== null
+  }
+
+  /**
+   * Ask each configured relay for a reservation, as the module docblock describes.
+   *
+   * Never rejects. Call it after `serveAgent` and only on a node that holds a certificate.
+   */
+  async reask(relays: readonly PeerId[]): Promise<readonly ReaskOutcome[]> {
+    const asker = this.#asker
+    const boundMs = this.#boundMs
+    return Promise.all(
+      relays.map(async (peerId): Promise<ReaskOutcome> => {
+        const relay = peerId.toString()
+        if (asker === null) return { relay, kind: 'no-transport' }
+        if (asker.hasReservation(peerId)) return { relay, kind: 'held' }
+        const configured = async (): Promise<ReaskOutcome> => {
+          const third = await ask(asker, peerId, 'configured', boundMs)
+          return third.ok
+            ? { relay, kind: 'held-as-configured' }
+            : { relay, kind: 'refused', reason: third.message }
+        }
+        const first = await ask(asker, peerId, 'discovered', boundMs)
+        if (first.ok) return { relay, kind: 'held' }
+        if (first.name === HAD_ENOUGH) return configured()
+        const second = await ask(asker, peerId, 'discovered', boundMs)
+        if (second.ok) return { relay, kind: 'held-on-second-ask' }
+        if (second.name === HAD_ENOUGH) return configured()
+        return { relay, kind: 'refused', reason: second.message }
+      }),
+    )
+  }
+}

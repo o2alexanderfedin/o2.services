@@ -1271,8 +1271,22 @@ const NODE_MEASUREMENT = {
    * off that pass's lanes at `e19e9f77`, each run alone: node `Tests 4332 passed | 38 skipped`
    * (4370), EXIT=0, `real` 68.55 s; agents `Tests 156 passed | 3 skipped` (159), EXIT=0, `real`
    * 501.24 s. `4370 + 159 = 4529`. `files` did not move.
+   *
+   * ## 2026-11-23 (Phase 47, 47-GAPS B25): 286 -> 292, two arrivals of B25 and four before it
+   *
+   * Re-derived by the same two routes, and the lists diffed: `npx vitest list --project node
+   * --filesOnly` plus `--project agents`, sorted and de-duplicated, against `git ls-files
+   * 'packages/*'` spec files minus the `.browser`, `.e2e` and `.perf` suffixes, with B25's two
+   * files staged. Both read **292**, and `diff` is empty. B25 adds
+   * `packages/libp2p/src/relay-reask.test.ts` and `packages/node/src/relay-reask.node.test.ts`.
+   * The four that arrived after the 286 reading without moving this field, read off `git log
+   * --diff-filter=A e19e9f77..HEAD`: `fabric-dht-gate.test.ts` and `fabric-dht-gate.node.test.ts`
+   * (B24, `68f18fe1`), `seed-enrolment.node.test.ts` (B24, `0a766fc6`) and
+   * `public-suffix.test.ts` (B2, `e808dab9`). Their drift of 4 sat inside the tolerance of 5;
+   * B25's two took it to 6 and `slow-specs.node.test.ts` refused the commit. `tests` stays at
+   * 4529 for the reason 47-01 gives above.
    */
-  files: 286,
+  files: 292,
   tests: 4529,
   /**
    * Sum of the per-file costs the table below records, over **every** file of **both**
@@ -1885,8 +1899,13 @@ const NODE_MEASUREMENT = {
    * passed (14)`, EXIT=0, `real` 28.31 s. `3444 + 14 = 3458`, the same two-project population
    * `unitFiles` counts. `unitWallClockMs` below was not retaken: neither run is the `test:unit`
    * script's own shape (it runs `node` and `aot` together, then `agents`).
+   *
+   * **`unitFiles` 189 -> 195 on 2026-11-23 (47-GAPS B25)**, the six arrivals `files` names above,
+   * none of them in the table, so `excludedInNode` stays 97 and `292 - 97 = 195`. Read by
+   * collection: `O2_UNIT_ONLY=1 npx vitest list --filesOnly` over `node` and `agents`, sorted and
+   * de-duplicated, reads 195, and both `relay-reask` files are in it. `unitTests` not retaken.
    */
-  unitFiles: 189,
+  unitFiles: 195,
   unitTests: 3458,
   // 10.24 s against the 2026-08-25 layer's 6.95 s, on the same contended host as the
   // run above and for the same reason — a fast loop is where a foreign core shows most.
