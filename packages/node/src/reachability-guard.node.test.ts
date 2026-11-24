@@ -1634,8 +1634,17 @@ interface OpenFinding {
  * named all three (`expected [ …(3) ] to deeply equal []`) with the reported set at 122 against
  * registers at 125. Lowered by exactly the three rows deleted. `net/HostRuntime` stays, and so do
  * the 47-14 RAISED note above and its reasoning.
+ *
+ * ## RAISED 122 -> 123 on 2026-11-23 (Phase 47, 47-GAPS B23, owner ruling) - one row added
+ *
+ * `net/funnelRuntimeLabel`, in `GLOBAL_OBJECT_HOP`, not in `OPEN_FINDINGS`. It caps a hosted
+ * runtime's name and version for the usage telemetry. `@o2/browser`'s `FunnelReporter` calls it
+ * across the package boundary, so it is on `@o2/net`'s barrel, and its production caller is
+ * `main.ts#start`, reached through `window.o2`. The guard's first run over that tree named it
+ * (`expected [ 'net/funnelRuntimeLabel' ] to deeply equal []`), with the reported set at 123
+ * against this bound at 122. Raised by exactly the one row added.
  */
-const UNREACHABLE_CEILING = 122
+const UNREACHABLE_CEILING = 123
 
 const OPEN_FINDINGS: readonly OpenFinding[] = [
   {

@@ -2289,6 +2289,10 @@ const api: TabApi = {
     // A peer dispatching work here changes what the surface must say, and the page
     // cannot poll for it — see `onActivity`.
     node.onActivity(notify)
+    // 47-GAPS B23 (owner ruling 2026-11-23): each runtime this node hosts goes to the funnel by
+    // its own capped name and version. `FunnelReporter.hostedRuntime` holds the report until
+    // consent, as it holds every stage report.
+    node.hostedRuntimes.observe((provider) => funnel.hostedRuntime(provider))
     // RUN-04 — which peers are relays, so `funnelTick` does not count stage three's connection
     // a second time as stage five. Recorded from what this tab actually started with.
     noteFunnelRelays(options.relayAddrs ?? [])

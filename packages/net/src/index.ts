@@ -191,7 +191,8 @@ export type { Rendezvous, RendezvousOptions } from './rendezvous.ts'
 // `isFunnelCountry` and `isFunnelNetworkClass` because `@o2/cloudflare` reads two headers and
 // must check them against the ranges declared here rather than against a second copy. The four
 // remaining predicates stay module-private: `parseFunnelReport` uses them and nothing else
-// does.
+// does. AMENDED 2026-11-23 (47-GAPS B23): a fourth callable, `funnelRuntimeLabel`. The browser
+// tier's `FunnelReporter.hostedRuntime` calls it, so it has a caller outside the Worker.
 export {
   FUNNEL_CELL_BOUNDS,
   FUNNEL_CONNECTION_CLASSES,
@@ -202,11 +203,16 @@ export {
   FUNNEL_POPULATION,
   FUNNEL_QUESTIONS,
   FUNNEL_RECORD_CEILING_BYTES,
+  FUNNEL_RUNTIME_KEYS_MAX,
+  FUNNEL_RUNTIME_NAME_MAX_CHARS,
+  FUNNEL_RUNTIME_OVERFLOW_KEY,
+  FUNNEL_RUNTIME_VERSION_MAX_CHARS,
   FUNNEL_SCHEMA_DIGEST,
   FUNNEL_SCHEMA_FROZEN_AT,
   FUNNEL_STAGES,
   FUNNEL_UNKNOWN_COUNTRY,
   FUNNEL_WEBRTC_STAGES,
+  funnelRuntimeLabel,
   isFunnelCountry,
   isFunnelNetworkClass,
   MEASURED_STORAGE_WALL_BYTES,
@@ -220,6 +226,9 @@ export type {
   FunnelPopulation,
   FunnelQuestion,
   FunnelReport,
+  FunnelRuntimeLabel,
+  FunnelRuntimeReport,
   FunnelStage,
+  FunnelStageReport,
   FunnelTotals,
 } from './funnel-schema.ts'

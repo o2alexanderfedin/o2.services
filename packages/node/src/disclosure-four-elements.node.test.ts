@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { CONSENT_VERSION_NOTE, DISCLOSED_DATA_COST_BYTES, DISCLOSURE, DISCLOSURE_VERSION } from '@o2/browser'
 import type { DisclosureLine } from '@o2/browser'
+import { FUNNEL_RUNTIME_NAME_MAX_CHARS, FUNNEL_RUNTIME_VERSION_MAX_CHARS } from '@o2/net'
 
 /**
  * BROW-09 — the disclosure states **four** things, and each one is asserted on its own.
@@ -221,6 +222,16 @@ describe('BROW-09 — the four things a visitor is told before they decide', () 
     expect(line.answer).toContain('two-letter country code')
     expect(line.answer).toMatch(/kind of connection/i)
     expect(line.answer).toMatch(/hour of the day/i)
+    // 47-GAPS B23 (owner ruling 2026-11-23): the hosted runtime's name and version are in the
+    // counted record, so the list must name both and both caps. The caps are read from the
+    // constants the code cuts with, so a cap that moves without this text moving is red.
+    expect(line.answer).toContain(
+      `the runtime name, cut to ${String(FUNNEL_RUNTIME_NAME_MAX_CHARS)} characters`,
+    )
+    expect(line.answer).toContain(
+      `runtime version, cut to ${String(FUNNEL_RUNTIME_VERSION_MAX_CHARS)}`,
+    )
+    expect(line.answer).toMatch(/hosted runtime/i)
     // The list is closed. Without this the line reads as examples.
     expect(
       line.answer,

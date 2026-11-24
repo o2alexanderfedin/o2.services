@@ -157,6 +157,12 @@ export interface Disposition {
  * wrong.
  */
 const GLOBAL_OBJECT_HOP: readonly string[] = [
+  // 47-GAPS B23, 2026-11-23 (owner ruling: the hosted runtime's name and version in the usage
+  // telemetry). `FunnelReporter.hostedRuntime` calls it, and the demo calls that from
+  // `main.ts#start` through `node.hostedRuntimes.observe`. `start` is a member of the `api`
+  // literal assigned to `window.o2`. Not read off the source: the derived case named it,
+  // *"expected [ 'net/funnelRuntimeLabel' ] to deeply equal []"*.
+  'net/funnelRuntimeLabel',
   // AUTH-03's browser half, added 2026-08-20 when `TabApi.runJob` began minting a capability
   // chain for an owner-pinned shard. All three reach production through `runJob` ->
   // `sovereignChainsFor` -> `chainsForOwner` -> `delegateWith`, and the guard's own hop-tracing
@@ -896,8 +902,17 @@ export const DISPOSITIONS: readonly Disposition[] = [
  * an in-package caller (`openSecret` delegates to it, so `@o2/core` has one decrypt path rather
  * than two) which the graph traces directly, and a symbol the walk can already reach is not a
  * disposition of any kind.
+ *
+ * **Raised 73 -> 74 on 2026-11-23 (Phase 47, 47-GAPS B23, owner ruling)**, same rule and exactly
+ * one entry: `net/funnelRuntimeLabel`. `@o2/browser`'s `FunnelReporter.hostedRuntime` calls it,
+ * and the demo reaches that from `main.ts#start` through `node.hostedRuntimes.observe`, hidden by
+ * the `window.o2` assignment. It must be on `@o2/net`'s barrel because the caller is in another
+ * package. The hop-tracing arm reports it flipping, so it is a disposition, not an
+ * `OPEN_FINDINGS` row. Not read off the source: the derived case went red first and named it,
+ * *"expected [ 'net/funnelRuntimeLabel' ] to deeply equal []"*, and this case then read 74
+ * against 73.
  */
-export const DISPOSITION_CEILING = 73
+export const DISPOSITION_CEILING = 74
 
 /** `barrel/symbol` for every disposed entry — the form the guard's verdict list uses. */
 export function disposedKeys(register: readonly Disposition[] = DISPOSITIONS): Set<string> {

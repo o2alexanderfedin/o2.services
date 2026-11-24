@@ -402,6 +402,17 @@ describe('#61 rule 3 - a node keeps a bounded record of the runtimes it hosts', 
     ;(hosted.providers as { name: string; version: string }[]).length = 0
     expect(hosted.providers).toHaveLength(HostedRuntimes.LIMIT)
   })
+
+  it('tells an observer the providers already recorded, then each new one once (47-GAPS B23)', () => {
+    const hosted = new HostedRuntimes()
+    hosted.record({ name: 'early', version: '1' })
+    const told: string[] = []
+    hosted.observe((provider) => told.push(`${provider.name}@${provider.version}`))
+    hosted.record({ name: 'early', version: '1' })
+    hosted.record({ name: 'late', version: '2' })
+    hosted.record({ name: 'late', version: '2' })
+    expect(told).toEqual(['early@1', 'late@2'])
+  })
 })
 
 describe('APP-02 - the host refuses by state: hello, ids, in-flight bound, close (o2 #61)', () => {

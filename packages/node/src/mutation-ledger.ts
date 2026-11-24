@@ -6144,6 +6144,137 @@ export const MUTATIONS: readonly Mutation[] = [
     signatureSource: 'test-title',
     project: 'node',
   },
+  // 47-GAPS B23, owner ruling 2026-11-23: the hosted runtime's name and version in the usage
+  // telemetry, length-capped, with the disclosure updated. Each plant observed by hand
+  // 2026-11-23 with the planted text shown, EXIT=1; restored by the surgical inverse, `cmp` true.
+  {
+    id: 'B23a',
+    why:
+      '47-GAPS B23: the funnel carries a runtime name cut to 32 characters. Without the cut the ' +
+      'sender sends up to the 128 that hello admits, and the collector refuses the whole report, ' +
+      'so a long-named runtime is never counted.',
+    file: 'packages/net/src/funnel-schema.ts',
+    find: 'const runtimeName = provider.name.slice(0, FUNNEL_RUNTIME_NAME_MAX_CHARS)',
+    replace: 'const runtimeName = provider.name',
+    caughtBy: ['packages/net/src/funnel-schema.test.ts'],
+    // Observed: `Tests  1 failed | 26 passed (27)`, `expected 'nnnn…' to be 'nnnn…'`.
+    signature: 'cuts an over-long name and version to exactly the cap',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
+  {
+    id: 'B23b',
+    why: '47-GAPS B23: the same cut for the runtime version, at 16 characters.',
+    file: 'packages/net/src/funnel-schema.ts',
+    find: 'const runtimeVersion = provider.version.slice(0, FUNNEL_RUNTIME_VERSION_MAX_CHARS)',
+    replace: 'const runtimeVersion = provider.version',
+    caughtBy: ['packages/net/src/funnel-schema.test.ts'],
+    // Observed: `Tests  1 failed | 26 passed (27)`, `expected 'vvvv…' to be 'vvvvvvvvvvvvvvvv'`.
+    signature: 'cuts an over-long name and version to exactly the cap',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
+  {
+    id: 'B23c',
+    why:
+      '47-GAPS B23: the runtime report carries the name and version. Without them the report ' +
+      'says a runtime was hosted and not which, and the collector refuses it.',
+    file: 'packages/browser/src/funnel-reporter.ts',
+    find: "return this.#offer({ kind: 'runtime', population: this.#population, ...label })",
+    replace: "return this.#offer({ kind: 'runtime', population: this.#population } as FunnelReport)",
+    caughtBy: ['packages/browser/src/funnel-reporter.test.ts'],
+    // Observed: `Tests  2 failed`, `expected [ { kind: 'runtime', …(1) } ] to deeply equal
+    // [ { kind: 'runtime', …(3) } ]`.
+    signature: 'sends a runtime report with exactly the four fields, and no stage, hour or class',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
+  {
+    id: 'B23d',
+    why:
+      '47-GAPS B23: a runtime recorded after the page wired its telemetry reaches the observer. ' +
+      'Without this loop only the replay runs, and every runtime that says hello later is missing ' +
+      'from the funnel.',
+    file: 'packages/net/src/host-runtime.ts',
+    find: '    for (const observer of this.#observers) observer({ name: provider.name, version: provider.version })\n',
+    replace: '',
+    caughtBy: ['packages/net/src/host-runtime-protocol.test.ts'],
+    // Observed: `Tests  1 failed | 25 passed (26)`, `expected [ 'early@1' ] to deeply equal
+    // [ 'early@1', 'late@2' ]`.
+    signature: 'tells an observer the providers already recorded, then each new one once (47-GAPS B23)',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
+  {
+    id: 'B23e',
+    why: "47-GAPS B23 on the tab tier, as B23d is the unit's: a real hello through a real tab reaches the reporter's send port.",
+    file: 'packages/net/src/host-runtime.ts',
+    find: '    for (const observer of this.#observers) observer({ name: provider.name, version: provider.version })\n',
+    replace: '',
+    caughtBy: ['packages/browser/src/host-runtime.browser.test.ts'],
+    // Observed: `Tests  3 failed`, one per engine, `expected [] to deeply equal
+    // [ { kind: 'runtime', …(3) } ]`.
+    signature: '47-GAPS B23 - the hello name and version reach the funnel, capped, as the demo wires them',
+    signatureSource: 'test-title',
+    project: 'browser',
+  },
+  {
+    id: 'B23f',
+    why:
+      '47-GAPS B23: runtime names are not a closed list, so byRuntime is bounded by a cap. Without ' +
+      'the cap the map grows with every new name, and the record ceiling stops being a bound.',
+    file: 'packages/cloudflare/src/funnel-journal.ts',
+    find: 'const key = pair in byRuntime || distinct < FUNNEL_RUNTIME_KEYS_MAX ? pair : FUNNEL_RUNTIME_OVERFLOW_KEY',
+    replace: 'const key = pair in byRuntime || distinct >= 0 ? pair : FUNNEL_RUNTIME_OVERFLOW_KEY',
+    caughtBy: ['packages/cloudflare/src/funnel-journal.test.ts'],
+    // Observed: `Tests  1 failed | 18 passed (19)`, `expected 1 to be undefined`.
+    signature: 'folds a new pair past the cap into the overflow cell, and never evicts',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
+  {
+    id: 'B23g',
+    why:
+      '47-GAPS B23: the collector refuses a runtime label over its cap. Without the length check ' +
+      'a sender that does not cut can bank a label of any length.',
+    file: 'packages/net/src/funnel-schema.ts',
+    find: "return typeof value === 'string' && value.length <= max && RUNTIME_LABEL_PATTERN.test(value)",
+    replace: "return typeof value === 'string' && max > 0 && RUNTIME_LABEL_PATTERN.test(value)",
+    caughtBy: ['packages/net/src/funnel-schema.test.ts'],
+    // Observed: `Tests  1 failed | 26 passed (27)`, `expected { kind: 'runtime', …(3) } to be null`.
+    signature: 'the collector refuses a runtime report over the cap, outside the alphabet, or incomplete',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
+  {
+    id: 'B23h',
+    why:
+      '47-GAPS B23: the disclosure names the runtime name and its cap. Without the cap a visitor ' +
+      'is not told how much of a self-declared name leaves the device.',
+    file: 'packages/browser/src/disclosure.ts',
+    find: '`the runtime name, cut to ${String(FUNNEL_RUNTIME_NAME_MAX_CHARS)} characters, and the ` +',
+    replace: '`the runtime name, and the ` +',
+    caughtBy: ['packages/node/src/disclosure-four-elements.node.test.ts'],
+    // Observed: `Tests  1 failed | 8 passed (9)`, `expected 'Six named steps …' to contain
+    // 'the runtime name, cut to 32 characters'`.
+    signature: 'RUN-04: the counted record is enumerated, closed, and says what it does not hold',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
+  {
+    id: 'B23i',
+    why:
+      '47-GAPS B23: the deployed object holds a record banked before byRuntime existed. Without ' +
+      'this default the next deploy throws on that record and the funnel stops banking.',
+    file: 'packages/cloudflare/src/funnel-journal.ts',
+    find: "byRuntime: source['byRuntime'] === undefined ? {} : readCells(source, 'byRuntime'),",
+    replace: "byRuntime: readCells(source, 'byRuntime'),",
+    caughtBy: ['packages/cloudflare/src/funnel-journal.test.ts'],
+    // Observed: `Tests  1 failed | 18 passed (19)`, MalformedFunnelJournalError.
+    signature: 'reads a record banked before 2026-11-23, which has no byRuntime map, and banks onto it',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
 ]
 
 /**

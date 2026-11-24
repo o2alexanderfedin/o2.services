@@ -96,11 +96,19 @@ export interface HostRuntimeProvider {
  * construction and served to peers) cannot carry it, and a runtime-supplied string sent to a
  * peer or to the telemetry funnel would be a new disclosure, which is the owner's to rule on
  * (47-GAPS B23). Read by the operator through the node.
+ *
+ * **AMENDED 2026-11-23 — the owner ruled on B23:** *"add the hosted runtime's name and version
+ * to the usage telemetry, length-capped, with the disclosure updated."* {@link observe} is how
+ * the telemetry learns of a runtime. The demo page passes each provider to
+ * `FunnelReporter.hostedRuntime`, which caps both values (`funnelRuntimeLabel`) and sends them
+ * only after consent. `DISCLOSURE` version 9 names both fields and both caps. The start row is
+ * unchanged: the ruling names the telemetry, not the start report.
  */
 export class HostedRuntimes {
   /** Bounded, because page code may open a runtime per tab or per app, without end. */
   static readonly LIMIT = 16
   readonly #providers: HostRuntimeProvider[] = []
+  readonly #observers: ((provider: HostRuntimeProvider) => void)[] = []
 
   /** Record `provider` once; past the bound the oldest leaves first. */
   record(provider: HostRuntimeProvider): void {
@@ -108,6 +116,18 @@ export class HostedRuntimes {
     if (seen) return
     this.#providers.push({ name: provider.name, version: provider.version })
     if (this.#providers.length > HostedRuntimes.LIMIT) this.#providers.shift()
+    for (const observer of this.#observers) observer({ name: provider.name, version: provider.version })
+  }
+
+  /**
+   * Tell `observer` about every provider already recorded, oldest first, and then about each
+   * new one as it is recorded. A provider recorded a second time is not told again. The replay
+   * is there because a runtime can say `hello` before the page wires its telemetry, and a
+   * runtime that came first must not be missed. 47-GAPS B23.
+   */
+  observe(observer: (provider: HostRuntimeProvider) => void): void {
+    for (const one of this.#providers) observer({ ...one })
+    this.#observers.push(observer)
   }
 
   /** A copy, oldest first. */

@@ -63,7 +63,10 @@
  * and {@link FUNNEL_RECORD_CEILING_BYTES} is derived from the cell count and the longest key
  * each map can hold.
  *
- * The numbers those derivations produce today: **13 676 cells** and a **476 224 B** ceiling.
+ * The numbers those derivations produced at the freeze: **13 676 cells** and a **476 224 B**
+ * ceiling. **AMENDED 2026-11-23 (47-GAPS B23):** the `byRuntime` map adds 65 cells, so the
+ * figures are now **13 741 cells** and **480 319 B**. Runtime names are not a closed list, so
+ * that map's bound is a cap (`FUNNEL_RUNTIME_KEYS_MAX`) and not a product of lists.
  * The measured storage wall they sit under is `do-datastore.ts:231`: *smallest refused
  * 4 194 304 B → "string or blob too big: SQLITE_TOOBIG"*. So a fully saturated record — every
  * country code, every network class, every connection class, every hour — is about **an
@@ -91,16 +94,24 @@ export const FUNNEL_STAGES = [
 export type FunnelStage = (typeof FUNNEL_STAGES)[number]
 
 /**
- * The three questions this schema exists to answer, and the only three.
+ * The questions this schema exists to answer, and the only ones.
  *
  * A fourth entry here is a change to what the project collects about people, so it is a
  * decision with a paper trail rather than an edit. `funnel-schema.test.ts` asserts the length
- * against the literal `3`.
+ * against a literal.
+ *
+ * **AMENDED 2026-11-23 — the fourth entry, and its paper trail.** `hosted-runtime-mix` is
+ * there by owner ruling (47-GAPS B23, "add the hosted runtime's name and version to the usage
+ * telemetry, length-capped, with the disclosure updated"). It implements #61 rule 3: *which
+ * runtime providers do nodes host?* None of the first three questions covers it, so it is a
+ * question of its own rather than a field filed under one that does not ask it. The literal
+ * in the spec moved from `3` to `4` in the same commit.
  */
 export const FUNNEL_QUESTIONS = [
   'scaling-curve',
   'webrtc-failure-by-country-and-class',
   'diurnal-churn',
+  'hosted-runtime-mix',
 ] as const
 
 export type FunnelQuestion = (typeof FUNNEL_QUESTIONS)[number]
@@ -202,6 +213,96 @@ export function isFunnelHourBucket(value: unknown): value is number {
 }
 
 /**
+ * The longest hosted-runtime name the funnel carries, in characters — 47-GAPS B23.
+ *
+ * The runtime's `hello` admits 128 (`host-runtime-protocol.ts`). The funnel carries a quarter
+ * of that, which still holds every stage name this schema has (the longest,
+ * `connection-classified`, is 21) and any provider name a person would type. Because the
+ * label pattern below is ASCII, a character is a byte, and the key the journal stores is
+ * bounded by this figure and {@link FUNNEL_RUNTIME_VERSION_MAX_CHARS}.
+ */
+export const FUNNEL_RUNTIME_NAME_MAX_CHARS = 32
+
+/** The longest hosted-runtime version the funnel carries, in characters. `hello` admits 64. */
+export const FUNNEL_RUNTIME_VERSION_MAX_CHARS = 16
+
+/**
+ * What a runtime name or version may contain to be counted: ASCII letters, digits, `.`, `_`,
+ * `+` and `-`, at least one of them.
+ *
+ * Closed for the reason every other value here is closed: a value whose alphabet the sender
+ * chooses is a wider field than it looks. The pattern has no space, no `@`, no `/` and no `|`,
+ * so a name cannot carry an address or a path, and it cannot forge the journal's
+ * `name|version` key separator.
+ */
+const RUNTIME_LABEL_PATTERN = /^[A-Za-z0-9._+-]+$/
+
+/**
+ * How many distinct `name|version` cells the stored record keeps before it folds the rest
+ * into {@link FUNNEL_RUNTIME_OVERFLOW_KEY}.
+ *
+ * Runtime names are not a closed list, so this map's bound cannot come from multiplying closed
+ * lists as the other maps' bounds do. It is a cap instead. Past it, a new pair is counted in
+ * one overflow cell and not evicted, because `writeFunnelJournal` refuses any counter that
+ * goes down, and eviction would lower one.
+ */
+export const FUNNEL_RUNTIME_KEYS_MAX = 64
+
+/**
+ * The overflow cell. `*` is outside {@link RUNTIME_LABEL_PATTERN}, so no reported pair can
+ * produce this key.
+ */
+export const FUNNEL_RUNTIME_OVERFLOW_KEY = '*'
+
+/**
+ * Whether a value is a runtime label at most `max` characters long.
+ *
+ * The parser refuses an over-long label and does not truncate it. A conforming sender
+ * truncates before it sends (see {@link funnelRuntimeLabel}), so an over-long label at the
+ * collector comes from some other sender. The collector treats it as it treats every other
+ * value outside a declared domain.
+ */
+function isRuntimeLabel(value: unknown, max: number): value is string {
+  return typeof value === 'string' && value.length <= max && RUNTIME_LABEL_PATTERN.test(value)
+}
+
+/** The two values a runtime report carries, once capped. */
+export interface FunnelRuntimeLabel {
+  readonly runtimeName: string
+  readonly runtimeVersion: string
+}
+
+/**
+ * A hosted runtime's self-declared name and version, as the funnel will carry them, or `null`.
+ *
+ * **The cap TRUNCATES on the sending side:** each value is cut to exactly
+ * {@link FUNNEL_RUNTIME_NAME_MAX_CHARS} or {@link FUNNEL_RUNTIME_VERSION_MAX_CHARS}
+ * characters. Truncation is used, not refusal, because the runtime already passed `hello` with
+ * a longer value and this node hosts it either way. Refusing here would only hide a runtime
+ * that is really present. The stated cost: two names that share their first 32 characters
+ * count as one.
+ *
+ * **The alphabet REFUSES:** a value with any character outside the label pattern, before or
+ * after the cut, gives `null`, and nothing about that runtime is sent. Mapping a character to
+ * something else would make this function invent a name that the runtime did not send.
+ *
+ * The cut is by UTF-16 unit. A value that passes the pattern is ASCII, so a unit is a
+ * character and a byte. A value that is not ASCII is refused, so a cut through a surrogate
+ * pair cannot produce a label that is sent.
+ */
+export function funnelRuntimeLabel(provider: {
+  readonly name: string
+  readonly version: string
+}): FunnelRuntimeLabel | null {
+  const runtimeName = provider.name.slice(0, FUNNEL_RUNTIME_NAME_MAX_CHARS)
+  const runtimeVersion = provider.version.slice(0, FUNNEL_RUNTIME_VERSION_MAX_CHARS)
+  if (!RUNTIME_LABEL_PATTERN.test(provider.name) || !RUNTIME_LABEL_PATTERN.test(provider.version)) {
+    return null
+  }
+  return { runtimeName, runtimeVersion }
+}
+
+/**
  * What a field's stored values may be, for the digest and for the reader.
  *
  * The two scalar forms are named rather than left as `'integer'` for both, because they are
@@ -213,6 +314,7 @@ export type FunnelFieldDomain =
   | 'count'
   | 'hour-0-23'
   | 'country-alpha2'
+  | `runtime-label-max-${string}`
   | readonly string[]
 
 /** One collected field, with the question it is collected for. */
@@ -297,6 +399,22 @@ export const FUNNEL_FIELDS: readonly FunnelField[] = [
     coarseness: 'one of two named values, decided by a legal ruling and not by a visitor',
     domain: FUNNEL_POPULATION,
   },
+  // 47-GAPS B23, owner ruling 2026-11-23. The width is in the domain, so a change to a cap is
+  // a change to the digest.
+  {
+    name: 'runtimeName',
+    answers: ['hosted-runtime-mix'],
+    why: 'question 4 is which runtime providers nodes host. #61 rule 3 has the runtime name itself in hello',
+    coarseness: 'the runtime\'s own self-declared name, cut to 32 ASCII letters, digits and ._+- ; it names software, not a visitor',
+    domain: `runtime-label-max-${String(FUNNEL_RUNTIME_NAME_MAX_CHARS)}`,
+  },
+  {
+    name: 'runtimeVersion',
+    answers: ['hosted-runtime-mix'],
+    why: 'question 4 asks which versions of each provider are hosted. A name with no version cannot tell an old build from a new one',
+    coarseness: 'the runtime\'s own self-declared version, cut to 16 characters of the same alphabet',
+    domain: `runtime-label-max-${String(FUNNEL_RUNTIME_VERSION_MAX_CHARS)}`,
+  },
 ]
 
 /**
@@ -347,8 +465,18 @@ export function funnelSchemaDigest(): string {
  * If the case comparing them goes red **after recruitment has begun**, the correct response is
  * to revert the field, not to update this line. Updating it is how a dataset stops being one
  * dataset.
+ *
+ * **AMENDED 2026-11-23 — moved by owner ruling, not by drift.** The digest was
+ * `3911527f1a04abee` from the freeze until this date. The owner ruled on 47-GAPS B23 to add
+ * the hosted runtime's name and version, so the schema gained question 4 and the
+ * `runtimeName` and `runtimeVersion` fields, and the digest was recomputed by hand from one
+ * run. The paragraph above says to revert a field after recruitment instead of updating this
+ * line. That rule is for an edit with no ruling. This one has a ruling, and it is the paper
+ * trail that paragraph asks for. The change only adds: every field, domain and map from before
+ * is unchanged, so a record banked under the old digest is still a correct record of the
+ * fields it has.
  */
-export const FUNNEL_SCHEMA_DIGEST = '3911527f1a04abee'
+export const FUNNEL_SCHEMA_DIGEST = '2a8f27b8a4a979fa'
 
 /**
  * When the schema was frozen, and against what.
@@ -399,6 +527,12 @@ export const FUNNEL_CELL_BOUNDS: readonly { readonly map: string; readonly cells
         1 +
         Math.max(...FUNNEL_CONNECTION_CLASSES.map((one) => one.length)),
     },
+    {
+      map: 'byRuntime',
+      // The capped distinct pairs plus the one overflow cell.
+      cells: FUNNEL_RUNTIME_KEYS_MAX + 1,
+      longestKey: FUNNEL_RUNTIME_NAME_MAX_CHARS + 1 + FUNNEL_RUNTIME_VERSION_MAX_CHARS,
+    },
   ]
 
 /**
@@ -406,7 +540,10 @@ export const FUNNEL_CELL_BOUNDS: readonly { readonly map: string; readonly cells
  *
  * Derived, never written down. 13 676 today: six `entered`, six `stalledAt`, 144 stage-hours,
  * 3 380 WebRTC attempts (676 country codes x 5 classes) and 10 140 WebRTC outcomes (the same
- * again x 3 connection classes). Every factor is a closed list or a two-letter pattern, so the
+ * again x 3 connection classes). AMENDED 2026-11-23 (47-GAPS B23): 13 741, with the 65
+ * `byRuntime` cells (64 capped pairs and one overflow cell). That one map is bounded by a cap,
+ * not by closed lists, and the cap is a named constant, so the bound still holds by
+ * construction. Every factor is a closed list or a two-letter pattern, so the
  * bound holds by construction rather than by a sweep — which matters because `/journal/` is
  * outside both namespaces `DoDatastore.put` refuses, and an unbounded key there would be
  * exactly the accumulation window those refusals exist to keep shut.
@@ -455,6 +592,12 @@ export interface FunnelTotals {
   readonly webrtcAttempts: Readonly<Record<string, number>>
   /** `${country}|${networkClass}|${connectionClass}` at `connection-classified` — its numerator. */
   readonly webrtcOutcomes: Readonly<Record<string, number>>
+  /**
+   * `${runtimeName}|${runtimeVersion}`: visits whose node hosted that runtime, at most once a
+   * visit per pair. 47-GAPS B23. At most {@link FUNNEL_RUNTIME_KEYS_MAX} pairs, then
+   * {@link FUNNEL_RUNTIME_OVERFLOW_KEY}.
+   */
+  readonly byRuntime: Readonly<Record<string, number>>
   /** Which visitors these counts are over. Stored beside them, never inferred by a reader. */
   readonly population: FunnelPopulation
   /** The digest the record was written under, so a reader can see the schema did not move. */
@@ -477,6 +620,7 @@ export function emptyFunnelTotals(population: FunnelPopulation): FunnelTotals {
     byStageHour: {},
     webrtcAttempts: {},
     webrtcOutcomes: {},
+    byRuntime: {},
     population,
     schemaDigest: FUNNEL_SCHEMA_DIGEST,
   }
@@ -506,7 +650,10 @@ export function emptyFunnelTotals(population: FunnelPopulation): FunnelTotals {
  * unauthenticated: a peer can inflate its own"* — and authenticating a visitor is precisely
  * what criterion 4 forbids.
  */
-export interface FunnelReport {
+export type FunnelReport = FunnelStageReport | FunnelRuntimeReport
+
+/** A report about one stage of one visit. */
+export interface FunnelStageReport {
   /** The stage this report is about. */
   readonly stage: FunnelStage
   /** Whether the visit reached the stage, or got no further than it. */
@@ -519,6 +666,29 @@ export interface FunnelReport {
   readonly networkClass: FunnelNetworkClass
   /** Present only at `connection-classified`, and only when a connection was classified. */
   readonly connectionClass?: FunnelConnectionClass
+}
+
+/**
+ * A report that this visit's node hosts a runtime — 47-GAPS B23, owner ruling 2026-11-23.
+ *
+ * **A report of its own, never a field on a stage report.** A runtime attaches after the node
+ * has started, so most stage reports have already left when it says `hello`. And a collector
+ * built before this field existed refuses a body it does not know: if the runtime were on a
+ * stage report, that refusal would lose the stage count too. As a separate report, the only
+ * thing such a collector can refuse is the runtime.
+ *
+ * It carries no stage, no hour and no network class. The question it answers does not need
+ * them, and crossing a free-text label with an hour or a country would make a cell narrow
+ * enough to point at one visit.
+ */
+export interface FunnelRuntimeReport {
+  readonly kind: 'runtime'
+  /** Which visitors this sender is part of. */
+  readonly population: FunnelPopulation
+  /** At most {@link FUNNEL_RUNTIME_NAME_MAX_CHARS} characters of the label alphabet. */
+  readonly runtimeName: string
+  /** At most {@link FUNNEL_RUNTIME_VERSION_MAX_CHARS} characters of the label alphabet. */
+  readonly runtimeVersion: string
 }
 
 /**
@@ -541,6 +711,17 @@ export interface FunnelReport {
 export function parseFunnelReport(body: unknown): FunnelReport | null {
   if (typeof body !== 'object' || body === null || Array.isArray(body)) return null
   const source = body as Record<string, unknown>
+
+  if (source['kind'] === 'runtime') {
+    const population = source['population']
+    if (!isFunnelPopulation(population)) return null
+    const runtimeName = source['runtimeName']
+    const runtimeVersion = source['runtimeVersion']
+    // Refused, not truncated: see `isRuntimeLabel`.
+    if (!isRuntimeLabel(runtimeName, FUNNEL_RUNTIME_NAME_MAX_CHARS)) return null
+    if (!isRuntimeLabel(runtimeVersion, FUNNEL_RUNTIME_VERSION_MAX_CHARS)) return null
+    return { kind: 'runtime', population, runtimeName, runtimeVersion }
+  }
 
   const stage = source['stage']
   if (!isFunnelStage(stage)) return null

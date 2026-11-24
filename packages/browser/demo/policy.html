@@ -192,7 +192,12 @@
         people building this can see where visitors get stuck. For the two steps where one
         browser tries to reach another, three more values travel beside the count: a two-letter
         country code, a rough label for the kind of connection, and the hour of the day in UTC.
-        That is the entire record. It holds no identifier of any kind: nothing joins two visits
+        If a program on the page runs inside the visitor's node as a hosted runtime, two more
+        values are counted, once per visit and in a count of their own: the runtime name, cut
+        to 32 characters, and the runtime version, cut to 16, exactly as that program names
+        itself, and only if both use plain letters, digits and the marks . _ + - (otherwise
+        nothing about it is sent). They name a piece of software, not a person, and no step,
+        hour or country is stored beside them. That is the entire record. It holds no identifier of any kind: nothing joins two visits
         together, and nothing joins a step to a person. The network address the request arrives
         on is used to work out the two-letter country and is not stored — which is checked
         against the store itself rather than against this paragraph, by dumping every value the

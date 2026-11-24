@@ -10,6 +10,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { certificatePayload } from '../../core/src/enrollment.ts'
 import { fetchRequestBytes } from '../../core/src/executor/fixtures.ts'
 import { BrowserNode } from './browser-node.ts'
+import { FunnelReporter } from './funnel-reporter.ts'
 import { IDENTITY_STORE, IdbIdentityStore, SEED_KEY } from './idb-identity-store.ts'
 import TaskExecutorWorker from './task-executor.worker.ts?worker'
 
@@ -146,6 +147,28 @@ describe('APP-02 - the reference provider speaks the host-runtime protocol (o2 #
 
     const who = await provider.ask('whoami')
     expect(who).toEqual({ v: 1, id: 1, ok: true, peerId: node.peerId, nodeKey: nodeKeyForPeerId(node.peerId), ownerKey: null })
+  }, 60_000)
+
+  it('47-GAPS B23 - the hello name and version reach the funnel, capped, as the demo wires them', async () => {
+    const node = await startTab('funnel')
+    // The demo's wiring (`demo/main.ts`, after `node.onActivity`): every hosted provider goes to
+    // the reporter. The send port records what would go to the collector.
+    const bodies: string[] = []
+    const funnel = new FunnelReporter({ send: { send: (body) => bodies.push(body) > 0 }, clock: { hourBucket: () => 0 } })
+    funnel.arm()
+    node.hostedRuntimes.observe((one) => funnel.hostedRuntime(one))
+    const { provider } = await provide(node)
+
+    const longName = `o2-reference-${'x'.repeat(100)}`
+    expect(await provider.ask('hello', { name: longName, version: '1.0.0-rc.1+build.12345' })).toMatchObject({ ok: true })
+    expect(bodies.map((body) => JSON.parse(body) as unknown)).toEqual([
+      {
+        kind: 'runtime',
+        population: 'opted-in-only',
+        runtimeName: longName.slice(0, 32),
+        runtimeVersion: '1.0.0-rc.1+build',
+      },
+    ])
   }, 60_000)
 
   it('is refused hello-required for a request it sends before hello, and the host records no provider', async () => {
