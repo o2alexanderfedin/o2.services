@@ -165,8 +165,8 @@ describe('APP-02 - the reference provider speaks the host-runtime protocol (o2 #
       {
         kind: 'runtime',
         population: 'opted-in-only',
-        runtimeName: longName.slice(0, 32),
-        runtimeVersion: '1.0.0-rc.1+build',
+        runtimeName: longName.slice(0, 15),
+        runtimeVersion: '1.0.0-rc.1+buil',
       },
     ])
   }, 60_000)

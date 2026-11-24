@@ -283,9 +283,11 @@ describe('a report is parsed strictly and nothing is defaulted', () => {
  * would move with it.
  */
 describe('a hosted runtime is carried by its own capped name and version, and nothing else', () => {
-  it('the caps are 32 and 16 characters', () => {
-    expect(FUNNEL_RUNTIME_NAME_MAX_CHARS).toBe(32)
-    expect(FUNNEL_RUNTIME_VERSION_MAX_CHARS).toBe(16)
+  it('the caps are 15 and 15 characters, below the store\'s identifier-shaped runs', () => {
+    // 15, not the first cut's 32 and 16: `funnel-collector.e2e.test.ts` treats 16 hex or 22
+    // base64url characters as an identifier, and a label at the cap must not be one.
+    expect(FUNNEL_RUNTIME_NAME_MAX_CHARS).toBe(15)
+    expect(FUNNEL_RUNTIME_VERSION_MAX_CHARS).toBe(15)
   })
 
   it('carries both fields as they are when they fit', () => {
@@ -297,12 +299,12 @@ describe('a hosted runtime is carried by its own capped name and version, and no
 
   it('cuts an over-long name and version to exactly the cap', () => {
     const label = funnelRuntimeLabel({ name: 'n'.repeat(128), version: 'v'.repeat(64) })
-    expect(label?.runtimeName).toBe('n'.repeat(32))
-    expect(label?.runtimeVersion).toBe('v'.repeat(16))
+    expect(label?.runtimeName).toBe('n'.repeat(15))
+    expect(label?.runtimeVersion).toBe('v'.repeat(15))
     // And a value one under, at and one over the cap: only the one over is cut.
-    expect(funnelRuntimeLabel({ name: 'a'.repeat(31), version: '1' })?.runtimeName).toHaveLength(31)
-    expect(funnelRuntimeLabel({ name: 'a'.repeat(32), version: '1' })?.runtimeName).toHaveLength(32)
-    expect(funnelRuntimeLabel({ name: 'a'.repeat(33), version: '1' })?.runtimeName).toHaveLength(32)
+    expect(funnelRuntimeLabel({ name: 'a'.repeat(14), version: '1' })?.runtimeName).toHaveLength(14)
+    expect(funnelRuntimeLabel({ name: 'a'.repeat(15), version: '1' })?.runtimeName).toHaveLength(15)
+    expect(funnelRuntimeLabel({ name: 'a'.repeat(16), version: '1' })?.runtimeName).toHaveLength(15)
   })
 
   it('sends nothing for a value outside the label alphabet, rather than rewriting it', () => {
@@ -331,10 +333,10 @@ describe('a hosted runtime is carried by its own capped name and version, and no
 
   it('the collector refuses a runtime report over the cap, outside the alphabet, or incomplete', () => {
     const valid = { kind: 'runtime', population: 'opted-in-only', runtimeName: 'r', runtimeVersion: '1' }
-    expect(parseFunnelReport({ ...valid, runtimeName: 'a'.repeat(32) })).not.toBeNull()
-    expect(parseFunnelReport({ ...valid, runtimeName: 'a'.repeat(33) })).toBeNull()
-    expect(parseFunnelReport({ ...valid, runtimeVersion: '1'.repeat(16) })).not.toBeNull()
-    expect(parseFunnelReport({ ...valid, runtimeVersion: '1'.repeat(17) })).toBeNull()
+    expect(parseFunnelReport({ ...valid, runtimeName: 'a'.repeat(15) })).not.toBeNull()
+    expect(parseFunnelReport({ ...valid, runtimeName: 'a'.repeat(16) })).toBeNull()
+    expect(parseFunnelReport({ ...valid, runtimeVersion: '1'.repeat(15) })).not.toBeNull()
+    expect(parseFunnelReport({ ...valid, runtimeVersion: '1'.repeat(16) })).toBeNull()
     expect(parseFunnelReport({ ...valid, runtimeName: 'a|b' })).toBeNull()
     expect(parseFunnelReport({ ...valid, population: 'everyone' })).toBeNull()
     for (const field of ['population', 'runtimeName', 'runtimeVersion']) {

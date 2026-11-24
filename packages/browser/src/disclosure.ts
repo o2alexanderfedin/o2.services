@@ -189,16 +189,19 @@
  *
  * What the line now adds, and every part of it is a fact about the code:
  *
- * - **The two values and their caps**: the runtime name, cut to 32 characters, and the runtime
- *   version, cut to 16 (`FUNNEL_RUNTIME_NAME_MAX_CHARS`, `FUNNEL_RUNTIME_VERSION_MAX_CHARS`).
+ * - **The two values and their caps**: the runtime name and the runtime version, each cut to 15
+ *   characters (`FUNNEL_RUNTIME_NAME_MAX_CHARS`, `FUNNEL_RUNTIME_VERSION_MAX_CHARS`).
  *   `disclosure-four-elements.node.test.ts` reads both figures from those constants, so a
  *   change to a cap without a change to this text is red.
  * - **The alphabet**: letters, digits and `. _ + -`. A value with any other character is not
  *   sent at all (`funnelRuntimeLabel`).
  * - **Once a visit, on its own**: the runtime report has no step, hour or country beside it
  *   (`FunnelRuntimeReport`).
- * - **It names software, not the visitor**: the value is what the runtime says in `hello`,
- *   and this page adds nothing to it.
+ * - **What the page adds to it: nothing.** The value is what the runtime says in `hello`.
+ *   The page cannot make a runtime name itself honestly, so the text does not claim the name
+ *   says nothing about the visitor. What bounds it is the cap: 15 characters cannot hold a run
+ *   the store's identifier scan (`funnel-collector.e2e.test.ts`) matches, and `byRuntime`
+ *   keeps at most 64 pairs.
  *
  * **What this version does NOT claim.** It does not say what the runtime's provider learns
  * by other means. A runtime is page code, and the page that loads it is the visitor's choice.
@@ -277,8 +280,8 @@ export const CONSENT_VERSION_NOTE: string =
   'on this page runs inside your node as a hosted runtime, that runtime\u2019s own name and ' +
   `version are now counted — cut to ${String(FUNNEL_RUNTIME_NAME_MAX_CHARS)} and ` +
   `${String(FUNNEL_RUNTIME_VERSION_MAX_CHARS)} characters, once per visit, with nothing ` +
-  'about you, your step, the hour or your country beside them. They name a piece of ' +
-  'software, not you. Nothing else changed: the counters still begin only when you allow the ' +
+  'about you, your step, the hour or your country beside them. This page sends what that ' +
+  'program calls itself and adds nothing to it. Nothing else changed: the counters still begin only when you allow the ' +
   'work to run, and a visitor who declines is still counted nowhere'
 
 export interface DisclosureLine {
@@ -403,8 +406,9 @@ export const DISCLOSURE: Disclosure = {
         `the runtime name, cut to ${String(FUNNEL_RUNTIME_NAME_MAX_CHARS)} characters, and the ` +
         `runtime version, cut to ${String(FUNNEL_RUNTIME_VERSION_MAX_CHARS)}, exactly as that ` +
         'program names itself, and only if both use plain letters, digits and the marks . _ + - ' +
-        '— otherwise nothing about it is sent. They name a piece of software, not you, and no ' +
-        'step, hour or country travels with them. That is the entire list. There is no identifier of any ' +
+        '— otherwise nothing about it is sent. This page sends what that program calls itself ' +
+        'and adds nothing to it, and no step, hour or country travels with them. ' +
+        'That is the entire list. There is no identifier of any ' +
         'kind in it — nothing that joins two of your visits together and nothing that joins a ' +
         'step to you — and your network address is used to work out the two-letter country ' +
         'and is then gone. An hour is not a time, and two letters is a country rather than a ' +

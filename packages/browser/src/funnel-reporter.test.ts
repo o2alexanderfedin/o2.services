@@ -460,11 +460,11 @@ describe('a hosted runtime is reported by its capped name and version, after con
     ])
   })
 
-  it('cuts an over-long name to 32 and version to 16 characters before it sends', () => {
+  it('cuts an over-long name and version to 15 characters before it sends', () => {
     const send = new Recorder()
     armed(send).hostedRuntime({ name: 'n'.repeat(128), version: 'v'.repeat(64) })
-    expect(send.reports[0]?.['runtimeName']).toBe('n'.repeat(32))
-    expect(send.reports[0]?.['runtimeVersion']).toBe('v'.repeat(16))
+    expect(send.reports[0]?.['runtimeName']).toBe('n'.repeat(15))
+    expect(send.reports[0]?.['runtimeVersion']).toBe('v'.repeat(15))
   })
 
   it('sends each pair once a visit, and nothing for a value outside the alphabet', () => {

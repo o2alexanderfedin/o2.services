@@ -6150,7 +6150,7 @@ export const MUTATIONS: readonly Mutation[] = [
   {
     id: 'B23a',
     why:
-      '47-GAPS B23: the funnel carries a runtime name cut to 32 characters. Without the cut the ' +
+      '47-GAPS B23: the funnel carries a runtime name cut to 15 characters. Without the cut the ' +
       'sender sends up to the 128 that hello admits, and the collector refuses the whole report, ' +
       'so a long-named runtime is never counted.',
     file: 'packages/net/src/funnel-schema.ts',
@@ -6164,12 +6164,12 @@ export const MUTATIONS: readonly Mutation[] = [
   },
   {
     id: 'B23b',
-    why: '47-GAPS B23: the same cut for the runtime version, at 16 characters.',
+    why: '47-GAPS B23: the same cut for the runtime version, at 15 characters.',
     file: 'packages/net/src/funnel-schema.ts',
     find: 'const runtimeVersion = provider.version.slice(0, FUNNEL_RUNTIME_VERSION_MAX_CHARS)',
     replace: 'const runtimeVersion = provider.version',
     caughtBy: ['packages/net/src/funnel-schema.test.ts'],
-    // Observed: `Tests  1 failed | 26 passed (27)`, `expected 'vvvv…' to be 'vvvvvvvvvvvvvvvv'`.
+    // Observed: `Tests  1 failed | 26 passed (27)`, `expected 'vvvv…' to be 'vvvvvvvvvvvvvvv'`.
     signature: 'cuts an over-long name and version to exactly the cap',
     signatureSource: 'test-title',
     project: 'node',
@@ -6256,7 +6256,7 @@ export const MUTATIONS: readonly Mutation[] = [
     replace: '`the runtime name, and the ` +',
     caughtBy: ['packages/node/src/disclosure-four-elements.node.test.ts'],
     // Observed: `Tests  1 failed | 8 passed (9)`, `expected 'Six named steps …' to contain
-    // 'the runtime name, cut to 32 characters'`.
+    // 'the runtime name, cut to 15 characters'` (observed at the first cap, 32; re-run at 15).
     signature: 'RUN-04: the counted record is enumerated, closed, and says what it does not hold',
     signatureSource: 'test-title',
     project: 'node',
@@ -6274,6 +6274,23 @@ export const MUTATIONS: readonly Mutation[] = [
     signature: 'reads a record banked before 2026-11-23, which has no byRuntime map, and banks onto it',
     signatureSource: 'test-title',
     project: 'node',
+  },
+  {
+    id: 'B23j',
+    why:
+      '47-GAPS B23: the caps are 15 so that no admissible runtime label is identifier-shaped by ' +
+      "the store's own scan (16 hex or 22 base64url). At 16 a runtime can name its version with " +
+      "a 16-hex handle, it is banked, and the disclosure's no-identifier claim is false.",
+    file: 'packages/net/src/funnel-schema.ts',
+    find: 'export const FUNNEL_RUNTIME_VERSION_MAX_CHARS = 15',
+    replace: 'export const FUNNEL_RUNTIME_VERSION_MAX_CHARS = 16',
+    caughtBy: ['packages/cloudflare/src/funnel-collector.e2e.test.ts'],
+    // Observed by hand 2026-11-23: EXIT=1, `Tests  1 failed | 6 passed (7)`, `an identifier-shaped
+    // run is in the funnel record … expected '0123456789abcdef' to be null`. Restored by the
+    // surgical inverse; `cmp` true.
+    signature: 'holds no IP address and no cross-session identifier — every key, every byte',
+    signatureSource: 'test-title',
+    project: 'e2e',
   },
 ]
 

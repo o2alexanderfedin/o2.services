@@ -48,6 +48,8 @@ the date and the digest, and treat the digest as the thing that must not move af
 
 Expected today: `schemaDigest` is `3911527f1a04abee` and `population` is `opted-in-only`.
 
+**AMENDED 2026-11-23 (47-GAPS B23, owner ruling):** the schema moved before any invite, by ruling. It gained the hosted runtime's name and version (each capped at 15 characters) and a fourth question, so a fresh object now reads `schemaDigest` `9a4ce5787b8c6e66`. An object that banked a record before the redeploy keeps the digest that record was written under, `3911527f1a04abee`, because the journal never rewrites a stored digest. Both are this build. Whichever one the pre-invite reading records is the one that must not move afterwards.
+
 ---
 
 ## Step 3 — point the published page at the collector

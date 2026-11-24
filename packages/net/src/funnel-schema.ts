@@ -65,7 +65,7 @@
  *
  * The numbers those derivations produced at the freeze: **13 676 cells** and a **476 224 B**
  * ceiling. **AMENDED 2026-11-23 (47-GAPS B23):** the `byRuntime` map adds 65 cells, so the
- * figures are now **13 741 cells** and **480 319 B**. Runtime names are not a closed list, so
+ * figures are now **13 741 cells** and **479 149 B**. Runtime names are not a closed list, so
  * that map's bound is a cap (`FUNNEL_RUNTIME_KEYS_MAX`) and not a product of lists.
  * The measured storage wall they sit under is `do-datastore.ts:231`: *smallest refused
  * 4 194 304 B → "string or blob too big: SQLITE_TOOBIG"*. So a fully saturated record — every
@@ -215,16 +215,27 @@ export function isFunnelHourBucket(value: unknown): value is number {
 /**
  * The longest hosted-runtime name the funnel carries, in characters — 47-GAPS B23.
  *
- * The runtime's `hello` admits 128 (`host-runtime-protocol.ts`). The funnel carries a quarter
- * of that, which still holds every stage name this schema has (the longest,
- * `connection-classified`, is 21) and any provider name a person would type. Because the
- * label pattern below is ASCII, a character is a byte, and the key the journal stores is
- * bounded by this figure and {@link FUNNEL_RUNTIME_VERSION_MAX_CHARS}.
+ * **15, and the figure comes from this project's own definition of an identifier.**
+ * `funnel-collector.e2e.test.ts` scans every banked funnel record for an identifier-shaped
+ * run: 16 or more hex characters, or 22 or more of `[A-Za-z0-9_-]`. That scan is what proves
+ * the disclosure's *"no identifier of any kind"*. A label of 15 characters cannot contain
+ * either run, and the `|` between name and version breaks a run across the two. So a runtime
+ * cannot put a handle-shaped value into the record by choosing its own name, and the scan
+ * keeps covering `byRuntime` with no exemption.
+ *
+ * The first cut of this constant was 32, and the e2e lane disproved it: a legal 32-character
+ * name is identifier-shaped by that scan. The runtime's `hello` admits 128
+ * (`host-runtime-protocol.ts`), so the funnel truncates; `o2-reference` (12) fits whole.
+ * Because the label pattern below is ASCII, a character is a byte.
  */
-export const FUNNEL_RUNTIME_NAME_MAX_CHARS = 32
+export const FUNNEL_RUNTIME_NAME_MAX_CHARS = 15
 
-/** The longest hosted-runtime version the funnel carries, in characters. `hello` admits 64. */
-export const FUNNEL_RUNTIME_VERSION_MAX_CHARS = 16
+/**
+ * The longest hosted-runtime version the funnel carries, in characters. `hello` admits 64.
+ * 15 for the same reason as {@link FUNNEL_RUNTIME_NAME_MAX_CHARS}: 16 hex characters is
+ * identifier-shaped, and a version such as a commit hash is exactly that.
+ */
+export const FUNNEL_RUNTIME_VERSION_MAX_CHARS = 15
 
 /**
  * What a runtime name or version may contain to be counted: ASCII letters, digits, `.`, `_`,
@@ -279,7 +290,7 @@ export interface FunnelRuntimeLabel {
  * {@link FUNNEL_RUNTIME_NAME_MAX_CHARS} or {@link FUNNEL_RUNTIME_VERSION_MAX_CHARS}
  * characters. Truncation is used, not refusal, because the runtime already passed `hello` with
  * a longer value and this node hosts it either way. Refusing here would only hide a runtime
- * that is really present. The stated cost: two names that share their first 32 characters
+ * that is really present. The stated cost: two names that share their first 15 characters
  * count as one.
  *
  * **The alphabet REFUSES:** a value with any character outside the label pattern, before or
@@ -405,14 +416,14 @@ export const FUNNEL_FIELDS: readonly FunnelField[] = [
     name: 'runtimeName',
     answers: ['hosted-runtime-mix'],
     why: 'question 4 is which runtime providers nodes host. #61 rule 3 has the runtime name itself in hello',
-    coarseness: 'the runtime\'s own self-declared name, cut to 32 ASCII letters, digits and ._+- ; it names software, not a visitor',
+    coarseness: 'the runtime\'s own self-declared name, cut to 15 ASCII letters, digits and ._+- , too short to hold an identifier-shaped run; it is what the runtime calls itself',
     domain: `runtime-label-max-${String(FUNNEL_RUNTIME_NAME_MAX_CHARS)}`,
   },
   {
     name: 'runtimeVersion',
     answers: ['hosted-runtime-mix'],
     why: 'question 4 asks which versions of each provider are hosted. A name with no version cannot tell an old build from a new one',
-    coarseness: 'the runtime\'s own self-declared version, cut to 16 characters of the same alphabet',
+    coarseness: 'the runtime\'s own self-declared version, cut to 15 characters of the same alphabet, for the same reason',
     domain: `runtime-label-max-${String(FUNNEL_RUNTIME_VERSION_MAX_CHARS)}`,
   },
 ]
@@ -467,7 +478,8 @@ export function funnelSchemaDigest(): string {
  * dataset.
  *
  * **AMENDED 2026-11-23 — moved by owner ruling, not by drift.** The digest was
- * `3911527f1a04abee` from the freeze until this date. The owner ruled on 47-GAPS B23 to add
+ * `3911527f1a04abee` from the freeze until this date (and `2a8f27b8a4a979fa` for one
+ * uncommitted-to-a-deploy commit, `11cb57cf`, whose caps were 32 and 16 — see the cap's docblock). The owner ruled on 47-GAPS B23 to add
  * the hosted runtime's name and version, so the schema gained question 4 and the
  * `runtimeName` and `runtimeVersion` fields, and the digest was recomputed by hand from one
  * run. The paragraph above says to revert a field after recruitment instead of updating this
@@ -476,7 +488,7 @@ export function funnelSchemaDigest(): string {
  * is unchanged, so a record banked under the old digest is still a correct record of the
  * fields it has.
  */
-export const FUNNEL_SCHEMA_DIGEST = '2a8f27b8a4a979fa'
+export const FUNNEL_SCHEMA_DIGEST = '9a4ce5787b8c6e66'
 
 /**
  * When the schema was frozen, and against what.
