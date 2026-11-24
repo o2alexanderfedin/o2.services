@@ -141,7 +141,6 @@ import {
 } from '@o2/demo'
 import {
   PASSPHRASE_MIN_LENGTH,
-  SEED_BYTES,
   audienceKeyOf,
   identityFromSeed,
   parseKeyHex,
@@ -166,6 +165,7 @@ import { FsBlockstore } from '../fs-blockstore.ts'
 import { armOrphanLeash } from '../orphan-leash.ts'
 import { ReachAddressConfigError, createAddressPinner } from '../reach-address.ts'
 import { ReservationWatcher } from '../reservation-watch.ts'
+import { readUserSeedFile } from '../user-seed-file.ts'
 
 const { values } = parseArgs({
   options: {
@@ -1108,17 +1108,10 @@ if (sovereignOwners.length > 0) {
  * shared slab — the same reason `loadOrCreateSealedSeed` and `FsBlockstore.get` copy.
  */
 async function readUserSeed(path: string, flag = '--user-key'): Promise<Uint8Array> {
-  let raw: Buffer
-  try {
-    raw = await readFile(path)
-  } catch (cause) {
-    refuse(`${flag} ${path} could not be read: ${cause instanceof Error ? cause.message : String(cause)}`)
-  }
-  if (raw.length !== SEED_BYTES) {
-    refuse(`${flag} ${path} holds ${String(raw.length)} bytes, expected exactly ${String(SEED_BYTES)}`)
-  }
-  const seed = new Uint8Array(SEED_BYTES)
-  seed.set(raw)
+  // 47-GAPS B24: the reader is shared with `bin/seed.ts`, which enrols too since the owner ruled
+  // that relays and seeds hold certificates. The refusal texts are the ones this binary had.
+  const seed = await readUserSeedFile(path, flag)
+  if (!(seed instanceof Uint8Array)) refuse(seed.refusal)
   return seed
 }
 

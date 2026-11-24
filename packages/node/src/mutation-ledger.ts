@@ -5958,6 +5958,38 @@ export const MUTATIONS: readonly Mutation[] = [
     signatureSource: 'test-title',
     project: 'node',
   },
+  {
+    id: 'B24i',
+    why:
+      '47-GAPS B24, owner ruling 2026-11-23 (relays hold certificates): `bin/seed.ts` hands its ' +
+      'own enrolment to the seed server. Without it `--provider-addr --user-key` are read and ' +
+      'dropped, the seed holds no certificate, and every tab that pins an issuer keeps it out of ' +
+      'its fabric DHT.',
+    file: 'packages/node/src/bin/seed.ts',
+    find: '  ...(enrollment === undefined ? {} : { enrollment }),\n',
+    replace: '  ...(enrollment === undefined ? {} : {}),\n',
+    caughtBy: ['packages/node/src/seed-enrolment.node.test.ts'],
+    // Observed by hand 2026-11-23: EXIT=1, `Tests  1 failed | 1 passed (2)`, `expected 'certified
+    // no — this seed holds no ce…' to contain 'certified  by e592…'`. Restored; `cmp` exit 0.
+    signature: 'enrols through --provider-addr --user-key and names the issuer on its banner, and says so when it holds none',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
+  {
+    id: 'B24j',
+    why:
+      '47-GAPS B24: `SeedServer` passes a seed\'s own enrolment to `FabricNode`. Without it the ' +
+      'option is accepted and ignored, which is the same uncertified seed by a second route.',
+    file: 'packages/node/src/seed-server.ts',
+    find: '      ...(options.enrollment === undefined ? {} : { enrollment: options.enrollment }),\n',
+    replace: '      ...(options.enrollment === undefined ? {} : {}),\n',
+    caughtBy: ['packages/node/src/seed-enrolment.node.test.ts'],
+    // Observed by hand 2026-11-23: EXIT=1, `Tests  1 failed | 1 passed (2)`, `expected 'certified
+    // no — this seed holds no ce…' to contain 'certified  by afca…'`. Restored; `cmp` exit 0.
+    signature: 'enrols through --provider-addr --user-key and names the issuer on its banner, and says so when it holds none',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
 ]
 
 /**

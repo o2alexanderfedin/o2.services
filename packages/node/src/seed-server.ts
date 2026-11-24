@@ -256,6 +256,24 @@ export interface SeedServerOptions {
    * the phone that will use it. `bin/seed.ts` checks its **shape** and nothing more.
    */
   readonly enrollmentProvider?: string
+  /**
+   * 47-GAPS B24 — this seed's OWN enrolment, passed straight through to
+   * {@link FabricNodeOptions.enrollment}, where the contract is (a node told to enrol that
+   * cannot does not start).
+   *
+   * Owner ruling 2026-11-23: relays and seeds hold certificates, and no relay is exempt. A tab
+   * that pins an issuer gates its fabric DHT on a certificate from that issuer, and a seed is
+   * usually the one DHT peer such a tab has, so an uncertified seed is dropped from its routing
+   * table. This is the same mechanism every agent enrols through (`bin/agent.ts
+   * --provider-addr --user-key`), not a second one.
+   *
+   * **Not {@link SeedServerOptions.enrollmentProvider}.** That is an address this seed
+   * *publishes* to joiners; this is the provider this seed itself enrols with. They may name
+   * the same node and say different things.
+   *
+   * Absent means this seed holds no certificate, which is what every seed did before.
+   */
+  readonly enrollment?: FabricNodeOptions['enrollment']
   readonly maxReservations?: number
   /**
    * Hostnames the page may be requested by.
@@ -470,6 +488,8 @@ export class SeedServer {
       // `bin/agent.ts` uses to thread its own `--trusted-issuer`, so a seed that was told
       // nothing pins nothing rather than pinning an empty set.
       ...(options.trustedIssuers === undefined ? {} : { trustedIssuers: options.trustedIssuers }),
+      // 47-GAPS B24 — straight through; see `SeedServerOptions.enrollment`.
+      ...(options.enrollment === undefined ? {} : { enrollment: options.enrollment }),
     })
     undo.push(() => node.stop())
 
