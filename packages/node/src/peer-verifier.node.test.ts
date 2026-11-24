@@ -1408,3 +1408,59 @@ describe('47-GAPS B24 — the two reads the fabric DHT gate takes', () => {
     expect(served.requests()).toBe(0)
   })
 })
+
+describe('47-GAPS B24 — what the DHT gate reads to schedule a re-ask (owner ruling 2026-11-23)', () => {
+  /**
+   * A refusal the peer gave is definite; silence and a clock are not. Reddened by making every
+   * refusal definite (the `NOT_DEFINITE` read): the silent peer reads definite and the gate
+   * would hold it as final after one destroyed ask.
+   */
+  it('reads no certificate as definite, a timed-out ask as not, and an acceptance with its expiresAt', async () => {
+    const none = await servedBy({ answer: () => null, trustedIssuers: PINNED })
+    cleanups.push(none.stop)
+    await until(() => none.verifier.verdictFor(none.peerId) !== undefined, 5_000, 'the no-records verdict')
+    expect(none.verifier.dhtVerdict(none.peerId)).toStrictEqual({ kind: 'refused', definite: true })
+
+    const silent = await servedBy({
+      answer: () => new Promise<null>(() => {}),
+      trustedIssuers: PINNED,
+      clientTimeoutMs: 200,
+    })
+    cleanups.push(silent.stop)
+    await until(() => silent.verifier.verdictFor(silent.peerId) !== undefined, 5_000, 'the timed-out verdict')
+    expect(silent.verifier.verdictFor(silent.peerId)).toMatchObject({ ok: false, failure: { kind: 'unreachable' } })
+    expect(silent.verifier.dhtVerdict(silent.peerId)).toStrictEqual({ kind: 'refused', definite: false })
+
+    const T0 = 1_800_000_000_000
+    const { certificate } = await certificateFor(FIXTURE_SEED, USER_SEED, T0, 60_000)
+    let now = T0
+    const member = await servedBy({ answer: () => recordsOf(certificate, FIXTURE_SEED), trustedIssuers: PINNED, now: () => now })
+    cleanups.push(member.stop)
+    await until(() => member.verifier.verdictFor(member.peerId) !== undefined, 5_000, 'the acceptance')
+    expect(member.verifier.dhtVerdict(member.peerId)).toStrictEqual({ kind: 'admitted', until: certificate.expiresAt })
+    now = certificate.expiresAt
+    expect(member.verifier.dhtVerdict(member.peerId)).toStrictEqual({ kind: 'refused', definite: false })
+  })
+
+  /**
+   * `reconsider` is the one ask past `FINAL` and the floor, for a new connection or an identify
+   * change. Reddened by routing it through `reask` (the floor and `FINAL` swallow it).
+   */
+  it('asks a peer whose refusal cannot change again when reconsidered, once per call, and no more', async () => {
+    const { certificate } = await certificateFor(BORROWED_SEED, USER_SEED, Date.now())
+    const served = await servedBy({
+      answer: () => recordsOf(certificate, BORROWED_SEED),
+      trustedIssuers: PINNED,
+      retryFloorMs: 60_000,
+    })
+    cleanups.push(served.stop)
+    await until(() => served.verifier.verdictFor(served.peerId) !== undefined, 5_000, 'the verdict')
+    served.verifier.reask(served.peerId)
+    expect(served.requests()).toBe(1)
+    served.verifier.reconsider(served.peerId)
+    await until(() => served.requests() === 2, 2_000, 'the reconsidered ask')
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    expect(served.requests()).toBe(2)
+    expect(served.verifier.dhtVerdict(served.peerId)).toStrictEqual({ kind: 'refused', definite: true })
+  })
+})

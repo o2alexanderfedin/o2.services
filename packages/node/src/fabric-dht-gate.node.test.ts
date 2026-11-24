@@ -83,3 +83,39 @@ describe('47-GAPS B24 — the Node factory gates its fabric DHT when it pins an 
     expect(await named(admitting)).not.toContain(stranger.toString())
   }, 60_000)
 })
+
+describe('47-GAPS B24 — the Node factory hands the gate its connection events (re-ask policy, owner ruling 2026-11-23)', () => {
+  /**
+   * A definite refusal (here no certificate, `no-records`) is final for its connection, and a
+   * new connection to the peer brings one new ask, past `FINAL` and the floor. The ask is read
+   * as a new verdict object: the verifier writes one per answer and nothing else does.
+   * Reddened by dropping `events: libp2p` from `fabric-node.ts`'s install: the gate never
+   * hears the second connection open, and the verdict stays the first one.
+   */
+  it('asks a definitely refused peer once more when a further connection to it opens, and not before', async () => {
+    const [gated, stranger] = await Promise.all([start({ trustedIssuers: [ISSUER] }), start({})])
+    const gatedAddr = gated.multiaddrs.find((a) => a.includes('/ip4/127.0.0.1/tcp/'))
+    expect(gatedAddr).toBeDefined()
+
+    await stranger.libp2p.dial(multiaddr(gatedAddr as string))
+    const deadline = Date.now() + 10_000
+    while (gated.verdictFor(stranger.peerId) === undefined && Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 20))
+    }
+    const first = gated.verdictFor(stranger.peerId)
+    expect(first).toMatchObject({ ok: false, failure: { kind: 'no-records' } })
+
+    // Nothing asks again on the same connection.
+    await new Promise((resolve) => setTimeout(resolve, 500))
+    expect(gated.verdictFor(stranger.peerId)).toBe(first)
+
+    await stranger.libp2p.dial(multiaddr(gatedAddr as string), { force: true })
+    const again = Date.now() + 10_000
+    while (gated.verdictFor(stranger.peerId) === first && Date.now() < again) {
+      await new Promise((resolve) => setTimeout(resolve, 20))
+    }
+    const second = gated.verdictFor(stranger.peerId)
+    expect(second, 'no new ask after a second connection opened').not.toBe(first)
+    expect(second).toMatchObject({ ok: false, failure: { kind: 'no-records' } })
+  }, 60_000)
+})

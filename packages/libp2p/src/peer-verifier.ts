@@ -192,6 +192,7 @@ import { nodeKeyForPeerId } from './identity.ts'
 import { RpcFailure, encodeRequest, parseResponse } from '@o2/net'
 import type { RpcEndpoint } from '@o2/net'
 import type { Libp2p, PeerId } from '@libp2p/interface'
+import type { DhtVerdict } from './fabric-dht-gate.ts'
 
 /**
  * Why a peer is not a verified peer.
@@ -266,6 +267,17 @@ const FINAL: ReadonlySet<PeerFailure['kind']> = new Set<PeerFailure['kind']>([
   'x509-profile-refused',
   'x509-mismatch',
   'x509-bad-signature',
+])
+
+/**
+ * 47-GAPS B24 — the refusals the fabric DHT gate re-asks with backoff rather than holding as
+ * final for the connection (see {@link PeerVerifier.dhtVerdict}): nobody answered, or the
+ * answer was about a clock.
+ */
+const NOT_DEFINITE: ReadonlySet<PeerFailure['kind']> = new Set<PeerFailure['kind']>([
+  'unreachable',
+  'expired',
+  'not-yet-valid',
 ])
 
 /**
@@ -742,6 +754,50 @@ export class PeerVerifier {
     if (settled === undefined) return 'unknown'
     if (!settled.ok) return 'refused'
     return settled.certificate.expiresAt > this.#now() ? 'admitted' : 'refused'
+  }
+
+  /**
+   * 47-GAPS B24, owner ruling 2026-11-23 — what the fabric DHT gate needs to know about a
+   * settled verdict to decide WHEN to ask again. A pure read, as {@link standing} is, with the
+   * same clock.
+   *
+   * - An acceptance carries its certificate's `expiresAt`, which the gate arms one timer from.
+   * - A refusal is **definite** when the peer answered and the answer will not change on this
+   *   connection: no certificate (`no-records`), an invalid one, an untrusted issuer, a
+   *   mismatched key, an unparseable answer. It is **not** definite when nobody answered
+   *   (`unreachable`, a timeout or a destroyed ask) or when the answer is about a clock
+   *   (`expired`, `not-yet-valid`), and a lapsed acceptance reads as the latter.
+   *
+   * This is the gate's classification, deliberately not {@link FINAL}: `FINAL` decides what
+   * {@link verifiedPeers} re-asks for block selection, and the owner ruled the DHT's re-ask
+   * policy, not that one. `no-records` is definite here and retryable there.
+   */
+  dhtVerdict(peerId: string): DhtVerdict {
+    if (this.#trustedIssuers.size === 0) return { kind: 'admitted', until: Number.POSITIVE_INFINITY }
+    const settled = this.#verdicts.get(peerId)
+    if (settled === undefined) return { kind: 'unknown' }
+    if (settled.ok) {
+      return settled.certificate.expiresAt > this.#now()
+        ? { kind: 'admitted', until: settled.certificate.expiresAt }
+        : { kind: 'refused', definite: false }
+    }
+    return { kind: 'refused', definite: !NOT_DEFINITE.has(settled.failure.kind) }
+  }
+
+  /**
+   * 47-GAPS B24, owner ruling 2026-11-23 — ask again now, past {@link FINAL} and past the retry
+   * floor. The fabric DHT gate calls it on the two events after which a definite refusal may
+   * have changed: a new connection to the peer, and an identify change from it (for example
+   * after it enrols). Nothing else calls it, so it cannot become a loop: each call is one event.
+   *
+   * The verdict standing now is kept until the new one settles, which is what keeps every gate
+   * shut across the ask; the generation in {@link PeerVerifier.#lastAsk} keeps an older ask
+   * that lands second from writing.
+   */
+  reconsider(peerId: string): void {
+    if (this.#stopped || this.#trustedIssuers.size === 0) return
+    this.#inFlight.delete(peerId)
+    void this.verify(peerId)
   }
 
   /**

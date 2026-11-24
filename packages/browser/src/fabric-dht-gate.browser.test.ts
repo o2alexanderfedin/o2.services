@@ -78,4 +78,23 @@ describe('47-GAPS B24 — the tab factory gates its fabric DHT on a certificate'
     expect(await named(open)).toContain(stranger.toString())
     expect(await named(gated)).not.toContain(stranger.toString())
   })
+
+  /**
+   * The re-ask policy (owner ruling 2026-11-23) reads the tab's connection events: a new
+   * connection or an identify change resets a definite refusal, and a disconnect drops the
+   * schedule. A tab cannot listen, so no second connection is made here; what is read is that
+   * the gated tab's libp2p carries exactly one more listener for each of the three events than
+   * an open tab's, and the one more is the gate's. Reddened by dropping `events: libp2p` from
+   * `browser-node.ts`'s install. The schedule itself is `fabric-dht-gate.test.ts`, in these
+   * engines too.
+   */
+  it('hands the gate the tab’s connection, disconnect and identify events, and an open tab has no gate to hand them to', async () => {
+    const gated = await startTab('events-gated', [PINNED_ISSUER])
+    const open = await startTab('events-open', [])
+    const count = (tab: BrowserNode, type: string): number => tab.libp2p.listenerCount(type)
+    expect(count(gated, 'connection:open') - count(open, 'connection:open')).toBe(1)
+    expect(count(gated, 'peer:identify') - count(open, 'peer:identify')).toBe(1)
+    // `peer:disconnect` also has the verifier's own listener, which an open tab never adds.
+    expect(count(gated, 'peer:disconnect') - count(open, 'peer:disconnect')).toBe(2)
+  })
 })

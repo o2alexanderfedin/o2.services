@@ -5921,11 +5921,13 @@ export const MUTATIONS: readonly Mutation[] = [
       'is asked again while connected. Without the re-ask it waits out a destroyed first ask, ' +
       'measured at about 35 s before the gated relay named the enrolled member.',
     file: 'packages/libp2p/src/fabric-dht-gate.ts',
-    find: '      membership.reask(id)\n',
-    replace: '',
+    // Re-pointed 2026-11-23 with the owner's re-ask ruling: the fixed 5 s cycle became a
+    // backoff, and the re-ask now sits beside the doubling.
+    find: '    membership.reask(id)\n    schedule.delay = Math.min(schedule.delay * 2, this.#retryCapMs)\n',
+    replace: '    schedule.delay = Math.min(schedule.delay * 2, this.#retryCapMs)\n',
     caughtBy: ['packages/libp2p/src/fabric-dht-gate.test.ts'],
-    // Observed by hand 2026-11-23: EXIT=1, `Tests  1 failed | 8 passed (9)`, `timed out waiting
-    // for the late-certified peer to be added`. Restored by the surgical inverse; `cmp` 0.
+    // Observed by hand 2026-11-23 on the backoff: EXIT=1, `Tests  3 failed | 12 passed (15)`,
+    // `timed out waiting for the late-certified peer to be added`. Restored; `cmp` exit 0.
     signature: 'adds a peer whose certificate is learnt after it connects, once the acceptance lands',
     signatureSource: 'test-title',
     project: 'node',
@@ -5987,6 +5989,158 @@ export const MUTATIONS: readonly Mutation[] = [
     // Observed by hand 2026-11-23: EXIT=1, `Tests  1 failed | 1 passed (2)`, `expected 'certified
     // no — this seed holds no ce…' to contain 'certified  by afca…'`. Restored; `cmp` exit 0.
     signature: 'enrols through --provider-addr --user-key and names the issuer on its banner, and says so when it holds none',
+    signatureSource: 'test-title',
+    project: 'node',
+  },  {
+    id: 'B24k',
+    why:
+      '47-GAPS B24 re-ask ruling, 2026-11-23: a definite refusal (no, invalid or untrusted certificate) is ' +
+      'final for its connection. Without it a peer that answered no is asked again for ever.',
+    file: 'packages/libp2p/src/fabric-dht-gate.ts',
+    find: '    if (verdict.kind === \'refused\' && verdict.definite && schedule.asking === 0) {\n',
+    replace: '    if (false as boolean) {\n',
+    caughtBy: ['packages/libp2p/src/fabric-dht-gate.test.ts'],
+    // Observed by hand 2026-11-23: EXIT=1, `Tests  3 failed | 12 passed (15)`, `expected [ 'stranger', 'stranger', …(15) ] to strictly equal [ 'stranger' ]`. Restored by the surgical inverse; `cmp` exit 0.
+    signature: 'asks a definitely refused peer exactly once over an hour while it stays connected',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
+  {
+    id: 'B24l',
+    why:
+      '47-GAPS B24 re-ask ruling: silence is re-asked with backoff, 5 s doubling. Without the doubling a ' +
+      'silent peer costs one records request per 5 s for as long as it stays connected.',
+    file: 'packages/libp2p/src/fabric-dht-gate.ts',
+    find: '    schedule.delay = Math.min(schedule.delay * 2, this.#retryCapMs)\n',
+    replace: '    schedule.delay = Math.min(schedule.delay, this.#retryCapMs)\n',
+    caughtBy: ['packages/libp2p/src/fabric-dht-gate.test.ts'],
+    // Observed by hand 2026-11-23: EXIT=1, `Tests  2 failed | 13 passed (15)`, `expected [ 5000, 10000, 15000, 20000, …(196) ] to strictly equal [ 5000, 15000, 35000, 75000, …(4) ]`. Restored by the surgical inverse; `cmp` exit 0.
+    signature: 'asks a silent peer again at 5 s, doubling to the cap',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
+  {
+    id: 'B24m',
+    why:
+      '47-GAPS B24 re-ask ruling: the backoff stops at about 5 minutes. Without the cap a peer silent for ' +
+      'an hour is next asked hours later.',
+    file: 'packages/libp2p/src/fabric-dht-gate.ts',
+    find: '    schedule.delay = Math.min(schedule.delay * 2, this.#retryCapMs)\n',
+    replace: '    schedule.delay = Math.min(schedule.delay * 2, Number.POSITIVE_INFINITY)\n',
+    caughtBy: ['packages/libp2p/src/fabric-dht-gate.test.ts'],
+    // Observed by hand 2026-11-23: EXIT=1, `Tests  1 failed | 14 passed (15)`, `expected [ 5000, 15000, 35000, 75000, …(3) ] to strictly equal [ 5000, 15000, 35000, 75000, …(4) ]`. Restored by the surgical inverse; `cmp` exit 0.
+    signature: 'asks a silent peer again at 5 s, doubling to the cap',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
+  {
+    id: 'B24n',
+    why:
+      '47-GAPS B24 re-ask ruling: an identify change from a definitely refused peer (it enrolled) brings ' +
+      'one new ask. Without it the peer stays out of the DHT until it reconnects.',
+    file: 'packages/libp2p/src/fabric-dht-gate.ts',
+    find: '    if (!schedule.final) return\n    schedule.final = false\n',
+    replace: '    if (true as boolean) return\n    schedule.final = false\n',
+    caughtBy: ['packages/libp2p/src/fabric-dht-gate.test.ts'],
+    // Observed by hand 2026-11-23: EXIT=1, `Tests  1 failed | 14 passed (15)`, `expected [] to strictly equal [ 'joiner' ]`. Restored by the surgical inverse; `cmp` exit 0.
+    signature: 'asks a definitely refused peer once more on an identify change, and not on the first identify of a connection',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
+  {
+    id: 'B24o',
+    why:
+      '47-GAPS B24 re-ask ruling: the first identify on a connection is not a change. Without the ' +
+      'filter every connection costs a definitely refused peer a second ask.',
+    file: 'packages/libp2p/src/fabric-dht-gate.ts',
+    find: '    if (connectionId !== undefined && schedule.fresh.delete(connectionId)) return\n',
+    replace: '    if (connectionId !== undefined && false && schedule.fresh.delete(connectionId)) return\n',
+    caughtBy: ['packages/libp2p/src/fabric-dht-gate.test.ts'],
+    // Observed by hand 2026-11-23: EXIT=1, `Tests  1 failed | 14 passed (15)`, `expected [ 'joiner', 'joiner' ] to strictly equal [ 'joiner' ]`. Restored by the surgical inverse; `cmp` exit 0.
+    signature: 'asks a definitely refused peer once more on an identify change, and not on the first identify of a connection',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
+  {
+    id: 'B24p',
+    why:
+      '47-GAPS B24 re-ask ruling: expiry is re-checked when the certificate stops being valid, on one ' +
+      'timer from `expiresAt`. Without it a lapsed peer stays in the routing table until a sweep.',
+    file: 'packages/libp2p/src/fabric-dht-gate.ts',
+    find: '    schedule.expiry = setTimeout(() => this.#expired(schedule, verdict.until), wait)\n',
+    replace: '    schedule.expiry = setTimeout(() => {}, wait)\n',
+    caughtBy: ['packages/libp2p/src/fabric-dht-gate.test.ts'],
+    // Observed by hand 2026-11-23: EXIT=1, `Tests  1 failed | 14 passed (15)`, `expected [] to strictly equal [ 60000 ]`. Restored by the surgical inverse; `cmp` exit 0.
+    signature: 'takes an admitted peer out of the routing table at the expiresAt of its certificate, and asks it once',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
+  {
+    id: 'B24q',
+    why:
+      '47-GAPS B24 re-ask ruling: a new connection to a refused peer resets the refusal and asks once, ' +
+      'past `FINAL`. Without it the verifier, which keeps its verdict across a second connection, never asks.',
+    file: 'packages/libp2p/src/fabric-dht-gate.ts',
+    find: '    if (verdict !== \'refused\') return\n    membership.reconsider(id)\n',
+    replace: '    if (true as boolean) return\n    membership.reconsider(id)\n',
+    caughtBy: ['packages/libp2p/src/fabric-dht-gate.test.ts'],
+    // Observed by hand 2026-11-23: EXIT=1, `Tests  1 failed | 14 passed (15)`, `expected [] to strictly equal [ 'stranger' ]`. Restored by the surgical inverse; `cmp` exit 0.
+    signature: 'asks a definitely refused peer once more when a further connection to it opens',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
+  {
+    id: 'B24r',
+    why:
+      '47-GAPS B24 re-ask ruling on the Node tier: the factory hands the gate its libp2p events. Without ' +
+      'them a definite refusal stands for the life of the gate, whatever connects.',
+    file: 'packages/node/src/fabric-node.ts',
+    find: '            events: libp2p,\n',
+    replace: '            events: undefined,\n',
+    caughtBy: ['packages/node/src/fabric-dht-gate.node.test.ts'],
+    // Observed by hand 2026-11-23: EXIT=1, `Tests  1 failed | 1 passed (2)`, `no new ask after a second connection opened: expected { ok: false, … } not to be { ok: false, … }`. Restored by the surgical inverse; `cmp` exit 0.
+    signature: 'asks a definitely refused peer once more when a further connection to it opens, and not before',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
+  {
+    id: 'B24s',
+    why:
+      '47-GAPS B24 re-ask ruling on the tab tier: the factory hands the gate its libp2p events.',
+    file: 'packages/browser/src/browser-node.ts',
+    find: '            events: libp2p,\n',
+    replace: '            events: undefined,\n',
+    caughtBy: ['packages/browser/src/fabric-dht-gate.browser.test.ts'],
+    // Observed by hand 2026-11-23: EXIT=1, three failed, one per engine, `expected +0 to be 1`. Restored by the surgical inverse; `cmp` exit 0.
+    signature: 'hands the gate the tab’s connection, disconnect and identify events, and an open tab has no gate to hand them to',
+    signatureSource: 'test-title',
+    project: 'browser',
+  },
+  {
+    id: 'B24t',
+    why:
+      '47-GAPS B24 re-ask ruling: `PeerVerifier.dhtVerdict` reads silence (`unreachable`) and a clock ' +
+      '(`expired`, `not-yet-valid`) as not definite. Without it one destroyed first ask is held final.',
+    file: 'packages/libp2p/src/peer-verifier.ts',
+    find: '    return { kind: \'refused\', definite: !NOT_DEFINITE.has(settled.failure.kind) }\n',
+    replace: '    return { kind: \'refused\', definite: true }\n',
+    caughtBy: ['packages/node/src/peer-verifier.node.test.ts'],
+    // Observed by hand 2026-11-23: EXIT=1, `Tests  1 failed | 32 passed (33)`, `expected { kind: 'refused', definite: true } to strictly equal { kind: 'refused', definite: false }`. Restored by the surgical inverse; `cmp` exit 0.
+    signature: 'reads no certificate as definite, a timed-out ask as not, and an acceptance with its expiresAt',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
+  {
+    id: 'B24u',
+    why:
+      '47-GAPS B24 re-ask ruling: `PeerVerifier.reconsider` asks past `FINAL` and the floor. Routed ' +
+      'through `reask` instead, a definite refusal can never be asked again on any event.',
+    file: 'packages/libp2p/src/peer-verifier.ts',
+    find: '    if (this.#stopped || this.#trustedIssuers.size === 0) return\n    this.#inFlight.delete(peerId)\n    void this.verify(peerId)\n',
+    replace: '    if (this.#stopped || this.#trustedIssuers.size === 0) return\n    this.reask(peerId)\n',
+    caughtBy: ['packages/node/src/peer-verifier.node.test.ts'],
+    // Observed by hand 2026-11-23: EXIT=1, `Tests  1 failed | 32 passed (33)`, `timed out waiting for the reconsidered ask`. Restored by the surgical inverse; `cmp` exit 0.
+    signature: 'asks a peer whose refusal cannot change again when reconsidered, once per call, and no more',
     signatureSource: 'test-title',
     project: 'node',
   },

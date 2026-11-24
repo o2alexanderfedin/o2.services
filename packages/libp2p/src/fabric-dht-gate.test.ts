@@ -1,6 +1,6 @@
-import { describe, expect, it } from 'vitest'
-import { ADMITS_NO_PEER, DhtGateHookMissing, FabricDhtGate } from './fabric-dht-gate.ts'
-import type { DhtMembership, DhtStanding } from './fabric-dht-gate.ts'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { ADMITS_NO_PEER, DHT_GATE_RETRY_CAP_MS, DhtGateHookMissing, FabricDhtGate } from './fabric-dht-gate.ts'
+import type { DhtMembership, DhtStanding, DhtVerdict } from './fabric-dht-gate.ts'
 
 /**
  * 47-GAPS B24 — the fabric DHT gate's two halves, read against a stand-in for the three
@@ -75,40 +75,77 @@ type Wrapped = {
   providers: { getProviders(key: unknown): Promise<Id[]> }
 }
 
-/** A membership whose verdicts the test sets by hand. `admitsInbound` resolves when told to. */
+/**
+ * A membership whose verdicts the test sets by hand. `admitsInbound` resolves at once.
+ *
+ * A refusal is definite unless set otherwise, and an acceptance lapses at its `until`, read on
+ * `Date.now()` as `PeerVerifier.standing` reads its clock, so fake timers move it.
+ */
 function handMembership(): {
   membership: DhtMembership
-  set(peerId: string, standing: DhtStanding): void
+  set(peerId: string, standing: DhtStanding, detail?: { definite?: boolean; until?: number }): void
   /** What a re-ask will find, as a verifier's fresh request would. */
-  onReask(peerId: string, standing: DhtStanding): void
+  onReask(peerId: string, standing: DhtStanding, detail?: { definite?: boolean; until?: number }): void
   asks: string[]
   reasks: string[]
+  reconsiders: string[]
+  /** `Date.now()` at each re-ask, for the backoff schedule. */
+  reaskTimes: number[]
 } {
-  const standings = new Map<string, DhtStanding>()
-  const onReask = new Map<string, DhtStanding>()
+  type Entry = { standing: DhtStanding; definite: boolean; until: number }
+  const entries = new Map<string, Entry>()
+  const onReask = new Map<string, Entry>()
   const asks: string[] = []
   const reasks: string[] = []
+  const reconsiders: string[] = []
+  const reaskTimes: number[] = []
+  const entry = (standing: DhtStanding, detail?: { definite?: boolean; until?: number }): Entry => ({
+    standing,
+    definite: detail?.definite ?? true,
+    until: detail?.until ?? Number.POSITIVE_INFINITY,
+  })
+  const verdict = (peerId: string): DhtVerdict => {
+    const found = entries.get(peerId)
+    if (found === undefined || found.standing === 'unknown') return { kind: 'unknown' }
+    if (found.standing === 'refused') return { kind: 'refused', definite: found.definite }
+    return found.until > Date.now() ? { kind: 'admitted', until: found.until } : { kind: 'refused', definite: false }
+  }
+  const standing = (peerId: string): DhtStanding => {
+    const found = verdict(peerId)
+    return found.kind
+  }
+  const answer = (peerId: string): void => {
+    const found = onReask.get(peerId)
+    if (found !== undefined) entries.set(peerId, found)
+  }
   return {
     membership: {
-      standing: (peerId) => standings.get(peerId) ?? 'unknown',
+      standing,
+      dhtVerdict: verdict,
       admitsInbound: async (peerId) => {
         asks.push(peerId)
-        return standings.get(peerId) === 'admitted'
+        return standing(peerId) === 'admitted'
       },
       reask: (peerId) => {
         reasks.push(peerId)
-        const found = onReask.get(peerId)
-        if (found !== undefined) standings.set(peerId, found)
+        reaskTimes.push(Date.now())
+        answer(peerId)
+      },
+      reconsider: (peerId) => {
+        reconsiders.push(peerId)
+        answer(peerId)
       },
     },
-    set: (peerId, standing) => {
-      standings.set(peerId, standing)
+    set: (peerId, value, detail) => {
+      entries.set(peerId, entry(value, detail))
     },
-    onReask: (peerId, standing) => {
-      onReask.set(peerId, standing)
+    onReask: (peerId, value, detail) => {
+      onReask.set(peerId, entry(value, detail))
     },
     asks,
     reasks,
+    reconsiders,
+    reaskTimes,
   }
 }
 
@@ -149,6 +186,7 @@ describe('47-GAPS B24 — routing-table admission', () => {
     const gate = FabricDhtGate.install(fake.dht, { self: SELF, connected: () => true, retryMs: 20 })
     gate.bind(hand.membership)
 
+    // It has not answered: the first ask is the doomed one, destroyed before the peer serves.
     await (fake.dht as Wrapped).routingTable.add(new Id('late'))
     await settle()
     expect(fake.table.has('late')).toBe(false)
@@ -265,5 +303,178 @@ describe('47-GAPS B24 — the gate refuses to install over a library that moved'
     dht.providers = {}
     expect(() => FabricDhtGate.install(dht, { self: SELF, connected: () => false })).toThrow(DhtGateHookMissing)
     expect(() => FabricDhtGate.install(dht, { self: SELF, connected: () => false })).toThrow('providers.getProviders')
+  })
+})
+
+/**
+ * 47-GAPS B24, owner ruling 2026-11-23 — WHEN a peer that is not admitted is asked again.
+ *
+ * Fake timers throughout, so a window of hours is read in milliseconds and the schedule is
+ * read exactly: a definite refusal is final for the connection, silence is re-asked at 5 s
+ * doubling to the cap, an identify change (not the first identify on a connection) and a new
+ * connection each bring one new ask, and an accepted certificate is re-checked at its
+ * `expiresAt`.
+ */
+describe('47-GAPS B24 — the re-ask policy', () => {
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  const HOUR_MS = 3_600_000
+
+  function connectionOpen(events: EventTarget, peer: string, connection: string): void {
+    events.dispatchEvent(new CustomEvent('connection:open', { detail: { id: connection, remotePeer: new Id(peer) } }))
+  }
+
+  function identify(events: EventTarget, peer: string, connection: string): void {
+    events.dispatchEvent(new CustomEvent('peer:identify', { detail: { peerId: new Id(peer), connection: { id: connection } } }))
+  }
+
+  it('asks a definitely refused peer exactly once over an hour while it stays connected', async () => {
+    vi.useFakeTimers({ now: 0 })
+    const fake = fakeDht()
+    const hand = handMembership()
+    const gate = FabricDhtGate.install(fake.dht, { self: SELF, connected: () => true })
+    gate.bind(hand.membership)
+    hand.set('stranger', 'refused', { definite: true })
+
+    const wrapped = fake.dht as Wrapped
+    await wrapped.routingTable.add(new Id('stranger'))
+    await vi.advanceTimersByTimeAsync(HOUR_MS / 2)
+    // kad-dht offers it again (it answers a query): the standing refusal covers that too.
+    await wrapped.routingTable.add(new Id('stranger'))
+    await vi.advanceTimersByTimeAsync(HOUR_MS / 2)
+
+    expect(hand.asks).toStrictEqual(['stranger'])
+    expect(hand.reasks).toStrictEqual([])
+    expect(fake.table.has('stranger')).toBe(false)
+    gate.stop()
+  })
+
+  it('asks a silent peer again at 5 s, doubling to the cap', async () => {
+    vi.useFakeTimers({ now: 0 })
+    const fake = fakeDht()
+    const hand = handMembership()
+    const gate = FabricDhtGate.install(fake.dht, { self: SELF, connected: () => true })
+    gate.bind(hand.membership)
+    // `unreachable`: nobody answered.
+    hand.set('silent', 'refused', { definite: false })
+
+    await (fake.dht as Wrapped).routingTable.add(new Id('silent'))
+    await vi.advanceTimersByTimeAsync(1_000_000)
+
+    expect(DHT_GATE_RETRY_CAP_MS).toBe(300_000)
+    // 5, 10, 20, 40, 80, 160, then 300 s for good.
+    expect(hand.reaskTimes).toStrictEqual([5_000, 15_000, 35_000, 75_000, 155_000, 315_000, 615_000, 915_000])
+    gate.stop()
+  })
+
+  it('drops the schedule of a silent peer when it disconnects, and starts again from the base on a new connection', async () => {
+    vi.useFakeTimers({ now: 0 })
+    const fake = fakeDht()
+    const hand = handMembership()
+    const events = new EventTarget()
+    const gate = FabricDhtGate.install(fake.dht, { self: SELF, connected: () => true, events })
+    gate.bind(hand.membership)
+    connectionOpen(events, 'silent', 'c1')
+    hand.set('silent', 'refused', { definite: false })
+    await (fake.dht as Wrapped).routingTable.add(new Id('silent'))
+    await vi.advanceTimersByTimeAsync(20_000)
+    expect(hand.reaskTimes).toStrictEqual([5_000, 15_000])
+
+    // The verifier drops its verdicts on disconnect, and so does the gate its schedule.
+    events.dispatchEvent(new CustomEvent('peer:disconnect', { detail: new Id('silent') }))
+    hand.set('silent', 'unknown')
+    await vi.advanceTimersByTimeAsync(HOUR_MS)
+    expect(hand.reaskTimes).toStrictEqual([5_000, 15_000])
+
+    // Reconnected: kad-dht offers it again, and the backoff is back at its base.
+    connectionOpen(events, 'silent', 'c2')
+    hand.set('silent', 'refused', { definite: false })
+    await (fake.dht as Wrapped).routingTable.add(new Id('silent'))
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(hand.reaskTimes).toStrictEqual([5_000, 15_000, HOUR_MS + 25_000])
+    expect(hand.reconsiders).toStrictEqual([])
+    gate.stop()
+  })
+
+  it('asks a definitely refused peer once more on an identify change, and not on the first identify of a connection', async () => {
+    vi.useFakeTimers({ now: 0 })
+    const fake = fakeDht()
+    const hand = handMembership()
+    const events = new EventTarget()
+    const gate = FabricDhtGate.install(fake.dht, { self: SELF, connected: () => true, events })
+    gate.bind(hand.membership)
+
+    connectionOpen(events, 'joiner', 'c1')
+    hand.set('joiner', 'refused', { definite: true })
+    await (fake.dht as Wrapped).routingTable.add(new Id('joiner'))
+    // The connection's own first identify is not a change.
+    identify(events, 'joiner', 'c1')
+    await vi.advanceTimersByTimeAsync(HOUR_MS)
+    expect(hand.asks).toStrictEqual(['joiner'])
+    expect(hand.reconsiders).toStrictEqual([])
+
+    // It enrols and pushes identify: one new ask, and the acceptance lands it in the table.
+    hand.onReask('joiner', 'admitted')
+    identify(events, 'joiner', 'c1')
+    await vi.advanceTimersByTimeAsync(HOUR_MS)
+    expect(hand.reconsiders).toStrictEqual(['joiner'])
+    expect(hand.asks).toStrictEqual(['joiner', 'joiner'])
+    expect(fake.table.has('joiner')).toBe(true)
+    gate.stop()
+  })
+
+  it('asks a definitely refused peer once more when a further connection to it opens', async () => {
+    vi.useFakeTimers({ now: 0 })
+    const fake = fakeDht()
+    const hand = handMembership()
+    const events = new EventTarget()
+    const gate = FabricDhtGate.install(fake.dht, { self: SELF, connected: () => true, events })
+    gate.bind(hand.membership)
+
+    connectionOpen(events, 'stranger', 'c1')
+    hand.set('stranger', 'refused', { definite: true })
+    await (fake.dht as Wrapped).routingTable.add(new Id('stranger'))
+    await vi.advanceTimersByTimeAsync(HOUR_MS)
+    expect(hand.asks).toStrictEqual(['stranger'])
+
+    // A second connection while the first stays: the verifier keeps its verdict, so the gate
+    // asks past it, once, and the same refusal is final again.
+    connectionOpen(events, 'stranger', 'c2')
+    await vi.advanceTimersByTimeAsync(HOUR_MS)
+    expect(hand.reconsiders).toStrictEqual(['stranger'])
+    expect(hand.asks).toStrictEqual(['stranger', 'stranger'])
+    expect(hand.reasks).toStrictEqual([])
+    gate.stop()
+  })
+
+  it('takes an admitted peer out of the routing table at the expiresAt of its certificate, and asks it once', async () => {
+    vi.useFakeTimers({ now: 0 })
+    const fake = fakeDht()
+    const hand = handMembership()
+    const gate = FabricDhtGate.install(fake.dht, { self: SELF, connected: () => true })
+    gate.bind(hand.membership)
+    hand.set('member', 'admitted', { until: 60_000 })
+
+    await (fake.dht as Wrapped).routingTable.add(new Id('member'))
+    await vi.advanceTimersByTimeAsync(59_999)
+    expect(fake.table.has('member')).toBe(true)
+    expect(hand.reasks).toStrictEqual([])
+
+    // It renewed (both tiers renew at two thirds of the lifetime): the one ask at expiry finds
+    // the new certificate, and the timer is armed again from it.
+    hand.onReask('member', 'admitted', { until: 120_000 })
+    await vi.advanceTimersByTimeAsync(1)
+    expect(hand.reaskTimes).toStrictEqual([60_000])
+    await vi.advanceTimersByTimeAsync(0)
+    expect(fake.table.has('member')).toBe(true)
+
+    // At the second expiry it has not renewed: out, and it stays out.
+    hand.onReask('member', 'admitted', { until: 120_000 })
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(hand.reaskTimes[1]).toBe(120_000)
+    expect(fake.table.has('member')).toBe(false)
+    gate.stop()
   })
 })

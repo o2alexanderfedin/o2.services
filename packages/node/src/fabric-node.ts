@@ -2682,6 +2682,9 @@ export class FabricNode {
         : FabricDhtGate.install(libp2p.services.dht, {
             self: libp2p.peerId.toString(),
             connected: (peerId) => libp2p.getPeers().some((peer) => peer.toString() === peerId),
+            // The re-ask policy's events (owner ruling 2026-11-23): a new connection or an
+            // identify change resets a definite refusal; a disconnect drops the schedule.
+            events: libp2p,
           })
 
     // SCHED-06 — this node's own admission control, handed to `serveAgent` below.

@@ -55,22 +55,37 @@
  * This node's own id is never filtered: `find-node.ts:59-64` appends it to a reply outside
  * `getClosestPeersOffline`, and an uncertified relay must still be able to say where it is.
  *
- * ## A peer refused at connect time is asked again while it stays connected
+ * ## When a peer that is not admitted is asked again (owner ruling 2026-11-23)
  *
  * Measured on the first run of this gate (`admission-agents.node.test.ts` clause 3, a probe of
  * every `PEER_RESPONSE`): the gated relay named **nobody**, not even the enrolled member. A
- * `FabricNode` dials its `relayAddrs` straight after `createLibp2p`, before it holds a
- * certificate and before it serves `records`, so the relay's first ask is refused with a
- * retryable kind, and nothing in kad-dht offers that peer again. Worse, the first ask is
- * usually **destroyed** rather than answered (the request lands before the peer serves it),
- * so the refusal itself takes the whole 30 s RPC budget to land: measured, the member was
- * first named about 35 s after it joined. So a deferred peer that is not admitted and is
- * **still connected** is asked again every {@link FabricDhtGateOptions.retryMs}, through
- * `PeerVerifier.reask`, which does not wait for the doomed ask. The verifier's own floor and
- * its `FINAL` set bound the cost: a `FINAL` refusal is answered from memory with no request,
- * and any other is asked at most once per floor, the rate `verifiedPeers` already allows.
- * So an uncertified peer that stays connected costs one `records` request per floor, for as
- * long as it stays. A peer that disconnects is not asked again until it reconnects.
+ * `FabricNode` dials its `relayAddrs` straight after `createLibp2p`, before it serves `records`,
+ * so the relay's first ask is usually **destroyed** rather than answered, and the memoised ask
+ * waits out the whole 30 s RPC budget: the member was first named about 35 s after it joined.
+ * The first fix asked every connected, uncertified peer again every 5 s for as long as it
+ * stayed. The owner asked why a peer with no certificate would have one 5 s later, and ruled:
+ *
+ * - **A definite refusal is final for that connection.** No certificate (`no-records`), an
+ *   invalid one, an untrusted issuer: the peer answered, and the answer will not change while
+ *   it stays connected. It is not asked again until a **new connection** to it opens
+ *   (`connection:open`) or it sends an **identify change** (an identify-push, read as
+ *   `peer:identify` on a connection whose first identify has already been read).
+ * - **No answer, or a timeout, is asked again with backoff**: {@link FabricDhtGateOptions.retryMs}
+ *   (5 s) doubling to {@link FabricDhtGateOptions.retryCapMs} (5 min), reset on a new
+ *   connection. That keeps the lost-first-ask recovery: an ask still unanswered at 5 s is
+ *   re-issued through `reask`, which does not wait for the doomed one.
+ * - **Expiry is re-checked when the certificate's validity ends**, on one timer armed from its
+ *   `expiresAt`, not by polling. At that instant the peer leaves the routing table and is
+ *   asked once; a renewed certificate (both tiers renew at two thirds of the lifetime) puts it
+ *   back and re-arms the timer. `expired` and `not-yet-valid` are statements about a clock, not
+ *   about the document, so they are re-asked with backoff, as `PeerVerifier`'s `FINAL` set
+ *   already reads them.
+ * - **The gate never closes a connection.** It decides DHT membership. Who may connect is the
+ *   relay admission gate's job, and for a tab the uncertified peer is its relay.
+ *
+ * **The limit, stated.** "Asked once" is a property of this gate, not of the node:
+ * `PeerVerifier.verifiedPeers` still re-asks a retryable refusal at its own 5 s floor whenever a
+ * block fetch reads it, as it did before this file. `no-records` is retryable there.
  *
  * ## Removal
  *
@@ -94,21 +109,37 @@ import { DEFAULT_VERDICT_RETRY_FLOOR_MS } from './peer-verifier.ts'
 /** Where a peer stands with this node's certificate check. See `PeerVerifier.standing`. */
 export type DhtStanding = 'admitted' | 'refused' | 'unknown'
 
+/**
+ * What the gate needs to know about a settled verdict to decide WHEN to ask again (owner ruling
+ * 2026-11-23). `until` is the accepted certificate's `expiresAt`; `definite` is a refusal the
+ * peer gave and will not change on this connection (see the module comment).
+ */
+export type DhtVerdict =
+  | { readonly kind: 'admitted'; readonly until: number }
+  | { readonly kind: 'refused'; readonly definite: boolean }
+  | { readonly kind: 'unknown' }
+
 /** The one predicate the gate reads. `PeerVerifier` satisfies it on both tiers. */
 export interface DhtMembership {
   /** A pure read. Never issues a request, never writes a verdict. */
   standing(peerId: string): DhtStanding
+  /** A pure read, as `standing`, with what the re-ask schedule needs. See `PeerVerifier.dhtVerdict`. */
+  dhtVerdict(peerId: string): DhtVerdict
   /** Settle the peer's verdict if it is not settled, and answer whether it is admitted. */
   admitsInbound(peerId: string): Promise<boolean>
   /** Ask again now, within the verifier's own floor and `FINAL` set. See `PeerVerifier.reask`. */
   reask(peerId: string): void
+  /** Ask again now, past the floor and `FINAL`: a new connection or an identify change. */
+  reconsider(peerId: string): void
 }
 
 /** A membership that admits nobody — a gated node with no issuer to check against. */
 export const ADMITS_NO_PEER: DhtMembership = {
   standing: () => 'refused',
+  dhtVerdict: () => ({ kind: 'refused', definite: true }),
   admitsInbound: async () => false,
   reask: () => {},
+  reconsider: () => {},
 }
 
 interface PeerIdLike {
@@ -153,19 +184,64 @@ export class DhtGateHookMissing extends Error {
 /** How often a sweep of the whole routing table may run, at most. Piggybacks on activity. */
 export const DHT_GATE_SWEEP_FLOOR_MS = 1_000
 
+/** Where the re-ask backoff stops doubling: about five minutes, owner ruling 2026-11-23. */
+export const DHT_GATE_RETRY_CAP_MS = 300_000
+
+/** The longest delay `setTimeout` honours (2^31 - 1 ms). A longer expiry is re-armed. */
+const MAX_TIMER_MS = 2_147_483_647
+
+/**
+ * The connection events the gate reads. Structural, so a test can hand it a plain
+ * `EventTarget`; on both tiers it is the libp2p node itself.
+ */
+export interface DhtGateEvents {
+  addEventListener(type: string, listener: (event: Event) => void): void
+  removeEventListener(type: string, listener: (event: Event) => void): void
+}
+
 export interface FabricDhtGateOptions {
   /** This node's own peer id. Never filtered out of a reply. */
   readonly self: string
   /** Whether this node holds a connection to the peer now. Gates the retry. */
   readonly connected: (peerId: string) => boolean
   /**
-   * How long after a refusal a still-connected peer is offered again. Defaults to
-   * `DEFAULT_VERDICT_RETRY_FLOOR_MS`, the verifier's own floor, below which a re-offer could
-   * not cause a new request anyway.
+   * `connection:open`, `peer:disconnect` and `peer:identify`: what resets a definite refusal
+   * (a new connection, an identify change) and what drops a peer's schedule (a disconnect).
+   * Without it a definite refusal stands until the gate stops.
+   */
+  readonly events?: DhtGateEvents
+  /**
+   * The first re-ask delay for a peer that has not answered. Defaults to
+   * `DEFAULT_VERDICT_RETRY_FLOOR_MS`, the verifier's own floor, below which a re-ask could not
+   * cause a new request anyway.
    */
   readonly retryMs?: number
-  /** The clock for the sweep floor. `Date.now` in production. */
+  /** Where the doubling stops. Defaults to {@link DHT_GATE_RETRY_CAP_MS}. */
+  readonly retryCapMs?: number
+  /** The clock for the sweep floor and the expiry timer. `Date.now` in production. */
   readonly now?: () => number
+}
+
+/** One peer's re-ask schedule. Dropped on disconnect; replaced on a new connection. */
+interface PeerSchedule {
+  readonly peerId: PeerIdLike
+  /** The next backoff delay. */
+  delay: number
+  /** Pending only while the peer has not answered, or answered only with silence. */
+  backoff: ReturnType<typeof setTimeout> | undefined
+  /** Armed from an accepted certificate's `expiresAt`. */
+  expiry: ReturnType<typeof setTimeout> | undefined
+  /** Asks issued by this schedule that have not landed. */
+  asking: number
+  /** A definite refusal stands: no ask until a new connection or an identify change. */
+  final: boolean
+  /** Connections whose first identify has not been read yet: that one is not a change. */
+  readonly fresh: Set<string>
+}
+
+interface ConnectionLike {
+  readonly id: string
+  readonly remotePeer: PeerIdLike
 }
 
 /**
@@ -177,20 +253,38 @@ export class FabricDhtGate {
   readonly #self: string
   readonly #now: () => number
   readonly #connected: (peerId: string) => boolean
+  readonly #events: DhtGateEvents | undefined
   readonly #retryMs: number
-  readonly #retries = new Map<string, ReturnType<typeof setTimeout>>()
+  readonly #retryCapMs: number
+  readonly #schedules = new Map<string, PeerSchedule>()
   readonly #add: GatedDhtShape['routingTable']['add']
   #membership: DhtMembership | null = null
   readonly #held = new Map<string, PeerIdLike>()
   #lastSweep = Number.NEGATIVE_INFINITY
   #stopped = false
 
+  readonly #onConnectionOpen = (event: Event): void => {
+    const connection = (event as CustomEvent<ConnectionLike>).detail
+    this.#connectionOpened(connection.remotePeer, connection.id)
+  }
+
+  readonly #onDisconnect = (event: Event): void => {
+    this.#forget((event as CustomEvent<PeerIdLike>).detail.toString())
+  }
+
+  readonly #onIdentify = (event: Event): void => {
+    const result = (event as CustomEvent<{ readonly peerId: PeerIdLike; readonly connection?: ConnectionLike }>).detail
+    this.#identified(result.peerId, result.connection?.id)
+  }
+
   private constructor(dht: GatedDhtShape, options: FabricDhtGateOptions) {
     this.#dht = dht
     this.#self = options.self
-    this.#now = options.now ?? Date.now
+    this.#now = options.now ?? (() => Date.now())
     this.#connected = options.connected
+    this.#events = options.events
     this.#retryMs = options.retryMs ?? DEFAULT_VERDICT_RETRY_FLOOR_MS
+    this.#retryCapMs = Math.max(options.retryCapMs ?? DHT_GATE_RETRY_CAP_MS, this.#retryMs)
     this.#add = dht.routingTable.add.bind(dht.routingTable)
   }
 
@@ -214,6 +308,10 @@ export class FabricDhtGate {
       gate.#namable(await closest(key, closestOptions), (info) => info.id)
     full.providers.getProviders = async (key, providerOptions) =>
       gate.#namable(await providers(key, providerOptions), (id) => id)
+
+    options.events?.addEventListener('connection:open', gate.#onConnectionOpen)
+    options.events?.addEventListener('peer:disconnect', gate.#onDisconnect)
+    options.events?.addEventListener('peer:identify', gate.#onIdentify)
     return gate
   }
 
@@ -228,7 +326,10 @@ export class FabricDhtGate {
     // through the gate, never kept on trust.
     for (const peer of this.#table()) {
       const id = peer.peerId.toString()
-      if (membership.standing(id) === 'admitted') continue
+      if (membership.standing(id) === 'admitted') {
+        this.#armExpiry(peer.peerId)
+        continue
+      }
       void this.#dht.routingTable.remove(peer.peerId).catch(() => {})
       this.#defer(peer.peerId)
     }
@@ -238,8 +339,11 @@ export class FabricDhtGate {
   stop(): void {
     this.#stopped = true
     this.#held.clear()
-    for (const timer of this.#retries.values()) clearTimeout(timer)
-    this.#retries.clear()
+    for (const schedule of this.#schedules.values()) this.#clear(schedule)
+    this.#schedules.clear()
+    this.#events?.removeEventListener('connection:open', this.#onConnectionOpen)
+    this.#events?.removeEventListener('peer:disconnect', this.#onDisconnect)
+    this.#events?.removeEventListener('peer:identify', this.#onIdentify)
   }
 
   async #admit(peerId: PeerIdLike, addOptions?: unknown): Promise<void> {
@@ -253,6 +357,7 @@ export class FabricDhtGate {
     this.#sweep(membership)
     if (membership.standing(id) === 'admitted') {
       await this.#add(peerId, addOptions)
+      this.#armExpiry(peerId)
       return
     }
     // Off the routing table's queue: a records request can take an RPC budget, and the queue
@@ -260,43 +365,179 @@ export class FabricDhtGate {
     this.#defer(peerId)
   }
 
-  /**
-   * Offer a peer that is not admitted now: verify it off the routing table's queue, add it on
-   * an acceptance, and while it stays connected and unadmitted ask again every
-   * {@link FabricDhtGateOptions.retryMs}. One cycle per peer; see the module comment.
-   */
-  #defer(peerId: PeerIdLike): void {
-    if (this.#membership === null || this.#stopped || this.#retries.has(peerId.toString())) return
-    this.#cycle(peerId)
+  #schedule(peerId: PeerIdLike): PeerSchedule {
+    const id = peerId.toString()
+    let schedule = this.#schedules.get(id)
+    if (schedule === undefined) {
+      schedule = {
+        peerId,
+        delay: this.#retryMs,
+        backoff: undefined,
+        expiry: undefined,
+        asking: 0,
+        final: false,
+        fresh: new Set(),
+      }
+      this.#schedules.set(id, schedule)
+    }
+    return schedule
   }
 
-  #cycle(peerId: PeerIdLike): void {
+  /**
+   * Offer a peer that is not admitted now, unless its schedule already covers it: an ask in
+   * flight, a backoff pending, or a definite refusal standing. One schedule per peer.
+   */
+  #defer(peerId: PeerIdLike): void {
+    if (this.#membership === null || this.#stopped) return
+    const schedule = this.#schedule(peerId)
+    if (schedule.final || schedule.backoff !== undefined || schedule.asking > 0) return
+    this.#ask(schedule)
+  }
+
+  /** Ask once (sharing an ask already in flight), and arm the backoff in case nobody answers. */
+  #ask(schedule: PeerSchedule): void {
     const membership = this.#membership
-    if (membership === null) return
-    const id = peerId.toString()
-    // Off the routing table's queue: a records request can take an RPC budget, and the queue
-    // must not wait on one peer that never answers.
+    if (membership === null || this.#stopped) return
+    const id = schedule.peerId.toString()
+    schedule.asking += 1
     void membership
       .admitsInbound(id)
       .catch(() => false)
-      .then(async (admitted) => {
-        // Read again at landing: an acceptance that has already lapsed is not one to act on.
-        if (!admitted || this.#stopped || membership.standing(id) !== 'admitted') return
-        await this.#add(peerId).catch(() => {})
+      .then(() => {
+        schedule.asking -= 1
+        this.#land(schedule)
       })
-    const timer = setTimeout(() => {
-      this.#retries.delete(id)
-      if (this.#stopped) return
-      if (membership.standing(id) === 'admitted') {
-        // Idempotent in k-bucket: an existing contact is moved, not duplicated.
-        void this.#add(peerId).catch(() => {})
-        return
-      }
-      if (!this.#connected(id)) return
-      membership.reask(id)
-      this.#cycle(peerId)
-    }, this.#retryMs)
-    this.#retries.set(id, timer)
+    if (schedule.backoff !== undefined) clearTimeout(schedule.backoff)
+    schedule.backoff = setTimeout(() => this.#unanswered(schedule), schedule.delay)
+  }
+
+  /** An ask landed. Read what now stands, which is the newest answer any ask has settled. */
+  #land(schedule: PeerSchedule): void {
+    const membership = this.#membership
+    const id = schedule.peerId.toString()
+    if (membership === null || this.#stopped || this.#schedules.get(id) !== schedule) return
+    const verdict = membership.dhtVerdict(id)
+    if (verdict.kind === 'admitted') {
+      if (schedule.backoff !== undefined) clearTimeout(schedule.backoff)
+      schedule.backoff = undefined
+      schedule.delay = this.#retryMs
+      schedule.final = false
+      // Read again at landing: an acceptance that has already lapsed is not one to act on.
+      if (membership.standing(id) !== 'admitted') return
+      void this.#add(schedule.peerId).catch(() => {})
+      this.#armExpiry(schedule.peerId)
+      return
+    }
+    // A definite refusal is final for this connection, unless a newer ask is still out.
+    if (verdict.kind === 'refused' && verdict.definite && schedule.asking === 0) {
+      if (schedule.backoff !== undefined) clearTimeout(schedule.backoff)
+      schedule.backoff = undefined
+      schedule.final = true
+    }
+    // Silence, or an answer about a clock: the pending backoff asks again.
+  }
+
+  /** The backoff fired: nothing answered, or only silence did. Ask again, and double. */
+  #unanswered(schedule: PeerSchedule): void {
+    schedule.backoff = undefined
+    const membership = this.#membership
+    const id = schedule.peerId.toString()
+    if (membership === null || this.#stopped || this.#schedules.get(id) !== schedule) return
+    if (membership.standing(id) === 'admitted') {
+      this.#land(schedule)
+      return
+    }
+    if (!this.#connected(id)) {
+      this.#forget(id)
+      return
+    }
+    membership.reask(id)
+    schedule.delay = Math.min(schedule.delay * 2, this.#retryCapMs)
+    this.#ask(schedule)
+  }
+
+  /** Arm the one timer for when an accepted certificate stops being valid. Not a poll. */
+  #armExpiry(peerId: PeerIdLike): void {
+    const membership = this.#membership
+    if (membership === null || this.#stopped) return
+    const verdict = membership.dhtVerdict(peerId.toString())
+    if (verdict.kind !== 'admitted' || !Number.isFinite(verdict.until)) return
+    const schedule = this.#schedule(peerId)
+    if (schedule.expiry !== undefined) clearTimeout(schedule.expiry)
+    const wait = Math.min(Math.max(verdict.until - this.#now(), 0), MAX_TIMER_MS)
+    schedule.expiry = setTimeout(() => this.#expired(schedule, verdict.until), wait)
+  }
+
+  /** `notAfter` reached: out of the routing table now, and asked once for a renewal. */
+  #expired(schedule: PeerSchedule, until: number): void {
+    schedule.expiry = undefined
+    const membership = this.#membership
+    const id = schedule.peerId.toString()
+    if (membership === null || this.#stopped || this.#schedules.get(id) !== schedule) return
+    // A clamped timer fired early: re-arm for the rest.
+    if (until > this.#now()) {
+      this.#armExpiry(schedule.peerId)
+      return
+    }
+    void this.#dht.routingTable.remove(schedule.peerId).catch(() => {})
+    if (!this.#connected(id)) {
+      this.#forget(id)
+      return
+    }
+    membership.reask(id)
+    schedule.delay = this.#retryMs
+    schedule.final = false
+    this.#ask(schedule)
+  }
+
+  /** A new connection to the peer: whatever was decided about the last one is reset. */
+  #connectionOpened(peerId: PeerIdLike, connectionId: string): void {
+    const membership = this.#membership
+    if (this.#stopped) return
+    const id = peerId.toString()
+    const previous = this.#schedules.get(id)
+    if (previous !== undefined) this.#clear(previous)
+    this.#schedules.delete(id)
+    const schedule = this.#schedule(peerId)
+    schedule.fresh.add(connectionId)
+    if (membership === null) return
+    // A first connection has no settled verdict, and the verifier asks on `peer:connect` and
+    // kad-dht offers the peer when it speaks the protocol. An admitted peer keeps its expiry. A
+    // further connection to a peer that stands refused is asked again here, past `FINAL`,
+    // because nothing else would.
+    const verdict = membership.dhtVerdict(id).kind
+    if (verdict === 'admitted') this.#armExpiry(peerId)
+    if (verdict !== 'refused') return
+    membership.reconsider(id)
+    this.#ask(schedule)
+  }
+
+  /** An identify message. The first on a connection is not a change; a later one is. */
+  #identified(peerId: PeerIdLike, connectionId: string | undefined): void {
+    const membership = this.#membership
+    if (membership === null || this.#stopped) return
+    const schedule = this.#schedules.get(peerId.toString())
+    if (schedule === undefined) return
+    if (connectionId !== undefined && schedule.fresh.delete(connectionId)) return
+    if (!schedule.final) return
+    schedule.final = false
+    schedule.delay = this.#retryMs
+    membership.reconsider(peerId.toString())
+    this.#ask(schedule)
+  }
+
+  #forget(id: string): void {
+    const schedule = this.#schedules.get(id)
+    if (schedule === undefined) return
+    this.#clear(schedule)
+    this.#schedules.delete(id)
+  }
+
+  #clear(schedule: PeerSchedule): void {
+    if (schedule.backoff !== undefined) clearTimeout(schedule.backoff)
+    if (schedule.expiry !== undefined) clearTimeout(schedule.expiry)
+    schedule.backoff = undefined
+    schedule.expiry = undefined
   }
 
   #namable<T>(items: readonly T[], idOf: (item: T) => PeerIdLike): T[] {
