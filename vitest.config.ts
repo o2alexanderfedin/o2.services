@@ -1285,9 +1285,20 @@ const NODE_MEASUREMENT = {
    * `public-suffix.test.ts` (B2, `e808dab9`). Their drift of 4 sat inside the tolerance of 5;
    * B25's two took it to 6 and `slow-specs.node.test.ts` refused the commit. `tests` stays at
    * 4529 for the reason 47-01 gives above.
+   *
+   * **`tests` 4529 -> 4671 on 2026-11-25 (47 re-verification R4)**, read off two full-lane runs
+   * at `51e21d91` (this note is the only change after it), each run alone: `npx vitest run --project
+   * agents`: `Test Files 1 failed | 30 passed (31)`, `Tests 3 failed | 157 passed (160)`, EXIT=1,
+   * `real` 1168.12 s at `(user+sys)/real` 0.80, 1-minute load 8.73 -> 10.82 (32 cores); the
+   * one red file is `aot-dispatch` (`elfconv exited 137`, `Killed ... elflift`, a linux/arm64
+   * image on a linux/amd64 platform), whose three cases are collected and counted. `npx vitest
+   * run --project node`: `Test Files 257 passed | 4 skipped (261)`, `Tests 4473 passed | 38
+   * skipped (4511)`, EXIT=0, `real` 79.02 s at 11.25, load 10.70 -> 17.46. `4511 + 160 = 4671`.
+   * No spec reads this field; it is a full-lane reading kept as documentation. `files` did not
+   * move.
    */
   files: 292,
-  tests: 4529,
+  tests: 4671,
   /**
    * Sum of the per-file costs the table below records, over **every** file of **both**
    * projects: 1 098 805 ms for the `node` project's 198 files by the accounted window, plus
