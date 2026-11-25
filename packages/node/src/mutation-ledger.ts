@@ -6447,6 +6447,56 @@ export const MUTATIONS: readonly Mutation[] = [
     signatureSource: 'test-title',
     project: 'browser',
   },
+  // 47-GAPS B36: a task that waited in the queue past its deadline, its guest never run, is
+  // refused as `queued past deadline <n>ms`, not as an overrun. Each plant observed by hand
+  // 2026-11-24 with the planted text shown, EXIT=1; restored by the surgical inverse, `cmp` 0.
+  {
+    id: 'B36a',
+    why:
+      '47-GAPS B36: a task that could not get a thread is marked as having waited. Without the ' +
+      'mark the tail drained at the head\'s expiry reads `worker did not start`, and nothing says ' +
+      'its budget went on the queue.',
+    file: 'packages/core/src/executor/worker-executor.ts',
+    find: '      if (waiting !== undefined) waiting.queued = true\n',
+    replace: '      void waiting\n',
+    caughtBy: ['packages/core/src/executor/worker-executor.test.ts', 'packages/node/src/execution-deadline.node.test.ts'],
+    // Observed: `Tests  2 failed | 32 passed (34)`, `+   "reason": "worker did not start within
+    // 40ms on server-7"` (the unit case) and `"worker did not start within 300ms on node"`.
+    signature: 'refuses a queued task whose thread never started as queued, not as an overrun',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
+  {
+    id: 'B36b',
+    why:
+      '47-GAPS B36: at the deadline the executor reads the mark for a task whose thread did not ' +
+      'start. Without the read a waited task gets the start reason, on a real thread too.',
+    file: 'packages/core/src/executor/worker-executor.ts',
+    find: '        : waiting.queued\n',
+    replace: '        : false\n',
+    caughtBy: ['packages/node/src/execution-deadline.node.test.ts', 'packages/core/src/executor/worker-executor.test.ts'],
+    // Observed: `Tests  2 failed | 32 passed (34)`, `+   "reason": "worker did not start within
+    // 300ms on node"` (the real thread) and the same text at 40ms on the unit case.
+    signature: 'refuses a task that waited for the only thread past its deadline as queued (47-GAPS B36)',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
+  {
+    id: 'B36c',
+    why:
+      '47-GAPS B36: a task that waited and whose thread started ran its guest, so it is still an ' +
+      'overrun. Without the started read first, a guest that spun after a wait gets the ' +
+      'non-blaming queued reason.',
+    file: 'packages/core/src/executor/worker-executor.ts',
+    find: '      reason: started\n',
+    replace: '      reason: started && !waiting.queued\n',
+    caughtBy: ['packages/core/src/executor/worker-executor.test.ts'],
+    // Observed: `Tests  2 failed | 27 passed (29)`, `+   "reason": "queued past deadline 40ms on
+    // server-7"`, on the control and on the pool's queued-budget case.
+    signature: 'still refuses a queued task whose thread started as an overrun',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
   // 47-GAPS B23, owner ruling 2026-11-23: the hosted runtime's name and version in the usage
   // telemetry, length-capped, with the disclosure updated. Each plant observed by hand
   // 2026-11-23 with the planted text shown, EXIT=1; restored by the surgical inverse, `cmp` true.
