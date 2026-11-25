@@ -6315,6 +6315,74 @@ export const MUTATIONS: readonly Mutation[] = [
     signatureSource: 'test-title',
     project: 'node',
   },
+  // 47-GAPS B32, orchestrator ruling delegated by the owner 2026-11-24: a task whose thread did
+  // not start before the deadline is refused with its own reason, not as `execution exceeded`.
+  // Each plant observed by hand 2026-11-24 with the planted text shown, EXIT=1; restored by the
+  // surgical inverse, `cmp` 0.
+  {
+    id: 'B32a',
+    why:
+      '47-GAPS B32: at the deadline the executor reads whether the thread started. Without it a ' +
+      'worker that never started is refused as `execution exceeded`, the reason a guest that ' +
+      'overran gets, and a requestor reads the module as at fault for a slow start-up.',
+    file: 'packages/core/src/executor/worker-executor.ts',
+    find: '    const started = this.#startedThreads.has(thread)\n',
+    replace: '    const started = true\n',
+    caughtBy: ['packages/core/src/executor/worker-executor.test.ts', 'packages/node/src/execution-deadline.node.test.ts'],
+    // Observed: `Tests  2 failed | 29 passed (31)`, `+   "reason": "execution exceeded 40ms on
+    // server-7"` (the unit case) and `"execution exceeded 300ms on node"` (the real thread).
+    signature: 'refuses a task whose thread never said it started, with its own reason',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
+  {
+    id: 'B32b',
+    why:
+      '47-GAPS B32: the tab\'s thread adapter routes the worker\'s start report to `onStart`. ' +
+      'Without it every tab thread counts as started when posted to, and a worker that never ' +
+      'started is refused as an overrun again.',
+    file: 'packages/browser/src/dom-thread.ts',
+    find: '    onStart: (handler: () => void) => {\n',
+    replace: '    onStartDropped: (handler: () => void) => {\n',
+    caughtBy: ['packages/browser/src/network-reach-composition.browser.test.ts'],
+    // Observed: `Tests  3 failed | 99 passed (102)`, `+   "reason": "execution exceeded 300ms on
+    // 12D3KooW…"` on each of the three engines.
+    signature: 'allows for a slow worker start: the deadline counts it, and the file deadline covers it',
+    signatureSource: 'test-title',
+    project: 'browser',
+  },
+  {
+    id: 'B32c',
+    why:
+      '47-GAPS B32: the Node thread entry reports its start before it can run a guest. Without ' +
+      'the report a guest that spins on a fresh thread reads as a thread that never started, ' +
+      'and a looping module escapes the reason that names it.',
+    file: 'packages/node/src/task-executor.worker-thread.ts',
+    find: '  port.postMessage(THREAD_STARTED)\n',
+    replace: '',
+    caughtBy: ['packages/node/src/execution-deadline.node.test.ts'],
+    // Observed: `Tests  1 failed | 3 passed (4)`, `+   "reason": "worker did not start within
+    // 3000ms on node"`.
+    signature: 'refuses a guest that spins on a cold thread as an overrun',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
+  {
+    id: 'B32d',
+    why:
+      '47-GAPS B32: the tab\'s thread entry reports its start before it can run a guest. Without ' +
+      'the report a guest that spins on a fresh worker reads as a worker that never started, ' +
+      'and a looping module escapes the reason that names it.',
+    file: 'packages/browser/src/task-executor.worker.ts',
+    find: '  self.postMessage(THREAD_STARTED)\n',
+    replace: '',
+    caughtBy: ['packages/browser/src/worker-executor.browser.test.ts'],
+    // Observed: `Tests  3 failed`, `expected 'worker did not start within 600ms on …' to match
+    // /exceeded \d+ms/`, on each of the three engines.
+    signature: 'fails a real spinning guest on time and computes again on the replacement thread',
+    signatureSource: 'test-title',
+    project: 'browser',
+  },
   // 47-GAPS B23, owner ruling 2026-11-23: the hosted runtime's name and version in the usage
   // telemetry, length-capped, with the disclosure updated. Each plant observed by hand
   // 2026-11-23 with the planted text shown, EXIT=1; restored by the surgical inverse, `cmp` true.
