@@ -1390,7 +1390,11 @@ const NODE_MEASUREMENT = {
    * (+573); see their rows. The listed total and this field move by the same 9 623. Still a
    * blend of runs.
    */
-  sumOfFileSpansMs: 2_597_636,
+  /**
+   * **2 597 636 -> 2 595 277 on 2026-11-24 (47-GAPS B32).** `execution-deadline.node.test.ts`
+   * retaken again, 12 409 -> 10 050 (-2 359); see its row.
+   */
+  sumOfFileSpansMs: 2_595_277,
   /**
    * What `--reporter=json` alone said the same two runs summed to: 979 703 ms for the
    * `node` project plus **343 313** ms for the eleven `aot` files as the `aot` run's own
@@ -2531,13 +2535,6 @@ const MEASURED_NODE_SPANS: readonly (readonly [string, number])[] = [
   // `(user+sys)/real` about 1.08. Not edited in Phase 47 unless a note above says so; why it is
   // slow was not looked into.
   ['packages/cloudflare/src/worker.test.ts', 12_459],
-  // Retaken 2026-11-24 (47-GAPS B32, two cases on a real thread, about 3.3 s): 3 359 -> 12 409
-  // ms. The old row predates 47-GAPS A23's two-server rewrite of the SCHED-06 case (its 4.5 s
-  // arm and two warm-ups), which was not retaken then. Module-lifecycle instrument (`prepare +
-  // collect + setup + duration` off `TestModule.diagnostic()`), three solo runs back to back,
-  // median; 12 402, 12 409 and 12 435 ms. 1-minute load 16 to 18 on 32 cores, `real` 13.49 to
-  // 13.51 s at `(user+sys)/real` 1.13.
-  ['packages/node/src/execution-deadline.node.test.ts', 12_409],
   ['packages/node/src/provider-expiry.node.test.ts', 11_750],
   ['packages/node/src/bench-process-ladder.node.test.ts', 11_708],
   // Added 2026-11-23 (Phase 47, plan 23, the gate). Unlisted, so it was in `test:unit`, and it read
@@ -2578,6 +2575,16 @@ const MEASURED_NODE_SPANS: readonly (readonly [string, number])[] = [
   // read 495 ms**, so the file was in `test:unit`. Its `(user+sys)/real` near 1 says it is CPU, not
   // waiting; this file was not edited in Phase 47, and why it got slower was not looked into.
   ['packages/node/src/identity-store.node.test.ts', 10_237],
+  // Retaken 2026-11-24 (47-GAPS B32, two cases on a real thread, about 3.3 s): 3 359 -> 12 409
+  // ms. The old row predates 47-GAPS A23's two-server rewrite of the SCHED-06 case (its 4.5 s
+  // arm and two warm-ups), which was not retaken then. Module-lifecycle instrument (`prepare +
+  // collect + setup + duration` off `TestModule.diagnostic()`), three solo runs back to back,
+  // median; 12 402, 12 409 and 12 435 ms. 1-minute load 16 to 18 on 32 cores, `real` 13.49 to
+  // 13.51 s at `(user+sys)/real` 1.13.
+  // Retaken again the same day: its cold-thread control now waits for an order, not a 3 s
+  // deadline, 12 409 -> 10 050 ms; three solo runs 10 016, 10 050 and 10 050, load 18.9 to 19.3,
+  // `real` 11.22 to 11.28 s at `(user+sys)/real` 1.21.
+  ['packages/node/src/execution-deadline.node.test.ts', 10_050],
   ['packages/node/src/trust-anchors.node.test.ts', 9_189],
   ['packages/node/src/capability-dispatch.node.test.ts', 9_091],
   ['packages/node/src/result-signature.node.test.ts', 9_043],
