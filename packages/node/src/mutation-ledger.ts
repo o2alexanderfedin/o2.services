@@ -5436,8 +5436,13 @@ export const MUTATIONS: readonly Mutation[] = [
     // Observed by hand 2026-11-22: EXIT=1, `Tests  1 failed (1)`, `expected 7 to be greater than
     // 7` at `entries.length > entriesBefore`: the app exchange added no manifest entry. The count
     // is the number of frames A sent before the exchange.
-    signature: 'expected 7 to be greater than 7',
-    signatureSource: 'rendered-at-runtime',
+    // AMENDED 2026-11-24: that count varies from run to run (the 47 re-observation printed
+    // `expected 6 to be greater than 6` and was filed wrong-signature), so the signature is now
+    // the assertion's own source line, which vitest prints in the failure's code frame
+    // (`398|     expect(entries.length).toBeGreaterThan(entriesBefore)`). It is verbatim in the
+    // spec once, so it is the checked arm.
+    signature: 'expect(entries.length).toBeGreaterThan(entriesBefore)',
+    signatureSource: 'test-title',
     project: 'e2e',
   },
   {

@@ -662,8 +662,15 @@ describe('the signature check applies to most of the ledger, not to a corner of 
       // false` is the exec half rendered when the fabric reply is gone, and `AE5b`'s `expected 7
       // to be greater than 7` is the manifest count that did not move. The other AE entries,
       // HR1 and STB1 key on titles.
+      //
+      // ── One left 2026-11-24: AE5b ─────────────────────────────────────────────────────
+      //
+      // `AE5b`'s count is run-variable (the 47 re-observation printed `expected 6 to be greater
+      // than 6`, filed wrong-signature). It now keys on the assertion's own source line, which
+      // vitest prints in the failure's code frame and which occurs once in the spec, so it is
+      // still that one assertion and not the file's single title, and it is now the checked arm.
       [
-        'AE1', 'AE5b',
+        'AE1',
         'E1', 'E2',
         'K7',
         'L1', 'L2', 'L3', 'L4', 'L5',
