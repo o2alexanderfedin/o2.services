@@ -177,6 +177,12 @@ export class WorkerExecutor implements Executor {
   readonly #running = new Map<number, ComputeThread>()
   /** Accepted, deadline armed, waiting for a thread. FIFO. */
   readonly #queue: Queued[] = []
+  /**
+   * Live threads known to have started: they reported it, answered something, or cannot
+   * report it at all (no `onStart`). 47-GAPS B32: what `#expire` reads to tell a guest that
+   * overran from a thread that never started.
+   */
+  readonly #startedThreads = new Set<ComputeThread>()
   #nextId = 0
   #terminated = false
   #started = 0
@@ -246,6 +252,13 @@ export class WorkerExecutor implements Executor {
     // global rejection nobody can attribute — and, since the pool gives it no
     // thread-mates, nothing else is touched.
     thread.onError((reason) => this.#discardThread(thread, `worker error: ${reason}`))
+    if (thread.onStart === undefined) {
+      this.#startedThreads.add(thread)
+    } else {
+      thread.onStart(() => {
+        if (this.#live.has(thread)) this.#startedThreads.add(thread)
+      })
+    }
     this.#live.add(thread)
     return thread
   }
@@ -263,6 +276,8 @@ export class WorkerExecutor implements Executor {
   }
 
   #receive(thread: ComputeThread, response: WorkerTaskResponse): void {
+    // A thread that answered has started, whether or not its start report came first.
+    if (this.#live.has(thread)) this.#startedThreads.add(thread)
     if (response.ok === 'needs-fetch') {
       // The thread stays with the task: it holds the compiled Module, and the next post
       // must land where it was compiled. So nothing is released and nothing drains.
@@ -373,6 +388,7 @@ export class WorkerExecutor implements Executor {
    */
   #discardThread(thread: ComputeThread, reason: string): void {
     if (!this.#live.delete(thread)) return
+    this.#startedThreads.delete(thread)
     const idleAt = this.#idle.indexOf(thread)
     if (idleAt >= 0) this.#idle.splice(idleAt, 1)
     thread.kill()
@@ -471,12 +487,20 @@ export class WorkerExecutor implements Executor {
   }
 
   /**
-   * The overrun path, and it forks on whether the task ever got a thread.
+   * The overrun path, and it forks on whether the task ever got a thread, and then on
+   * whether that thread ever started.
    *
    * A **running** task overran because its guest will not come back, so its thread is
    * taken away — that is the only mechanism that ends a synchronous WASM call. A
    * **queued** task overran because the machine was busy, and killing a thread for it
    * would punish whichever task happened to be holding one.
+   *
+   * **A task on a thread that never started (47-GAPS B32)** ran no guest, so it is not
+   * refused as `execution exceeded`, which names the guest's overrun. It gets its own
+   * reason, `worker did not start within <n>ms on <node>`. The deadline itself is
+   * unchanged: it still starts at submission and still counts the thread's start-up. The
+   * thread is still discarded, because the task was already posted to it and killing it is
+   * the only way to take that back: kept, it would run work nobody is waiting for.
    */
   #expire(id: number): void {
     if (!this.#pending.has(id)) return
@@ -494,11 +518,17 @@ export class WorkerExecutor implements Executor {
       return
     }
 
+    const started = this.#startedThreads.has(thread)
     this.#running.delete(id)
-    this.#settle(id, { ok: false, reason })
+    this.#settle(id, {
+      ok: false,
+      reason: started ? reason : `worker did not start within ${this.#deadlineMs}ms on ${this.nodeId}`,
+    })
     this.#discardThread(
       thread,
-      `thread terminated after a task exceeded its deadline on ${this.nodeId}`,
+      started
+        ? `thread terminated after a task exceeded its deadline on ${this.nodeId}`
+        : `thread terminated after it did not start within the deadline on ${this.nodeId}`,
     )
   }
 

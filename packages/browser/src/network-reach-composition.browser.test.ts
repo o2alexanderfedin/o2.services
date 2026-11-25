@@ -269,8 +269,13 @@ describe('CAP-01 — a real BrowserNode refuses a declared module against sovere
   /**
    * **47-GAPS B28 — the deadline counts a worker's start-up, so this file's tabs allow for it.**
    * The worker's messages are held {@link SLOW_START_MS}, a stand-in for the start-up measured
-   * in the lane. Under a deadline below that, the non-declaring sovereign task is refused with
-   * the lane's own reason, a timeout and not a reach refusal; under this file's deadline it runs.
+   * in the lane. Under a deadline below that, the non-declaring sovereign task is refused as a
+   * worker that did not start, not as a reach refusal; under this file's deadline it runs.
+   *
+   * **AMENDED 2026-11-24, 47-GAPS B32.** The short arm read `execution exceeded 300ms`, the
+   * reason a guest that overran gets, for a worker that had run no guest at all. A thread now
+   * reports its start, and a task whose thread did not start before the deadline is refused
+   * with its own reason, the one asserted below.
    */
   it('allows for a slow worker start: the deadline counts it, and the file deadline covers it', async () => {
     const SLOW_START_MS = 900
@@ -288,7 +293,7 @@ describe('CAP-01 — a real BrowserNode refuses a declared module against sovere
       })
     }
     const short = await startTab('slow-start-short', { createWorker: slowStartingWorker(SLOW_START_MS), taskDeadlineMs: 300 })
-    expect(await runOn(short)).toStrictEqual({ ok: false, reason: `execution exceeded 300ms on ${short.peerId}` })
+    expect(await runOn(short)).toStrictEqual({ ok: false, reason: `worker did not start within 300ms on ${short.peerId}` })
 
     const covered = await startTab('slow-start-covered', { createWorker: slowStartingWorker(SLOW_START_MS) })
     const outcome = await runOn(covered)

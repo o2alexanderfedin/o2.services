@@ -278,6 +278,70 @@ describe('SCHED-06 — a task that will not come back is bounded by wall clock',
 })
 
 /**
+ * **47-GAPS B32 — a thread that never said it started is not a guest that overran.**
+ *
+ * The deadline counts a thread's own start-up, by design. What a requestor is told at the
+ * deadline must still say which of the two it was: a worker that has not started has run no
+ * guest, so refusing its task as `execution exceeded` reads as the module's fault. A thread
+ * reports its start through the port's optional `onStart`; these fakes say when.
+ */
+function startableThread(): ReturnType<typeof fakeThread> & {
+  onStart(handler: () => void): void
+  start(): void
+} {
+  const thread = fakeThread()
+  let onStart: (() => void) | null = null
+  return Object.assign(thread, {
+    onStart: (handler: () => void) => {
+      onStart = handler
+    },
+    start: () => {
+      onStart?.()
+    },
+  })
+}
+
+describe('47-GAPS B32 — a thread that did not start is refused by name, not as an overrun', () => {
+  it('refuses a task whose thread never said it started, with its own reason', async () => {
+    const { blockstore, task } = await seeded()
+    const thread = startableThread()
+    const executor = new WorkerExecutor({ nodeId: 'server-7', blockstore, createThread: () => thread, deadlineMs: 40 })
+
+    const outcome = await executor.execute(task)
+    expect(outcome).toStrictEqual({ ok: false, reason: 'worker did not start within 40ms on server-7' })
+    // Still discarded: the task was posted to it, and killing it is the only way to take that back.
+    expect(thread.kills).toBe(1)
+    expect(executor.threadCount).toBe(0)
+  })
+
+  it('refuses a task whose thread started and then never answered as an overrun, as before', async () => {
+    const { blockstore, task } = await seeded()
+    const thread = startableThread()
+    const executor = new WorkerExecutor({ nodeId: 'server-7', blockstore, createThread: () => thread, deadlineMs: 40 })
+
+    const pending = executor.execute(task)
+    await settled('the task to be posted', () => thread.posted.length === 1)
+    thread.start()
+    expect(await pending).toStrictEqual({ ok: false, reason: 'execution exceeded 40ms on server-7' })
+    expect(thread.kills).toBe(1)
+  })
+
+  it('counts a thread that answered as started, even one that never reported its start', async () => {
+    // A thread that answers a task has plainly started, so its next task's overrun is the guest's.
+    const { blockstore, task } = await seeded()
+    const thread = startableThread()
+    const executor = new WorkerExecutor({ nodeId: 'server-7', blockstore, createThread: () => thread, deadlineMs: 40 })
+
+    const first = executor.execute(task)
+    await settled('the first task to be posted', () => thread.posted.length === 1)
+    thread.answer({ id: thread.posted[0]!.id, ok: false, reason: 'trapped' })
+    expect(await first).toStrictEqual({ ok: false, reason: 'trapped' })
+
+    expect(await executor.execute(task)).toStrictEqual({ ok: false, reason: 'execution exceeded 40ms on server-7' })
+  })
+})
+
+/**
  * The pool — the owner's ask of 2026-08-28, in his words: *"ограничивать число
  * одновременно исполняемых задач количеством ядер CPU. Ну и выполнять задачи в
  * WebWorkers."*

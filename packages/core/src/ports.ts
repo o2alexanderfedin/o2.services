@@ -200,6 +200,18 @@ export interface ComputeThread {
   post(request: WorkerTaskRequest): void
   onResponse(handler: (response: WorkerTaskResponse) => void): void
   onError(handler: (reason: string) => void): void
+  /**
+   * Called once, when the thread has loaded and can take a task — 47-GAPS B32.
+   *
+   * The deadline counts a thread's start-up, so at the deadline `WorkerExecutor` has to say
+   * whether the guest overran or the thread never started, and only the thread can say
+   * which. A thread entry posts `THREAD_STARTED` (`executor/task-run.ts`) before it can run any guest, so a
+   * guest that spins on a fresh thread is still reported as an overrun.
+   *
+   * Optional, and absence is read as "started when posted to": a thread that cannot report
+   * its start gets the reason every thread got before, which blames nothing new.
+   */
+  onStart?(handler: () => void): void
   kill(): void
 }
 

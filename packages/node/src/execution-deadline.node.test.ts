@@ -1,12 +1,14 @@
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { DEFAULT_TASK_DEADLINE_MS } from '@o2/core'
+import { DEFAULT_TASK_DEADLINE_MS, MemoryBlockstore, WorkerExecutor } from '@o2/core'
+import type { ComputeThread, Task } from '@o2/core'
 import { DEFAULT_RPC_TIMEOUT_MS, RpcEndpoint, encodeRequest, parseResponse } from '@o2/net'
-import { afterEach, beforeEach, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 // Test-only relative import — see the note in packages/net/src/distributed.test.ts.
 import { MODULE_ECHOES_INPUT, MODULE_NEVER_RETURNS } from '../../core/src/executor/fixtures.ts'
 import { FabricNode } from './fabric-node.ts'
+import { workerThread } from './worker-thread.ts'
 
 /**
  * SCHED-06 — a peer's module cannot hold this node's event loop.
@@ -196,4 +198,59 @@ it('SCHED-06 — the task deadline sits inside the RPC budget, so the requestor 
   // A tracked relation rather than a comment, and asserted here because this is the
   // package that can see both constants: `@o2/core` must not depend on `@o2/net`.
   expect(DEFAULT_TASK_DEADLINE_MS).toBeLessThan(DEFAULT_RPC_TIMEOUT_MS)
+})
+
+/**
+ * **47-GAPS B32 — on a real `node:worker_threads` thread, a worker that did not start is
+ * refused by name, and a guest that spins on a cold thread is still an overrun.**
+ *
+ * The first arm holds a real thread's messages, its start report included, past the deadline:
+ * a stand-in for a worker whose start-up is slow. The second is the control the start report
+ * must not break: a looping module on a thread built for it, so the report has to leave the
+ * thread before the guest's synchronous spin takes it.
+ */
+describe('47-GAPS B32 — a worker that did not start, on a real thread', () => {
+  async function seeded(moduleBytes: Uint8Array<ArrayBuffer>): Promise<{ blockstore: MemoryBlockstore; task: Task }> {
+    const blockstore = new MemoryBlockstore()
+    const moduleCid = await blockstore.put(moduleBytes)
+    const inputCid = await blockstore.put(new Uint8Array([0x0a]) as Uint8Array<ArrayBuffer>)
+    return { blockstore, task: { moduleCid, inputCid, partitionIndex: 0, partitionCount: 1 } }
+  }
+
+  /** `workerThread()`, with everything it reports held `delayMs` from its creation. */
+  function slowStartingThread(delayMs: number): () => ComputeThread {
+    return () => {
+      const inner = workerThread()
+      const ready = new Promise<void>((resolve) => setTimeout(resolve, delayMs))
+      return {
+        post: (request) => inner.post(request),
+        onResponse: (handler) => inner.onResponse((response) => void ready.then(() => handler(response))),
+        onError: (handler) => inner.onError(handler),
+        ...(inner.onStart === undefined
+          ? {}
+          : { onStart: (handler: () => void) => inner.onStart?.(() => void ready.then(handler)) }),
+        kill: () => inner.kill(),
+      }
+    }
+  }
+
+  it('refuses a task whose thread did not start before the deadline, with its own reason', async () => {
+    const { blockstore, task } = await seeded(MODULE_ECHOES_INPUT)
+    const executor = new WorkerExecutor({ nodeId: 'node', blockstore, createThread: slowStartingThread(900), deadlineMs: 300 })
+    try {
+      expect(await executor.execute(task)).toStrictEqual({ ok: false, reason: 'worker did not start within 300ms on node' })
+    } finally {
+      executor.terminate()
+    }
+  }, 30_000)
+
+  it('refuses a guest that spins on a cold thread as an overrun', async () => {
+    const { blockstore, task } = await seeded(MODULE_NEVER_RETURNS)
+    const executor = new WorkerExecutor({ nodeId: 'node', blockstore, createThread: workerThread, deadlineMs: 3_000 })
+    try {
+      expect(await executor.execute(task)).toStrictEqual({ ok: false, reason: 'execution exceeded 3000ms on node' })
+    } finally {
+      executor.terminate()
+    }
+  }, 30_000)
 })

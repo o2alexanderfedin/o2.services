@@ -79,7 +79,7 @@ export {
 } from './executor/guest-memory.ts'
 export type { DeclaredMemory, MemoryCapPolicy, MemoryCapVerdict, MemoryRefusal } from './executor/guest-memory.ts'
 // The cross-thread ABI both tiers speak, and the executor that bounds it.
-export { runTask, runTaskAndPost } from './executor/task-run.ts'
+export { isThreadStarted, runTask, runTaskAndPost, THREAD_STARTED } from './executor/task-run.ts'
 export type { WorkerTaskRequest, WorkerTaskResponse } from './executor/task-run.ts'
 export { DEFAULT_TASK_DEADLINE_MS, WorkerExecutor } from './executor/worker-executor.ts'
 export type { WorkerExecutorOptions } from './executor/worker-executor.ts'

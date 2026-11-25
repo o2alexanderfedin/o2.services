@@ -127,6 +127,26 @@ export type WorkerTaskResponse =
  */
 export const MAX_CACHED_REPLAYS = 4
 
+/**
+ * What a thread entry posts once it has loaded and can take a task — 47-GAPS B32.
+ *
+ * Not a {@link WorkerTaskResponse}: it answers no task, so it carries no id, and the thread
+ * adapters (`dom-thread.ts`, `worker-thread.ts`) route it to `ComputeThread.onStart` rather
+ * than to `onResponse`. Posted by the entry right after it starts listening, which is before
+ * it can run any guest: a guest's spin is synchronous and would otherwise hold the report
+ * back, so a looping module on a fresh thread would read as a thread that never started.
+ */
+export const THREAD_STARTED = { o2ThreadStarted: true } as const
+
+/** True for {@link THREAD_STARTED} as it arrives on the calling thread, after a structured clone. */
+export function isThreadStarted(message: unknown): boolean {
+  return (
+    typeof message === 'object' &&
+    message !== null &&
+    (message as { readonly o2ThreadStarted?: unknown }).o2ThreadStarted === true
+  )
+}
+
 /** Replay id → the Module compiled for it. Insertion order is age, which is what eviction reads. */
 const compiledForReplay = new Map<number, WebAssembly.Module>()
 

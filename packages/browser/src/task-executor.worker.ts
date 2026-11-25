@@ -10,7 +10,7 @@
  * import names, so it is where a page looks for them.
  */
 
-import { runTask, runTaskAndPost } from '@o2/core'
+import { runTask, runTaskAndPost, THREAD_STARTED } from '@o2/core'
 import type { WorkerTaskRequest, WorkerTaskResponse } from '@o2/core'
 
 export { runTask }
@@ -34,4 +34,7 @@ if (typeof self !== 'undefined' && typeof (self as { postMessage?: unknown }).po
       self.postMessage(response)
     })
   })
+  // 47-GAPS B32: listening now, and no guest has run, so the page can tell a worker that
+  // never started from a guest that overran. See `THREAD_STARTED`.
+  self.postMessage(THREAD_STARTED)
 }
