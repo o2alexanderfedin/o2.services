@@ -418,6 +418,7 @@ describe('47-GAPS B34 - a stopped tab releases what its start armed', () => {
         (node.libp2p as unknown as { listenerCount(type: string): number }).listenerCount('peer:identify')
       const before = { renewalTimers: live.size, listeners: identifyListeners() }
       expect(before.renewalTimers, 'the renewal is armed before stop').toBeGreaterThan(0)
+      expect(before.listeners, 'the tab holds its arrival listeners before stop').toBeGreaterThan(0)
 
       started.splice(started.indexOf(node), 1)
       await node.stop()

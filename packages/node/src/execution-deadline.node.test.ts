@@ -207,7 +207,7 @@ it('SCHED-06 — the task deadline sits inside the RPC budget, so the requestor 
  * The first arm holds a real thread's messages, its start report included, past the deadline:
  * a stand-in for a worker whose start-up is slow. The second is the control the start report
  * must not break: a looping module on a thread built for it, so the report has to leave the
- * thread before the guest's synchronous spin takes it.
+ * thread before the guest's synchronous spin takes it (read as an order, with no deadline).
  */
 describe('47-GAPS B32 — a worker that did not start, on a real thread', () => {
   async function seeded(moduleBytes: Uint8Array<ArrayBuffer>): Promise<{ blockstore: MemoryBlockstore; task: Task }> {
@@ -244,13 +244,19 @@ describe('47-GAPS B32 — a worker that did not start, on a real thread', () => 
     }
   }, 30_000)
 
-  it('refuses a guest that spins on a cold thread as an overrun', async () => {
-    const { blockstore, task } = await seeded(MODULE_NEVER_RETURNS)
-    const executor = new WorkerExecutor({ nodeId: 'node', blockstore, createThread: workerThread, deadlineMs: 3_000 })
+  it('reports its start on a cold thread whose guest spins', async () => {
+    // No deadline: a cold thread's start-up has no measured bound in this lane, so the claim is
+    // read as an order, not a race against a number. The task is posted the moment the thread
+    // exists, so the guest's `loop br 0` holds the thread from its first task on; the start
+    // report has to have left before that, or it never does.
+    const thread = workerThread()
+    const started = new Promise<true>((resolve) => thread.onStart?.(() => resolve(true)))
     try {
-      expect(await executor.execute(task)).toStrictEqual({ ok: false, reason: 'execution exceeded 3000ms on node' })
+      thread.post({ id: 1, moduleBytes: MODULE_NEVER_RETURNS, inputBytes: new Uint8Array([0x0a]), partitionIndex: 0, partitionCount: 1 })
+      const reported = await Promise.race([started, new Promise<false>((resolve) => setTimeout(() => resolve(false), 20_000))])
+      expect(reported, 'the thread never reported its start while its guest spun').toBe(true)
     } finally {
-      executor.terminate()
+      thread.kill()
     }
   }, 30_000)
 })

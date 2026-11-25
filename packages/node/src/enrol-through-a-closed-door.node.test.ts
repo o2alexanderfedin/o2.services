@@ -1167,6 +1167,8 @@ describe('47-GAPS B34 — a stopped node releases what its start armed', () => {
       const before = { renewalTimers: live.size, joiner: identifyListeners(joiner), door: identifyListeners(door) }
       // The premise: the renewal is armed and the arrival listeners are on.
       expect(before.renewalTimers, 'the renewal is armed before stop').toBeGreaterThan(0)
+      expect(before.joiner, 'the joiner holds its arrival listeners before stop').toBeGreaterThan(0)
+      expect(before.door, 'the door holds its arrival listeners before stop').toBeGreaterThan(0)
 
       await joiner.stop()
       await door.stop()

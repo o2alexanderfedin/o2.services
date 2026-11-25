@@ -6365,8 +6365,10 @@ export const MUTATIONS: readonly Mutation[] = [
     replace: '',
     caughtBy: ['packages/node/src/execution-deadline.node.test.ts'],
     // Observed: `Tests  1 failed | 3 passed (4)`, `+   "reason": "worker did not start within
-    // 3000ms on node"`.
-    signature: 'refuses a guest that spins on a cold thread as an overrun',
+    // 3000ms on node"` on the first control. Re-pointed 2026-11-24 to a control with no
+    // deadline: `Tests  1 failed | 3 passed (4)`, `the thread never reported its start while its
+    // guest spun: expected false to be true`.
+    signature: 'reports its start on a cold thread whose guest spins',
     signatureSource: 'test-title',
     project: 'node',
   },
@@ -6383,10 +6385,12 @@ export const MUTATIONS: readonly Mutation[] = [
     // Observed: `Tests  3 failed`, `expected 'worker did not start within 600ms on …' to match
     // /exceeded \d+ms/`, on each of the three engines. Re-pointed 2026-11-24 (47-GAPS B33): the
     // spin case now starts its worker before the clock, so it would read this plant only by its
-    // own timeout (observed: `Test timed out in 60000ms`); the case below reads it by name:
-    // `Tests  6 failed | 27 passed (33)`, `expected [ 'answer true' ] to strictly equal [
-    // 'started', 'answer true' ]`, on each of the three engines.
-    signature: 'reports its start before its first answer',
+    // own timeout (observed: `Test timed out in 60000ms`). Re-pointed again the same day to the
+    // cold-worker spin control, which holds what the spin case no longer does: observed `the
+    // worker never reported its start while its guest spun: expected false to be true`, and
+    // `expected [ 'answer true' ] to strictly equal [ 'started', 'answer true' ]` beside it, on
+    // each of the three engines.
+    signature: 'reports its start on a cold worker whose guest spins',
     signatureSource: 'test-title',
     project: 'browser',
   },

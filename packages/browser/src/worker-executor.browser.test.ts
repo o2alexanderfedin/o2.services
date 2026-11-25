@@ -400,6 +400,21 @@ describe('47-GAPS B32 - a real Worker reports its start', () => {
       thread.kill()
     }
   }, 60_000)
+
+  it('reports its start on a cold worker whose guest spins', async () => {
+    // The control B33's pre-started spin case no longer holds: a real cold worker, the looping
+    // probe posted the moment it exists, and no deadline (a cold start in this lane measured up
+    // to 8 969 ms). The report has to leave before the guest's `loop br 0` holds the thread.
+    const thread = domThread(() => new TaskExecutorWorker())
+    const started = new Promise<true>((resolve) => thread.onStart?.(() => resolve(true)))
+    try {
+      thread.post({ id: 1, moduleBytes: PROBE_NEVER_RETURNS, inputBytes: CANONICAL_INPUT, partitionIndex: 0, partitionCount: 1 })
+      const reported = await Promise.race([started, new Promise<false>((resolve) => setTimeout(() => resolve(false), 40_000))])
+      expect(reported, 'the worker never reported its start while its guest spun').toBe(true)
+    } finally {
+      thread.kill()
+    }
+  }, 60_000)
 })
 
 describe('CAP-04 - replay in a real Worker', () => {
