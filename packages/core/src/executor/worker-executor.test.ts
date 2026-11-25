@@ -342,6 +342,73 @@ describe('47-GAPS B32 — a thread that did not start is refused by name, not as
 })
 
 /**
+ * **47-GAPS B36 — a task that spent its budget waiting for a thread is not a guest that
+ * overran.**
+ *
+ * `#expire`'s queued arm (a task with no thread at its deadline) is not reachable through
+ * `execute()`: one deadline and FIFO dispatch mean the head always expires first and its
+ * thread's discard drains the tail onto a fresh one. Probed 2026-11-24 with a marker reason on
+ * that branch, three tasks at `maxThreads: 1`, gaps 0/10/25 ms, started and unstarted threads,
+ * plus this whole file: the marker never appeared. What is reachable is that drained tail: it
+ * lands on a thread built at the head's expiry and expires almost at once, its guest never run.
+ * It read `worker did not start within 40ms` before this fix. Its reason now says it waited.
+ */
+describe('47-GAPS B36 — a task that waited in the queue past its deadline is refused by name', () => {
+  function startablePool(): {
+    readonly threads: ReturnType<typeof startableThread>[]
+    create: () => ComputeThread
+  } {
+    const threads: ReturnType<typeof startableThread>[] = []
+    return {
+      threads,
+      create: () => {
+        const thread = startableThread()
+        threads.push(thread)
+        return thread
+      },
+    }
+  }
+
+  it('refuses a queued task whose thread never started as queued, not as an overrun', async () => {
+    const { blockstore, task } = await seeded()
+    const built = startablePool()
+    const executor = new WorkerExecutor({ nodeId: 'server-7', blockstore, maxThreads: 1, createThread: built.create, deadlineMs: 40 })
+
+    // Same tick, so the head takes the only thread and the tail can only queue (see the pool's
+    // queued-budget case below for why this needs no poll).
+    const head = executor.execute(task)
+    const tail = executor.execute(task)
+    await settled('the head on the only thread and the tail queued behind it', () => executor.queued === 1)
+
+    expect(await head).toStrictEqual({ ok: false, reason: 'worker did not start within 40ms on server-7' })
+    expect(await tail).toStrictEqual({ ok: false, reason: 'queued past deadline 40ms on server-7' })
+    // The tail did come off the queue: a second thread exists only once the first was killed.
+    expect(built.threads.length).toBe(2)
+    expect(built.threads[1]?.posted.length).toBe(1)
+    expect(built.threads[1]?.kills).toBe(1)
+  })
+
+  it('still refuses a queued task whose thread started as an overrun', async () => {
+    // The control: once its thread has started, a task that waited ran its guest, and the
+    // deadline counts the wait by design, so its overrun is the guest's.
+    const { blockstore, task } = await seeded()
+    const built = startablePool()
+    const executor = new WorkerExecutor({ nodeId: 'server-7', blockstore, maxThreads: 1, createThread: built.create, deadlineMs: 40 })
+
+    const head = executor.execute(task)
+    await settled('the head to be posted', () => built.threads[0]?.posted.length === 1)
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    const tail = executor.execute(task)
+    await settled('the tail to be queued', () => executor.queued === 1)
+
+    expect(await head).toStrictEqual({ ok: false, reason: 'worker did not start within 40ms on server-7' })
+    await settled('the tail to reach a fresh thread', () => built.threads[1]?.posted.length === 1)
+    built.threads[1]?.start()
+    expect(await tail).toStrictEqual({ ok: false, reason: 'execution exceeded 40ms on server-7' })
+  })
+})
+
+/**
  * The pool — the owner's ask of 2026-08-28, in his words: *"ограничивать число
  * одновременно исполняемых задач количеством ядер CPU. Ну и выполнять задачи в
  * WebWorkers."*

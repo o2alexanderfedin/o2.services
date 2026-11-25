@@ -244,6 +244,21 @@ describe('47-GAPS B32 — a worker that did not start, on a real thread', () => 
     }
   }, 30_000)
 
+  it('refuses a task that waited for the only thread past its deadline as queued (47-GAPS B36)', async () => {
+    // At `maxThreads: 1` the tail queues behind the head; the head's expiry kills its thread and
+    // drains the tail onto a fresh one, which cannot start before the tail's own deadline.
+    const { blockstore, task } = await seeded(MODULE_ECHOES_INPUT)
+    const executor = new WorkerExecutor({ nodeId: 'node', blockstore, maxThreads: 1, createThread: slowStartingThread(900), deadlineMs: 300 })
+    try {
+      const head = executor.execute(task)
+      const tail = executor.execute(task)
+      expect(await head).toStrictEqual({ ok: false, reason: 'worker did not start within 300ms on node' })
+      expect(await tail).toStrictEqual({ ok: false, reason: 'queued past deadline 300ms on node' })
+    } finally {
+      executor.terminate()
+    }
+  }, 30_000)
+
   it('reports its start on a cold thread whose guest spins', async () => {
     // No deadline: a cold thread's start-up has no measured bound in this lane, so the claim is
     // read as an order, not a race against a number. The task is posted the moment the thread

@@ -141,6 +141,8 @@ interface Pending {
   readonly replaying: Replaying | undefined
   /** Guest time of this task's discarded runs, which the final response's figure is added to. */
   discardedMs: number
+  /** 47-GAPS B36: true once this task waited in the queue for a thread. Never reset. */
+  queued: boolean
 }
 
 /**
@@ -427,6 +429,8 @@ export class WorkerExecutor implements Executor {
     const thread = this.#takeThread()
     if (thread === null) {
       this.#queue.push({ id, request })
+      const waiting = this.#pending.get(id)
+      if (waiting !== undefined) waiting.queued = true
       return
     }
     this.#running.set(id, thread)
@@ -481,7 +485,7 @@ export class WorkerExecutor implements Executor {
       // queued task overrun that budget with nothing to report — NET-10's argument
       // applied to time.
       const timer = setTimeout(() => this.#expire(id), this.#deadlineMs)
-      this.#pending.set(id, { resolve, timer, replaying, discardedMs: 0 })
+      this.#pending.set(id, { resolve, timer, replaying, discardedMs: 0, queued: false })
       this.#dispatch(id, request)
     })
   }
@@ -501,20 +505,30 @@ export class WorkerExecutor implements Executor {
    * unchanged: it still starts at submission and still counts the thread's start-up. The
    * thread is still discarded, because the task was already posted to it and killing it is
    * the only way to take that back: kept, it would run work nobody is waiting for.
+   *
+   * **A task that waited in the queue and whose guest never ran (47-GAPS B36)** is refused as
+   * `queued past deadline <n>ms on <node>`: either it never got a thread, or it got one at the
+   * head's expiry and that thread had not started. The first arm is not reachable through
+   * {@link execute} (one deadline, FIFO dispatch: the head always expires first and drains the
+   * queue), and the second is what that drain produces. A task that waited and whose thread
+   * started ran its guest, and still reads `execution exceeded`, since the deadline counts the
+   * wait by design.
    */
   #expire(id: number): void {
-    if (!this.#pending.has(id)) return
+    const waiting = this.#pending.get(id)
+    if (waiting === undefined) return
+    const queuedReason = `queued past deadline ${this.#deadlineMs}ms on ${this.nodeId}`
     // `exec ok:false` at the layer above, never `{kind:'error'}` — `churn.ts` files
     // an error as a NODE condition, and a looping module is a TASK one. Filing it
-    // against the node would let one hostile module condemn a healthy peer. The same
-    // reason serves both arms: a queue that was too long is not a bad node either.
+    // against the node would let one hostile module condemn a healthy peer. A queue that was
+    // too long is not a bad node either, and since 47-GAPS B36 it is not the guest's either.
     const reason = `execution exceeded ${this.#deadlineMs}ms on ${this.nodeId}`
 
     const thread = this.#running.get(id)
     if (thread === undefined) {
       const at = this.#queue.findIndex((entry) => entry.id === id)
       if (at >= 0) this.#queue.splice(at, 1)
-      this.#settle(id, { ok: false, reason })
+      this.#settle(id, { ok: false, reason: queuedReason })
       return
     }
 
@@ -522,7 +536,11 @@ export class WorkerExecutor implements Executor {
     this.#running.delete(id)
     this.#settle(id, {
       ok: false,
-      reason: started ? reason : `worker did not start within ${this.#deadlineMs}ms on ${this.nodeId}`,
+      reason: started
+        ? reason
+        : waiting.queued
+          ? queuedReason
+          : `worker did not start within ${this.#deadlineMs}ms on ${this.nodeId}`,
     })
     this.#discardThread(
       thread,
