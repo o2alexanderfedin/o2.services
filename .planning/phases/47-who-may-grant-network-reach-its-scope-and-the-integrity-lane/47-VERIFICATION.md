@@ -350,6 +350,6 @@ Status moves **`human_needed` -> `passed`**. What remains are environment limits
 
 **Environment limits (not gaps):** (1) the elfconv aot lift on this host (`aot-dispatch`; AOT-04 is not a Phase 47 criterion); (2) the hosted node redeploy (#66), an owner deploy gate outside the tree.
 
-**Digest:** `covered_digest` was recomputed with `gsd-tools query verification.fingerprint` over the same 113 `covered_files`. It moved because `47-GAPS.md`, `mutation-ledger.ts` and `vitest.config.ts` changed above.
+**Digest:** `covered_digest` was recomputed with `gsd-tools query verification.fingerprint` over the same 113 `covered_files`. Of the files changed above, `mutation-ledger.ts` and `vitest.config.ts` are in that set and `47-GAPS.md` is not. Whether the stored digest was fresh before these commits was not read. `gsd-tools query verification.status` reads `passed` afterwards.
 
 _Closure note: 2026-11-25T08:12:37Z, HEAD `9cef1e8d`_
