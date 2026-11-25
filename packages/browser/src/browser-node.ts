@@ -1923,6 +1923,13 @@ export class BrowserNode {
    * first, so an ask still pending settles at once and holds no timer past the stop.
    */
   readonly #relayReask: RelayReask
+  /**
+   * 47-GAPS B34: what `start` armed after it built this node (the record publisher, the
+   * certificate renewal, the peer-arrival sweep and the announcer or relay top-up). Each is on
+   * `undo` too, which runs only when a start fails; {@link stop} runs them, so a stopped node
+   * holds no renewal timer and no `peer:identify` listener. Each release is idempotent.
+   */
+  readonly #armedByStart: (() => void)[] = []
 
   readonly #relayFailures: readonly RelayDialFailure[]
 
@@ -3418,8 +3425,13 @@ export class BrowserNode {
         libp2p.removeEventListener('peer:identify', onIdentify)
       }
     }
+    // 47-GAPS B34: on `undo` for a failed start and on the node for `stop()`.
+    const armed = (release: () => void): void => {
+      undo.push(release)
+      node.#armedByStart.push(release)
+    }
     if (publisher !== null) {
-      undo.push(() => {
+      armed(() => {
         publisher.stop()
       })
       void publisher.start(onPeerArrival).then((outcome) => {
@@ -3438,7 +3450,7 @@ export class BrowserNode {
     // The republish is what makes it visible: a value record outlives the certificate
     // inside it, and the publisher reads through the same holder.
     if (options.enrollment !== undefined) {
-      undo.push(
+      armed(
         startCertificateRenewal({
           holder: certificates,
           renew: async () =>
@@ -3463,7 +3475,7 @@ export class BrowserNode {
       )
     }
 
-    undo.push(
+    armed(
       onPeerArrival(() => {
         void announcer.sweep()
       }),
@@ -3503,7 +3515,7 @@ export class BrowserNode {
       })
     }
     void topUpRelayReservations()
-    undo.push(
+    armed(
       onPeerArrival(() => {
         void topUpRelayReservations()
       }),
@@ -3780,6 +3792,8 @@ export class BrowserNode {
     // 47-GAPS B30, as in `fabric-node.ts`: an ask still pending settles now and none is sent
     // after this point.
     this.#relayReask.stop()
+    // 47-GAPS B34: what the start armed last, released before anything it could reach stops.
+    for (const release of this.#armedByStart.splice(0)) release()
     // APP-01: app endpoints close with the fabric's, and their transports stop before the
     // fabric transport below, so the last transport to leave the shared limits is the fabric's.
     //

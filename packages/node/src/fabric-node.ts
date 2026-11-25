@@ -2031,6 +2031,13 @@ export class FabricNode {
    */
   readonly #relayReask: RelayReask
   /**
+   * 47-GAPS B34: what `start` armed after it built this node (the record publisher, the
+   * certificate renewal, the peer-arrival sweep and the announcer or relay top-up). Each is on
+   * `undo` too, which runs only when a start fails; {@link stop} runs them, so a stopped node
+   * holds no renewal timer and no `peer:identify` listener. Each release is idempotent.
+   */
+  readonly #armedByStart: (() => void)[] = []
+  /**
    * The libp2p datastore this node created in its own directory, or `null` when it has none or
    * was handed one. {@link stop} closes it last (47-GAPS A14): see `FsDatastore.close`.
    */
@@ -3752,8 +3759,13 @@ export class FabricNode {
         libp2p.removeEventListener('peer:identify', onIdentify)
       }
     }
+    // 47-GAPS B34: on `undo` for a failed start and on the node for `stop()`.
+    const armed = (release: () => void): void => {
+      undo.push(release)
+      node.#armedByStart.push(release)
+    }
     if (publisher !== null) {
-      undo.push(() => {
+      armed(() => {
         publisher.stop()
       })
       void publisher.start(onPeerArrival).then((outcome) => {
@@ -3802,13 +3814,13 @@ export class FabricNode {
           ? {}
           : { retryFloorMs: options.renewalRetryFloorMs }),
       })
-      undo.push(stopRenewing)
+      armed(stopRenewing)
     }
 
     const stopSweeping = onPeerArrival(() => {
       void announcer.sweep()
     })
-    undo.push(stopSweeping)
+    armed(stopSweeping)
 
     // NET-05 — the two halves of relay discovery, joined here and nowhere else.
     //
@@ -3859,7 +3871,7 @@ export class FabricNode {
       }
       announceRelayService()
       const stopAnnouncing = onPeerArrival(announceRelayService)
-      undo.push(stopAnnouncing)
+      armed(stopAnnouncing)
     } else {
       const topUp = async (): Promise<void> => {
         await topUpRelays({
@@ -3885,7 +3897,7 @@ export class FabricNode {
       const stopTopUp = onPeerArrival(() => {
         void topUp()
       })
-      undo.push(stopTopUp)
+      armed(stopTopUp)
     }
 
     return node
@@ -4329,6 +4341,8 @@ export class FabricNode {
     // 47-GAPS B30: first, so an ask still pending settles now and holds no timer, and none is
     // sent after this point. Before the transport stops, whose `stop()` clears its queue.
     this.#relayReask.stop()
+    // 47-GAPS B34: what the start armed last, released before anything it could reach stops.
+    for (const release of this.#armedByStart.splice(0)) release()
     await Promise.all(
       [...this.#apps].map(async ([protocol, app]) => {
         if (app.rpc === null) return

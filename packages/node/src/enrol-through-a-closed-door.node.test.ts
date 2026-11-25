@@ -1122,3 +1122,61 @@ describe('47-GAPS B30 — a node stopped while its re-ask is in flight', () => {
     }
   }, 60_000)
 })
+
+/**
+ * **47-GAPS B34 — what `FabricNode.start` arms after its last step, released by `stop()`.**
+ *
+ * `start` pushes the record publisher's stop, the certificate renewal's stop, the peer-arrival
+ * sweep and the announcer or relay top-up onto `undo`, and `undo` runs only when a start fails.
+ * This case reads, after `stop()`, the two things those handles hold: the renewal's timer (by
+ * B30's instrument, the `Timeout`s `certificate-renewal.ts` itself created) and the
+ * `peer:identify` listeners on the node's libp2p. A joiner enrolled through the door holds the
+ * renewal, the publisher, the sweep and the top-up; the door, which relays, holds the sweep and
+ * the announcer.
+ */
+describe('47-GAPS B34 — a stopped node releases what its start armed', () => {
+  it('holds no renewal timer and no peer-arrival listener after stop', async () => {
+    const live = new Set<number>()
+    const hook = createHook({
+      init(asyncId, type) {
+        if (type !== 'Timeout') return
+        const limit = Error.stackTraceLimit
+        Error.stackTraceLimit = 40
+        const stack = new Error().stack ?? ''
+        Error.stackTraceLimit = limit
+        const lines = stack.split('\n')
+        const at = lines.findIndex((line) => line.includes('at setTimeout (node:timers'))
+        if (at >= 0 && (lines[at + 1] ?? '').includes('certificate-renewal.ts')) live.add(asyncId)
+      },
+      destroy(asyncId) {
+        live.delete(asyncId)
+      },
+    })
+    hook.enable()
+    try {
+      const door = await openDoor()
+      const joiner = await start({
+        blockstoreDir: join(workdir, 'b34-joiner'),
+        listen: [],
+        relayAddrs: [wsAddrOf(door)],
+        enrollment: { userPrivateKey: USER_SEED, providerAddr: wsAddrOf(door) },
+      })
+      expect(joiner.certificate).not.toBeNull()
+      const identifyListeners = (node: FabricNode): number =>
+        (node.libp2p as unknown as { listenerCount(type: string): number }).listenerCount('peer:identify')
+      const before = { renewalTimers: live.size, joiner: identifyListeners(joiner), door: identifyListeners(door) }
+      // The premise: the renewal is armed and the arrival listeners are on.
+      expect(before.renewalTimers, 'the renewal is armed before stop').toBeGreaterThan(0)
+
+      await joiner.stop()
+      await door.stop()
+      // A settle far above a macrotask, as in B30.
+      await new Promise((r) => setTimeout(r, 500))
+      const after = { renewalTimers: live.size, joiner: identifyListeners(joiner), door: identifyListeners(door) }
+      process.stdout.write(`[B34] before ${JSON.stringify(before)} after ${JSON.stringify(after)}\n`)
+      expect(after, `before stop ${JSON.stringify(before)}`).toEqual({ renewalTimers: 0, joiner: 0, door: 0 })
+    } finally {
+      hook.disable()
+    }
+  }, 60_000)
+})

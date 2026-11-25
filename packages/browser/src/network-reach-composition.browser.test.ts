@@ -383,6 +383,53 @@ async function startReachTab(options: {
   return node
 }
 
+/**
+ * **47-GAPS B34 — the tab's half: what `BrowserNode.start` armed last, released by `stop()`.**
+ *
+ * A tab started with a certificate and `enrollment` arms the certificate renewal's timer and
+ * three `peer:identify` listeners (the record publisher, the announcer sweep and the relay
+ * top-up), and pushes their releases onto `undo`, which runs only when a start fails. A page
+ * has no `async_hooks`, so the timer globals are wrapped for the length of the case and a timer
+ * is counted when `certificate-renewal.ts` is on the stack that set it.
+ */
+describe('47-GAPS B34 - a stopped tab releases what its start armed', () => {
+  it('holds no renewal timer and no peer-arrival listener after stop', async () => {
+    const realSet = globalThis.setTimeout
+    const realClear = globalThis.clearTimeout
+    const live = new Set<unknown>()
+    const wrappedSet = (handler: (...args: unknown[]) => void, ms?: number, ...args: unknown[]): unknown => {
+      const fromRenewal = (new Error().stack ?? '').includes('certificate-renewal.ts')
+      const id: unknown = realSet(() => {
+        live.delete(id)
+        handler(...args)
+      }, ms)
+      if (fromRenewal) live.add(id)
+      return id
+    }
+    globalThis.setTimeout = wrappedSet as unknown as typeof setTimeout
+    globalThis.clearTimeout = ((id: Parameters<typeof clearTimeout>[0]) => {
+      live.delete(id)
+      realClear(id)
+    }) as typeof clearTimeout
+    try {
+      const node = await startReachTab({ label: 'b34-stop', certificate: true })
+      expect(node.certificate).not.toBeNull()
+      const identifyListeners = (): number =>
+        (node.libp2p as unknown as { listenerCount(type: string): number }).listenerCount('peer:identify')
+      const before = { renewalTimers: live.size, listeners: identifyListeners() }
+      expect(before.renewalTimers, 'the renewal is armed before stop').toBeGreaterThan(0)
+
+      started.splice(started.indexOf(node), 1)
+      await node.stop()
+      const after = { renewalTimers: live.size, listeners: identifyListeners() }
+      expect(after, `before stop ${JSON.stringify(before)}`).toEqual({ renewalTimers: 0, listeners: 0 })
+    } finally {
+      globalThis.setTimeout = realSet
+      globalThis.clearTimeout = realClear
+    }
+  }, 60_000)
+})
+
 describe('CAP-04 - a node offers network reach only when it can', () => {
   it('offers it with reachGrants, verified artifacts and a certificate, and its reach log starts empty', async () => {
     const node = await startReachTab({ label: 'offers', reachGrants: true, certificate: true })
