@@ -1,4 +1,4 @@
-import { MemoryBlockstore, WorkerExecutor } from '@o2/core'
+import { isThreadStarted, MemoryBlockstore, THREAD_STARTED, WorkerExecutor } from '@o2/core'
 import type { FetchStep, GuestFetchRequest } from '@o2/core'
 import { describe, expect, it } from 'vitest'
 // Off the barrel until their first production caller (47-05), so read from source, as
@@ -40,6 +40,45 @@ import TaskExecutorWorker from './task-executor.worker.ts?worker'
  */
 
 const CANONICAL_INPUT = new Uint8Array([0x0a]) as Uint8Array<ArrayBuffer>
+
+/**
+ * **47-GAPS B33 — a real Worker that has already started, for the cases whose subject is a
+ * running guest.**
+ *
+ * A worker's start-up counts against the task deadline, and in the browser lane it is long:
+ * measured 2026-11-24 in one full lane run (load 14 -> 40 on 32 cores), creation to start
+ * report in this file 357-8 969 ms over 11 threads, median 1 111. Under the 600 ms deadline of
+ * the spin case below that read `worker did not start within 600ms on tab` on chromium and
+ * WebKit once 47-GAPS B32 named it, which means the case had been green on a guest that never
+ * ran whenever the worker started late. Widening that deadline would make the case spin for the
+ * whole of it, so instead the worker is started first, outside the clock, and handed over with
+ * its start report replayed to the executor's listeners. Every claim in those cases is unchanged:
+ * the guest, the deadline and the thread are the real ones, and only the start-up left them.
+ */
+async function startedWorker(): Promise<Worker> {
+  const worker = new TaskExecutorWorker()
+  await new Promise<void>((resolve) => {
+    const onMessage = (event: MessageEvent<unknown>): void => {
+      if (!isThreadStarted(event.data)) return
+      worker.removeEventListener('message', onMessage)
+      resolve()
+    }
+    worker.addEventListener('message', onMessage)
+  })
+  const facade = {
+    postMessage: (message: unknown) => {
+      worker.postMessage(message)
+    },
+    addEventListener: (type: string, listener: (event: Event) => void) => {
+      worker.addEventListener(type, listener)
+      if (type === 'message') queueMicrotask(() => listener(new MessageEvent('message', { data: THREAD_STARTED })))
+    },
+    terminate: () => {
+      worker.terminate()
+    },
+  }
+  return facade as unknown as Worker
+}
 
 async function seeded(module: Uint8Array<ArrayBuffer>): Promise<{
   store: MemoryBlockstore
@@ -274,10 +313,12 @@ describe('BROW-04 / SCHED-06 — a runaway guest is killed by the deadline, not 
     // executor built a new one rather than retiring itself.
     const deadlineMs = 600
     const spinning = await seeded(PROBE_NEVER_RETURNS)
+    // 47-GAPS B33: started before the clock, so the 600 ms are the guest's. See `startedWorker`.
+    const warm = await startedWorker()
     const executor = browserWorkerExecutor({
       nodeId: 'tab',
       blockstore: spinning.store,
-      createWorker: () => new TaskExecutorWorker(),
+      createWorker: () => warm,
       deadlineMs,
     })
 
@@ -331,6 +372,32 @@ describe('BROW-04 / SCHED-06 — a runaway guest is killed by the deadline, not 
       expect(next.output).toBe(10)
     } finally {
       executor.terminate()
+    }
+  }, 60_000)
+})
+
+/**
+ * **47-GAPS B32 — a real tab worker reports its start, and before it answers anything.** The
+ * executor reads that report to tell a worker that never started from a guest that overran, so a
+ * worker that did not send it would have every overrun on it read as a start-up that never came.
+ */
+describe('47-GAPS B32 - a real Worker reports its start', () => {
+  it('reports its start before its first answer', async () => {
+    const thread = domThread(() => new TaskExecutorWorker())
+    const seen: string[] = []
+    const answered = new Promise<void>((resolve) => {
+      thread.onResponse((response) => {
+        seen.push(`answer ${String(response.ok)}`)
+        resolve()
+      })
+    })
+    thread.onStart?.(() => seen.push('started'))
+    try {
+      thread.post({ id: 1, moduleBytes: PROBE_EMITS_TEN, inputBytes: CANONICAL_INPUT, partitionIndex: 0, partitionCount: 1 })
+      await answered
+      expect(seen).toStrictEqual(['started', 'answer true'])
+    } finally {
+      thread.kill()
     }
   }, 60_000)
 })
