@@ -1383,7 +1383,14 @@ const NODE_MEASUREMENT = {
    * field move by the same 9 392, so the slack over the listed rows does not change. Still a
    * blend of runs, as the note above says.
    */
-  sumOfFileSpansMs: 2_588_013,
+  /**
+   * **2 588 013 -> 2 597 636 on 2026-11-24 (47-GAPS B32, B34).** Two listed rows retaken by the
+   * module-lifecycle instrument, medians of three solo runs: `execution-deadline.node.test.ts`
+   * 3 359 -> 12 409 (+9 050) and `enrol-through-a-closed-door.node.test.ts` 72 993 -> 73 566
+   * (+573); see their rows. The listed total and this field move by the same 9 623. Still a
+   * blend of runs.
+   */
+  sumOfFileSpansMs: 2_597_636,
   /**
    * What `--reporter=json` alone said the same two runs summed to: 979 703 ms for the
    * `node` project plus **343 313** ms for the eleven `aot` files as the `aot` run's own
@@ -2444,8 +2451,10 @@ const MEASURED_NODE_SPANS: readonly (readonly [string, number])[] = [
   // `TestModule.diagnostic()`), three solo runs back to back, recorded at the median; 73 015,
   // 72 993 and 72 930 ms. 1-minute load 18 to 28 on 32 cores (other processes), `real` 74.07 to
   // 74.21 s at `(user+sys)/real` 0.57. A solo reading, not a lane one: the other rows came from
-  // a whole-project run.
-  ['packages/node/src/enrol-through-a-closed-door.node.test.ts', 72_993],
+  // a whole-project run. Retaken again 2026-11-24 (47-GAPS B34, one case, about 1 s): 72 993 ->
+  // 73 566 ms by the same instrument, three solo runs, 73 621, 73 566 and 73 565; 1-minute load
+  // 14 to 16 on 32 cores, `real` 74.66 to 74.72 s at `(user+sys)/real` 0.57.
+  ['packages/node/src/enrol-through-a-closed-door.node.test.ts', 73_566],
   ['packages/node/src/sovereign-arm.node.test.ts', 61_788],
   ['packages/node/src/enrollment.node.test.ts', 48_300],
   ['packages/node/src/tree-reduce-agents.node.test.ts', 43_318],
@@ -2522,6 +2531,13 @@ const MEASURED_NODE_SPANS: readonly (readonly [string, number])[] = [
   // `(user+sys)/real` about 1.08. Not edited in Phase 47 unless a note above says so; why it is
   // slow was not looked into.
   ['packages/cloudflare/src/worker.test.ts', 12_459],
+  // Retaken 2026-11-24 (47-GAPS B32, two cases on a real thread, about 3.3 s): 3 359 -> 12 409
+  // ms. The old row predates 47-GAPS A23's two-server rewrite of the SCHED-06 case (its 4.5 s
+  // arm and two warm-ups), which was not retaken then. Module-lifecycle instrument (`prepare +
+  // collect + setup + duration` off `TestModule.diagnostic()`), three solo runs back to back,
+  // median; 12 402, 12 409 and 12 435 ms. 1-minute load 16 to 18 on 32 cores, `real` 13.49 to
+  // 13.51 s at `(user+sys)/real` 1.13.
+  ['packages/node/src/execution-deadline.node.test.ts', 12_409],
   ['packages/node/src/provider-expiry.node.test.ts', 11_750],
   ['packages/node/src/bench-process-ladder.node.test.ts', 11_708],
   // Added 2026-11-23 (Phase 47, plan 23, the gate). Unlisted, so it was in `test:unit`, and it read
@@ -2619,7 +2635,6 @@ const MEASURED_NODE_SPANS: readonly (readonly [string, number])[] = [
   // edited in Phase 47 unless a note above says so; why it is slow was not looked into.
   ['packages/node/src/relayed-budget.node.test.ts', 3_532],
   ['packages/node/src/reachability-guard.node.test.ts', 3_483],
-  ['packages/node/src/execution-deadline.node.test.ts', 3_359],
   // Added 2026-09-13 (Phase 33, plan 03). Measured solo, `tests` phase only, on a host its
   // own banner called OVERSUBSCRIBED (load/core 5.60-5.95 against the 4.00 ceiling) —
   // readings clustered 3 233-3 998 ms across three solo runs at different load levels, which
