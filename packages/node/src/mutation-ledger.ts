@@ -6256,7 +6256,9 @@ export const MUTATIONS: readonly Mutation[] = [
     replace: 'const WORKER_START_TOLERANT_DEADLINE_MS = 600\n',
     caughtBy: ['packages/browser/src/network-reach-composition.browser.test.ts'],
     // Observed: `Tests  3 failed | 69 skipped (72)`, `refused: execution exceeded 600ms on
-    // 12D3KooW…: expected false to be true`, on each of the three engines.
+    // 12D3KooW…: expected false to be true`, on each of the three engines. Re-run 2026-11-24
+    // after 47-GAPS B32 named the reason: `Tests  3 failed | 69 passed (72)`, `refused: worker
+    // did not start within 600ms on 12D3KooW…`, caught.
     signature: 'allows for a slow worker start: the deadline counts it, and the file deadline covers it',
     signatureSource: 'test-title',
     project: 'browser',
@@ -6291,8 +6293,9 @@ export const MUTATIONS: readonly Mutation[] = [
       'behind another relay\'s RESERVE is dropped unsettled by the transport\'s stop and holds ' +
       'its 10 s timer past the stop, keeping a Node process alive.',
     file: 'packages/node/src/fabric-node.ts',
-    find: '    this.#relayReask.stop()\n    await Promise.all(',
-    replace: '    await Promise.all(',
+    // Re-anchored 2026-11-24: 47-GAPS B34 put its release loop between these two lines.
+    find: '    this.#relayReask.stop()\n    // 47-GAPS B34: what the start armed last',
+    replace: '    // 47-GAPS B34: what the start armed last',
     caughtBy: ['packages/node/src/enrol-through-a-closed-door.node.test.ts'],
     // Observed: `Tests  1 failed | 7 skipped (8)`, `the stopped node still holds re-ask timers:
     // expected { liveReaskTimers: 1, …(1) } to deeply equal { liveReaskTimers: +0, …(1) }`.
@@ -6380,6 +6383,41 @@ export const MUTATIONS: readonly Mutation[] = [
     // Observed: `Tests  3 failed`, `expected 'worker did not start within 600ms on …' to match
     // /exceeded \d+ms/`, on each of the three engines.
     signature: 'fails a real spinning guest on time and computes again on the replacement thread',
+    signatureSource: 'test-title',
+    project: 'browser',
+  },
+  // 47-GAPS B34: `stop()` releases what `start` armed after it built the node. Each plant
+  // observed by hand 2026-11-24 with the planted text shown, EXIT=1; restored by the surgical
+  // inverse, `cmp` 0.
+  {
+    id: 'B34a',
+    why:
+      '47-GAPS B34: `FabricNode.stop` runs the releases `start` armed last. Without it a stopped ' +
+      'node keeps its certificate renewal timer, which fires later and renews over a stopped ' +
+      'endpoint, and its `peer:identify` listeners.',
+    file: 'packages/node/src/fabric-node.ts',
+    find: '    for (const release of this.#armedByStart.splice(0)) release()\n',
+    replace: '    void this.#armedByStart\n',
+    caughtBy: ['packages/node/src/enrol-through-a-closed-door.node.test.ts'],
+    // Observed: `Tests  1 failed | 8 skipped (9)`, `before stop {"renewalTimers":1,"joiner":3,
+    // "door":2}: expected { Object (renewalTimers, joiner, ...) } to deeply equal`.
+    signature: 'holds no renewal timer and no peer-arrival listener after stop',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
+  {
+    id: 'B34b',
+    why:
+      '47-GAPS B34: `BrowserNode.stop` runs the releases `start` armed last. Without it a stopped ' +
+      'tab keeps its certificate renewal timer and its `peer:identify` listeners.',
+    file: 'packages/browser/src/browser-node.ts',
+    find: '    for (const release of this.#armedByStart.splice(0)) release()\n',
+    replace: '    void this.#armedByStart\n',
+    caughtBy: ['packages/browser/src/network-reach-composition.browser.test.ts'],
+    // Observed: `Tests  3 failed`, `before stop {"renewalTimers":1,"listeners":3}: expected {
+    // renewalTimers: 1, listeners: 3 } to deeply equal { renewalTimers: +0, listeners: +0 }`, on
+    // each of the three engines.
+    signature: 'holds no renewal timer and no peer-arrival listener after stop',
     signatureSource: 'test-title',
     project: 'browser',
   },
