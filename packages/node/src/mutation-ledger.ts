@@ -6381,8 +6381,12 @@ export const MUTATIONS: readonly Mutation[] = [
     replace: '',
     caughtBy: ['packages/browser/src/worker-executor.browser.test.ts'],
     // Observed: `Tests  3 failed`, `expected 'worker did not start within 600ms on …' to match
-    // /exceeded \d+ms/`, on each of the three engines.
-    signature: 'fails a real spinning guest on time and computes again on the replacement thread',
+    // /exceeded \d+ms/`, on each of the three engines. Re-pointed 2026-11-24 (47-GAPS B33): the
+    // spin case now starts its worker before the clock, so it would read this plant only by its
+    // own timeout (observed: `Test timed out in 60000ms`); the case below reads it by name:
+    // `Tests  6 failed | 27 passed (33)`, `expected [ 'answer true' ] to strictly equal [
+    // 'started', 'answer true' ]`, on each of the three engines.
+    signature: 'reports its start before its first answer',
     signatureSource: 'test-title',
     project: 'browser',
   },
@@ -6418,6 +6422,24 @@ export const MUTATIONS: readonly Mutation[] = [
     // renewalTimers: 1, listeners: 3 } to deeply equal { renewalTimers: +0, listeners: +0 }`, on
     // each of the three engines.
     signature: 'holds no renewal timer and no peer-arrival listener after stop',
+    signatureSource: 'test-title',
+    project: 'browser',
+  },
+  // 47-GAPS B33: the spin case's worker started before the deadline's clock. Observed by hand
+  // 2026-11-24 with the planted text shown, EXIT=1; restored by the surgical inverse, `cmp` 0.
+  {
+    id: 'B33a',
+    why:
+      '47-GAPS B33: the spin case hands the executor a worker that has started, with its start ' +
+      'report replayed. Without the replay the executor reads the thread as never started and ' +
+      'the case cannot say whether a spinning guest was killed by the deadline.',
+    file: 'packages/browser/src/worker-executor.browser.test.ts',
+    find: "      if (type === 'message') queueMicrotask(() => listener(new MessageEvent('message', { data: THREAD_STARTED })))\n",
+    replace: '      void THREAD_STARTED\n',
+    caughtBy: ['packages/browser/src/worker-executor.browser.test.ts'],
+    // Observed: `Tests  3 failed | 27 passed (30)`, `expected 'worker did not start within 600ms
+    // on …' to match /exceeded \d+ms/`, on each of the three engines.
+    signature: 'fails a real spinning guest on time and computes again on the replacement thread',
     signatureSource: 'test-title',
     project: 'browser',
   },
