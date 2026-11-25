@@ -174,10 +174,14 @@ describe('stopping is termination, not a request to stop', () => {
     // no flag, no duty cycle and no governor can reach it, because the guest never
     // yields. If this resolves, the thread was killed.
     const { store, moduleCid, inputCid } = await seeded(PROBE_NEVER_RETURNS)
+    // 47-GAPS B35: started before the wait, as B33's spin case is. A cold worker's start-up was
+    // measured at up to 8 969 ms in the lane, so 250 ms on a cold worker often stopped a thread
+    // that had run no guest, and a Stop that kills only threads which have not started passed.
+    const warm = await startedWorker()
     const executor = browserWorkerExecutor({
       nodeId: 'tab',
       blockstore: store,
-      createWorker: () => new TaskExecutorWorker(),
+      createWorker: () => warm,
       // Long, deliberately: this case is about Stop, and a deadline firing first
       // would make it pass for the wrong reason. The deadline has its own case below.
       deadlineMs: 60_000,
@@ -185,7 +189,8 @@ describe('stopping is termination, not a request to stop', () => {
 
     const running = executor.execute({ moduleCid, inputCid, partitionIndex: 0, partitionCount: 1 })
     // Let the worker actually enter the loop before killing it, so this is a
-    // termination mid-execution rather than a race with startup.
+    // termination mid-execution rather than a race with startup. The worker has started, so
+    // the task is posted to a thread that is listening and the guest's spin begins at once.
     await new Promise((resolve) => setTimeout(resolve, 250))
     expect(executor.threadAlive).toBe(true)
 
@@ -204,10 +209,13 @@ describe('stopping is termination, not a request to stop', () => {
     // the assertion below would never run. That it does run is the off-main-thread
     // claim, observed rather than asserted.
     const { store, moduleCid, inputCid } = await seeded(PROBE_NEVER_RETURNS)
+    // 47-GAPS B35: started first, so the 300 ms window is spent while the guest spins rather
+    // than while a cold worker starts. See the case above.
+    const warm = await startedWorker()
     const executor = browserWorkerExecutor({
       nodeId: 'tab',
       blockstore: store,
-      createWorker: () => new TaskExecutorWorker(),
+      createWorker: () => warm,
       // Same reason as above: the subject is the main thread staying responsive, not
       // the deadline, so the deadline is put out of reach of this window.
       deadlineMs: 60_000,
@@ -221,9 +229,20 @@ describe('stopping is termination, not a request to stop', () => {
     await new Promise((resolve) => setTimeout(resolve, 300))
     clearInterval(timer)
     expect(ticks).toBeGreaterThan(5)
+    expect(executor.threadAlive, 'the spinning guest must still hold its thread before Stop').toBe(true)
 
     executor.terminate()
-    await running
+    // 47-GAPS B35: read after Stop too, and bounded, so a Stop that leaves the spinning thread
+    // fails here by name rather than as the framework's timeout.
+    const outcome = await Promise.race([
+      running,
+      new Promise<null>((resolve) => setTimeout(() => resolve(null), 5_000)),
+    ])
+    expect(outcome, 'Stop did not settle the spinning task within 5 s').not.toBeNull()
+    expect(outcome?.ok).toBe(false)
+    if (outcome === null || outcome.ok) return
+    expect(outcome.reason).toBe('executor stopped')
+    expect(executor.threadAlive, 'Stop must take the spinning thread away').toBe(false)
   }, 120_000)
 
   it('really ends the thread, not merely the promise waiting on it', async () => {
