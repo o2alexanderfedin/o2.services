@@ -6497,6 +6497,42 @@ export const MUTATIONS: readonly Mutation[] = [
     signatureSource: 'test-title',
     project: 'node',
   },
+  // 47-GAPS B35: the two Stop cases run on a worker that has started, so the guest spins when
+  // Stop lands. One plant, a Stop that kills only threads which have not started, signed once
+  // per case. Observed by hand 2026-11-24, EXIT=1; restored by the surgical inverse, `cmp` 0.
+  // On the cases before B35 the same plant left `leaves the main thread responsive throughout`
+  // green on all three engines (it asserted nothing after Stop), and the first case caught it
+  // only because its cold worker started inside 250 ms on a quiet host.
+  {
+    id: 'B35a',
+    why:
+      '47-GAPS B35: Stop takes away a thread whose guest is running. Without it the spinning ' +
+      'thread stays live after Stop, which a case on a cold worker cannot see.',
+    file: 'packages/core/src/executor/worker-executor.ts',
+    find: "    for (const thread of [...this.#live]) this.#discardThread(thread, 'executor stopped')\n",
+    replace: "    for (const thread of [...this.#live]) if (!this.#startedThreads.has(thread)) this.#discardThread(thread, 'executor stopped')\n",
+    caughtBy: ['packages/browser/src/worker-executor.browser.test.ts'],
+    // Observed: `Tests  9 failed | 27 passed (36)`, `expected true to be false` on
+    // `threadAlive`, three cases on each of the three engines.
+    signature: 'ends a task that would otherwise never end',
+    signatureSource: 'test-title',
+    project: 'browser',
+  },
+  {
+    id: 'B35b',
+    why:
+      '47-GAPS B35: the same plant, read by the responsiveness case, which now asserts the ' +
+      'outcome and the thread after Stop.',
+    file: 'packages/core/src/executor/worker-executor.ts',
+    find: "    for (const thread of [...this.#live]) this.#discardThread(thread, 'executor stopped')\n",
+    replace: "    for (const thread of [...this.#live]) if (!this.#startedThreads.has(thread)) this.#discardThread(thread, 'executor stopped')\n",
+    caughtBy: ['packages/browser/src/worker-executor.browser.test.ts'],
+    // Observed: `Stop must take the spinning thread away: expected true to be false`, on each
+    // of the three engines.
+    signature: 'leaves the main thread responsive throughout',
+    signatureSource: 'test-title',
+    project: 'browser',
+  },
   // 47-GAPS B23, owner ruling 2026-11-23: the hosted runtime's name and version in the usage
   // telemetry, length-capped, with the disclosure updated. Each plant observed by hand
   // 2026-11-23 with the planted text shown, EXIT=1; restored by the surgical inverse, `cmp` true.
