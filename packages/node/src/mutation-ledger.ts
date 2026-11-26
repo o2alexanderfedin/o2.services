@@ -7213,6 +7213,45 @@ export const MUTATIONS: readonly Mutation[] = [
     signatureSource: 'test-title',
     project: 'node',
   },
+  {
+    id: 'TDW14',
+    why:
+      '47-GAPS B37, 47.2-04, 2026-11-26: attestResults hands a failure back as the very object its inner executor returned, so the failure kind passes through the production signing wrapper and nothing is signed over a failure. Rebuilt from the reason alone, the wrapper drops the kind on every signing node.',
+    file: 'packages/core/src/executor/attesting-executor.ts',
+    find: '      if (!outcome.ok) return outcome\n',
+    replace: '      if (!outcome.ok) return { ok: false, reason: outcome.reason }\n',
+    caughtBy: ['packages/core/src/executor/attesting-executor.test.ts'],
+    // Observed by hand 2026-11-26: EXIT=1, `Tests  1 failed | 9 passed (10), expected { ok: false, …(1) } to be { ok: false, …(2) }`. Restored by the surgical inverse; `cmp` 0.
+    signature: 'returns a failure filed against the node by identity and signs nothing',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
+  {
+    id: 'TDW15',
+    why:
+      '47-GAPS B37, 47.2-04, 2026-11-26: remoteDispatch files only the exact node as kind node (R3). Filed node for any present kind, a failure the executor filed against the task escapes the task classification.',
+    file: 'packages/net/src/churn.ts',
+    find: '      const kind = response.outcome.failure === \'node\' ? \'node\' : \'task\'\n',
+    replace: '      const kind = response.outcome.failure !== undefined ? \'node\' : \'task\'\n',
+    caughtBy: ['packages/net/src/churn.test.ts'],
+    // Observed by hand 2026-11-26: EXIT=1, `Tests  1 failed | 12 passed (13)`. Restored by the surgical inverse; `cmp` 0.
+    signature: 'files an exec failure filed against the task as task',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
+  {
+    id: 'TDW16',
+    why:
+      '47-GAPS B37, 47.2-04 (orchestrator ruling 2026-11-26), 2026-11-26: a guest failure the thread reports carries no failure key, so WorkerExecutor reads it as the task. Set to node there, every trapping module blames the node that ran it.',
+    file: 'packages/core/src/executor/task-run.ts',
+    find: '  if (!outcome.ok) return { id, ok: false, reason: outcome.reason }\n',
+    replace: '  if (!outcome.ok) return { id, ok: false, reason: outcome.reason, failure: \'node\' }\n',
+    caughtBy: ['packages/core/src/executor/task-run.test.ts'],
+    // Observed by hand 2026-11-26: EXIT=1, `Tests  2 failed | 9 passed (11), expected true to be false`. Restored by the surgical inverse; `cmp` 0.
+    signature: 'files a module that does not compile with no failure key, so the caller reads it as the task',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
 ]
 
 /**
