@@ -96,11 +96,16 @@ const ORIGIN = `http://${HOST}:${String(PORT)}`
  */
 const STAGE_DEADLINE_MS = 30_000
 
+/** The demo page's module, imported by URL to reach a test-only export (`funnel-probe`'s form). */
+const MAIN_MODULE = '/packages/browser/demo/main.ts'
+
 interface FunnelReading {
   readonly entered: Record<FunnelStage, number>
   readonly stalledAt: Record<FunnelStage, number>
   readonly population: string
   readonly schemaDigest: string
+  /** 47-GAPS B23: `'name|version'` -> count, one cell per hosted runtime the funnel was told of. */
+  readonly byRuntime: Record<string, number>
 }
 
 let worker: ChildProcess | undefined
@@ -142,11 +147,25 @@ async function readFunnel(): Promise<FunnelReading> {
     }
     return out
   }
+  const runtimes = (value: unknown): Record<string, number> => {
+    if (typeof value !== 'object' || value === null) {
+      throw new Error('/funnel reported a byRuntime that is not an object')
+    }
+    const out: Record<string, number> = {}
+    for (const [label, count] of Object.entries(value as Record<string, unknown>)) {
+      if (typeof count !== 'number') {
+        throw new Error(`/funnel reported byRuntime.${label} as ${JSON.stringify(count)}`)
+      }
+      out[label] = count
+    }
+    return out
+  }
   return {
     entered: counts(body.entered, 'entered'),
     stalledAt: counts(body.stalledAt, 'stalledAt'),
     population: body.population,
     schemaDigest: body.schemaDigest,
+    byRuntime: runtimes('byRuntime' in body ? body.byRuntime : undefined),
   }
 }
 
@@ -449,6 +468,71 @@ describe('RUN-04 criterion 1 — the three stages a single tab cannot reach', ()
       ).toBeGreaterThan(0)
     } finally {
       await Promise.all(contexts.map(async (context) => context.close().catch(() => {})))
+    }
+  }, 300_000)
+})
+
+/**
+ * 47-GAPS B23 limit (3), Phase 47.2 plan 05 — the demo page's runtime line, driven.
+ *
+ * `main.ts`'s `node.hostedRuntimes.observe((provider) => funnel.hostedRuntime(provider))` is the
+ * one production caller of `FunnelReporter.hostedRuntime`, and until this case no spec read it.
+ * The fixture makes the running node record a runtime the way a `hello` would, through the
+ * test-only export `hostedRuntimesOfThisTab` (orchestrator ruling R9 item 4, option A1), and
+ * reads the collector's `byRuntime` cell. Deleting the line turns this red with `byRuntime`
+ * empty: ledger entry TDR1.
+ *
+ * **Last in the file on purpose**: the cases above read exact stage counts, and this page moves
+ * stages too. So this case asserts on `byRuntime` only, which nothing above writes.
+ */
+describe('47-GAPS B23 — the demo page sends each hosted runtime to the funnel', () => {
+  it('records a runtime on the running node and reads exactly its cell over GET /funnel', async () => {
+    const address = `/ip4/${HOST}/tcp/${String(PORT)}/ws/p2p/${workerPeerId}`
+    const page: Page = await browser.newPage()
+    try {
+      await page.goto(
+        `${baseUrl}${PAGE}?relay=${encodeURIComponent(address)}&funnel=${encodeURIComponent(ORIGIN)}`,
+      )
+      await page.waitForFunction(() => typeof window.o2 !== 'undefined', null, { timeout: 60_000 })
+      await page.evaluate(() => {
+        window.o2.grantConsent()
+      })
+      await registerHarnessTab(page)
+      await page.evaluate(
+        async ([relay]) =>
+          window.o2.start({ relayAddrs: [relay as string], blockstoreName: 'o2-funnel-live-b23' }),
+        [address],
+      )
+
+      const started = await readFunnel()
+      expect(started.byRuntime, 'B23: a runtime cell existed before any runtime was recorded').toEqual({})
+
+      // A string expression, not a serialised arrow: Vitest rewrites `import()` inside one.
+      // Inside both 15-character caps and the label alphabet (`funnel-schema.ts`).
+      const recorded = await page.evaluate<boolean>(
+        `import(${JSON.stringify(MAIN_MODULE)}).then((loaded) => {
+          const runtimes = loaded.hostedRuntimesOfThisTab()
+          if (runtimes === null) return false
+          runtimes.record({ name: 'o2-fixture', version: '1.0.0' })
+          return true
+        })`,
+      )
+      expect(recorded, 'B23: hostedRuntimesOfThisTab() answered null on a started page').toBe(true)
+
+      const deadline = Date.now() + STAGE_DEADLINE_MS
+      let last = await readFunnel()
+      while (Date.now() < deadline && Object.keys(last.byRuntime).length === 0) {
+        await sleep(250)
+        last = await readFunnel()
+      }
+      expect(
+        last.byRuntime,
+        'B23 limit (3): the running node recorded a hosted runtime and the funnel never counted ' +
+          "it. The demo page's `node.hostedRuntimes.observe(... funnel.hostedRuntime ...)` line in " +
+          '`api.start` is what sends it; check that line first.',
+      ).toEqual({ 'o2-fixture|1.0.0': 1 })
+    } finally {
+      await page.close().catch(() => {})
     }
   }, 300_000)
 })

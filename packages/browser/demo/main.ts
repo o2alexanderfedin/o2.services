@@ -752,6 +752,23 @@ export function funnelFacts(): { readonly active: boolean; readonly furthest: st
   return { active: funnel.active, furthest: funnel.furthest }
 }
 
+/**
+ * The running node's record of the runtimes it hosts, or `null` before a node runs —
+ * 47-GAPS B23 limit (3), Phase 47.2 (orchestrator ruling R9 item 4, research option A1).
+ *
+ * **Exported here rather than added to `TabApi`**, for {@link funnelFacts}' reason and reached
+ * the same way: a fixture imports the URL the page loaded. `TabApi` is what a visitor's page and
+ * an embedding host are handed, and a test seam belongs on neither.
+ *
+ * **Nothing in this page consumes it.** It exists so the observe line in `api.start`, the one
+ * production caller of `FunnelReporter.hostedRuntime`, is observable: a fixture records a
+ * runtime here the way a `hello` would, and that line is then what sends it to the funnel after
+ * consent. `hello -> record` itself is covered by `host-runtime.browser.test.ts`.
+ */
+export function hostedRuntimesOfThisTab(): BrowserNode['hostedRuntimes'] | null {
+  return node === null ? null : node.hostedRuntimes
+}
+
 /** Set once stage six has been reported, so the poll loop stops asking. */
 let funnelSawFirstTask = false
 /**
