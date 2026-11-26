@@ -3175,3 +3175,26 @@ Plans:
 - [x] `47.1-03-PLAN.md` — the five `lpStream` traps and trailing bytes, each with a watched plant; G1 closed (wave 3)
 - [x] `47.1-04-PLAN.md` — the libp2p family at latest in one bump, the quiet-host gate 5/5 (wave 4)
 - [x] `47.1-05-PLAN.md` — debug note and #64 closed, #66 opened for old-id retirement, NET-16/NET-17 ticked (wave 5)
+
+### Phase 47.2: v2.1 tech-debt closure (INSERTED)
+
+**Goal:** Close the tech debt `.planning/v2.1-MILESTONE-AUDIT.md` (`86f270bb`) recorded, before
+the milestone is completed. Inserted 2026-11-25 by owner instruction: *"and fix the debt"*. Each
+item is fixed and proven with a plant watched red, or it is measured and stays a stated limit with
+the measurement recorded. No item closes by widening what counts as passing.
+**Requirements**: none new. This phase pays debt against CAP-02, APP-02, NET-16 and NET-17; it adds no requirement.
+**Depends on:** Phases 46, 47 and 47.1 (all verified)
+**Success Criteria** (what must be TRUE):
+1. **B23:** a spec drives the demo's `FunnelReporter.hostedRuntime` call (`packages/browser/demo/main.ts`), and a plant on that line turns it red.
+2. **B37:** `ExecutionOutcome` carries a typed failure kind that a classifier reads in place of the reason string. The field is additive, old peers still decode, and it enters no signed or CID'd bytes. `net/remoteDispatch` files `worker did not start` and `queued past deadline` as non-blaming, from the kind. Plants are watched red.
+3. **Unused exports:** each export the audit names either gains a consumer or is no longer exported. The reachability census and the ledger stay green.
+4. **coturn:** a repo script builds coturn into a local, git-ignored prefix with no system install and no sudo, and the e2e TURN specs find it without PATH edits by hand.
+5. **aot-dispatch and M63:** the cause on this host is measured. Either they run green, or the stated limit names the measured cause.
+6. **B21, B31, B38:** each is re-measured red first. A cause found is fixed with a plant. A cause not found stays a stated limit with the new counts.
+7. **libp2p patch family:** moved to latest as one commit, with the 47.1 gate (`transport-bounds` 5 of 5, one version of each family member in `npm ls`, `tsc` 0), or reverted with the measurement recorded.
+8. Lanes node, browser, e2e and agents each run alone, and the mutation ledger is re-observed at the final HEAD.
+**Not in scope, by ruling:** the hosted node redeploy (#66, owner deploy gate); an owner-grant UI (CAP-02, by design, 47-18); a Node-tier funnel sender and the start-report half of B23 (disclosure decisions).
+**Plans:** 0 plans
+
+Plans:
+- [ ] TBD (run /gsd-plan-phase 47.2 to break down)

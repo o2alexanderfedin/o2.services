@@ -471,11 +471,11 @@ last_activity: >-
   conversation -- his ruling was "as soon as we implement this, we continue discussing the next
   step". Full node lane read directly, EXIT=0, 271 files / 3925 cases.
 progress:
-  total_phases: 3
+  total_phases: 4
   completed_phases: 3
   total_plans: 36
   completed_plans: 36
-  percent: 100
+  percent: 75
 ---
 
 <!--
@@ -1194,6 +1194,12 @@ that straggler-dominated distributions have meaningless means.
 ## Accumulated Context
 
 ### Roadmap Evolution
+
+- **Phase 47.2 inserted 2026-11-25** — *v2.1 tech-debt closure*. Owner instruction: "and fix the
+  debt", given when the v2.1 audit (`86f270bb`) read `tech_debt` with no blockers. It runs before
+  `/gsd-complete-milestone v2.1`. `phase.insert` again put the checklist line into the v2.0 list,
+  and it was removed by hand. `state.add-roadmap-evolution` rewrote this whole file down to 21
+  lines; the file was restored from HEAD and this entry written by hand.
 
 - **Phase 47.1 inserted 2026-11-21** — *Length-prefixed framing with our own size bound, then the
   libp2p family at latest* (NET-16, NET-17). Owner ruling: "sticking to limitations of the old lib
