@@ -200,6 +200,8 @@ describe('stopping is termination, not a request to stop', () => {
     expect(outcome.ok).toBe(false)
     if (outcome.ok) return
     expect(outcome.reason).toBe('executor stopped')
+    // 47-GAPS B37: a guest stopped mid-run is neither "ran and failed" nor "never ran".
+    expect('failure' in outcome).toBe(false)
     expect(executor.threadAlive).toBe(false)
     expect(executor.terminated).toBe(true)
   }, 120_000)
@@ -318,9 +320,39 @@ describe('stopping is termination, not a request to stop', () => {
     expect(outcome.ok).toBe(false)
     if (outcome.ok) return
     expect(outcome.reason).toBe('executor stopped')
+    // 47-GAPS B37: a stopped node ran no guest.
+    expect(outcome.failure).toBe('node')
     expect(executor.threadAlive).toBe(false)
     expect(executor.started).toBe(0)
   }, 30_000)
+
+  it('files a task still queued at Stop as the node\'s, and the running one as neither (47-GAPS B37)', async () => {
+    const { store, moduleCid, inputCid } = await seeded(PROBE_NEVER_RETURNS)
+    // Started first, as the cases above: the running task's guest is spinning when Stop lands.
+    const warm = await startedWorker()
+    const executor = browserWorkerExecutor({
+      nodeId: 'tab',
+      blockstore: store,
+      createWorker: () => warm,
+      maxThreads: 1,
+      deadlineMs: 60_000,
+    })
+    const task = { moduleCid, inputCid, partitionIndex: 0, partitionCount: 1 }
+    const running = executor.execute(task)
+    const queued = executor.execute(task)
+    for (let polls = 0; executor.queued !== 1; polls++) {
+      if (polls > 1_000) throw new Error('the second task never queued behind the first')
+      await new Promise((resolve) => setTimeout(resolve, 10))
+    }
+
+    executor.terminate()
+
+    const stopped = await running
+    expect(stopped).toStrictEqual({ ok: false, reason: 'executor stopped' })
+    expect('failure' in stopped).toBe(false)
+    expect(await queued).toStrictEqual({ ok: false, reason: 'executor stopped', failure: 'node' })
+    expect(executor.threadAlive).toBe(false)
+  }, 120_000)
 })
 
 describe('BROW-04 / SCHED-06 — a runaway guest is killed by the deadline, not only by Stop', () => {
@@ -354,6 +386,8 @@ describe('BROW-04 / SCHED-06 — a runaway guest is killed by the deadline, not 
       expect(outcome.ok).toBe(false)
       if (outcome.ok) return
       expect(outcome.reason).toMatch(/exceeded \d+ms/)
+      // 47-GAPS B37: the guest ran and overran, so the failure is the task's.
+      expect(outcome.failure).toBe('task')
       // That the deadline fired at all is already causal: `PROBE_NEVER_RETURNS` is a
       // bare `loop br 0`, so an outcome arriving here at all means the thread was
       // killed, and had the framework budget been what ended it this case would read

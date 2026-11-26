@@ -291,7 +291,12 @@ export class WorkerExecutor implements Executor {
     const discardedMs = this.#pending.get(response.id)?.discardedMs ?? 0
     this.#release(response.id, thread)
     if (!response.ok) {
-      this.#settle(response.id, { ok: false, reason: response.reason })
+      this.#settle(response.id, {
+        ok: false,
+        reason: response.reason,
+        // 47-GAPS B37: the thread ran the guest, and the guest's run is what failed.
+        failure: 'task',
+      })
     } else {
       try {
         this.#settle(response.id, {
@@ -314,6 +319,8 @@ export class WorkerExecutor implements Executor {
         this.#settle(response.id, {
           ok: false,
           reason: `worker output did not decode: ${cause instanceof Error ? cause.message : String(cause)}`,
+          // 47-GAPS B37: the guest ran; the output it returned is what failed.
+          failure: 'task',
         })
       }
     }
@@ -438,7 +445,14 @@ export class WorkerExecutor implements Executor {
   }
 
   async execute(task: Task): Promise<ExecutionOutcome> {
-    if (this.#terminated) return { ok: false, reason: 'executor stopped' }
+    // 47-GAPS B37: a stopped node runs no guest.
+    if (this.#terminated) {
+      return {
+        ok: false,
+        reason: 'executor stopped',
+        failure: 'node',
+      }
+    }
 
     // Looked up once, on this task object. A session opened for an equal task built
     // elsewhere is not found, which is the property `FetchSessions` exists for.
@@ -456,7 +470,13 @@ export class WorkerExecutor implements Executor {
     // Re-checked after the awaits: a stop that lands while blocks are being fetched
     // must not then start a thread. Without this, Stop during a slow IndexedDB read
     // spawns exactly the thread it was pressed to prevent.
-    if (this.#terminated) return { ok: false, reason: 'executor stopped' }
+    if (this.#terminated) {
+      return {
+        ok: false,
+        reason: 'executor stopped',
+        failure: 'node',
+      }
+    }
 
     const id = this.#nextId++
     this.#started += 1
@@ -513,6 +533,10 @@ export class WorkerExecutor implements Executor {
    * queue), and the second is what that drain produces. A task that waited and whose thread
    * started ran its guest, and still reads `execution exceeded`, since the deadline counts the
    * wait by design.
+   *
+   * *(AMENDED 2026-11-26, 47-GAPS B37: the first arm IS reachable through {@link execute} when
+   * the drain cannot build a thread. A factory that throws after a thread's death leaves the
+   * tail queued to its own deadline, and `worker-executor.test.ts` drives it that way.)*
    */
   #expire(id: number): void {
     const waiting = this.#pending.get(id)
@@ -528,7 +552,12 @@ export class WorkerExecutor implements Executor {
     if (thread === undefined) {
       const at = this.#queue.findIndex((entry) => entry.id === id)
       if (at >= 0) this.#queue.splice(at, 1)
-      this.#settle(id, { ok: false, reason: queuedReason })
+      // 47-GAPS B37: it never got a thread, so no guest ran.
+      this.#settle(id, {
+        ok: false,
+        reason: queuedReason,
+        failure: 'node',
+      })
       return
     }
 
@@ -570,8 +599,14 @@ export class WorkerExecutor implements Executor {
     for (const thread of [...this.#live]) this.#discardThread(thread, 'executor stopped')
     this.#idle.length = 0
     this.#running.clear()
+    // What is still pending was queued and never ran (47-GAPS B37). A task that was running
+    // was settled by the discard above, unclassified: its guest was stopped mid-run.
     for (const id of [...this.#pending.keys()]) {
-      this.#settle(id, { ok: false, reason: 'executor stopped' })
+      this.#settle(id, {
+        ok: false,
+        reason: 'executor stopped',
+        failure: 'node',
+      })
     }
   }
 }

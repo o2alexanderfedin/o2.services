@@ -259,6 +259,27 @@ describe('47-GAPS B32 — a worker that did not start, on a real thread', () => 
     }
   }, 30_000)
 
+  it('files a guest that spins on a started thread as an overrun, the task\'s (47-GAPS B37)', async () => {
+    // The thread is started before the executor holds it, and its start is replayed to the
+    // executor, so the 300 ms are the guest's and the outcome is the overrun arm.
+    const { blockstore, task } = await seeded(MODULE_NEVER_RETURNS)
+    const inner = workerThread()
+    await new Promise<void>((resolve) => inner.onStart?.(resolve))
+    const started: ComputeThread = {
+      post: (request) => inner.post(request),
+      onResponse: (handler) => inner.onResponse(handler),
+      onError: (handler) => inner.onError(handler),
+      onStart: (handler) => queueMicrotask(handler),
+      kill: () => inner.kill(),
+    }
+    const executor = new WorkerExecutor({ nodeId: 'node', blockstore, createThread: () => started, deadlineMs: 300 })
+    try {
+      expect(await executor.execute(task)).toStrictEqual({ ok: false, reason: 'execution exceeded 300ms on node', failure: 'task' })
+    } finally {
+      executor.terminate()
+    }
+  }, 30_000)
+
   it('reports its start on a cold thread whose guest spins', async () => {
     // No deadline: a cold thread's start-up has no measured bound in this lane, so the claim is
     // read as an order, not a race against a number. The task is posted the moment the thread

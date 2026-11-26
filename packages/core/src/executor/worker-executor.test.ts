@@ -335,7 +335,7 @@ describe('47-GAPS B32 — a thread that did not start is refused by name, not as
     const first = executor.execute(task)
     await settled('the first task to be posted', () => thread.posted.length === 1)
     thread.answer({ id: thread.posted[0]!.id, ok: false, reason: 'trapped' })
-    expect(await first).toStrictEqual({ ok: false, reason: 'trapped' })
+    expect(await first).toStrictEqual({ ok: false, reason: 'trapped', failure: 'task' })
 
     expect(await executor.execute(task)).toStrictEqual({ ok: false, reason: 'execution exceeded 40ms on server-7', failure: 'task' })
   })
@@ -352,6 +352,8 @@ describe('47-GAPS B32 — a thread that did not start is refused by name, not as
  * plus this whole file: the marker never appeared. What is reachable is that drained tail: it
  * lands on a thread built at the head's expiry and expires almost at once, its guest never run.
  * It read `worker did not start within 40ms` before this fix. Its reason now says it waited.
+ * *(AMENDED 2026-11-26, 47-GAPS B37: the queued arm is reachable when the drain cannot build a
+ * thread; the B37 cases below reach it with a factory that throws after the head's thread dies.)*
  */
 describe('47-GAPS B36 — a task that waited in the queue past its deadline is refused by name', () => {
   function startablePool(): {
@@ -405,6 +407,139 @@ describe('47-GAPS B36 — a task that waited in the queue past its deadline is r
     await settled('the tail to reach a fresh thread', () => built.threads[1]?.posted.length === 1)
     built.threads[1]?.start()
     expect(await tail).toStrictEqual({ ok: false, reason: 'execution exceeded 40ms on server-7', failure: 'task' })
+  })
+})
+
+/**
+ * **47-GAPS B37 — a failure says whose condition ended it, as a kind and never as text.**
+ *
+ * `'task'`: the guest ran and failed, overran, or returned an output that does not decode.
+ * `'node'`: the guest never ran because of this node (a thread that never started, a wait
+ * past the deadline, a stopped node). Every other failure leaves the key out, and these
+ * cases read its absence with `'failure' in outcome`, because `toEqual` would pass on a key
+ * set to `undefined`, which the canonical encoder refuses.
+ */
+describe('47-GAPS B37 — a failure names whose condition ended it', () => {
+  it('files a guest failure the thread reports as the task\'s', async () => {
+    const { blockstore, task } = await seeded()
+    const thread = fakeThread()
+    const executor = new WorkerExecutor({ nodeId: 'server-7', blockstore, createThread: () => thread, deadlineMs: 5_000 })
+
+    const pending = executor.execute(task)
+    await settled('the task to be posted', () => thread.posted.length === 1)
+    thread.answer({ id: thread.posted[0]!.id, ok: false, reason: 'the guest trapped' })
+    expect(await pending).toStrictEqual({ ok: false, reason: 'the guest trapped', failure: 'task' })
+  })
+
+  it('files an output that does not decode as the task\'s', async () => {
+    const { blockstore, task } = await seeded()
+    const thread = fakeThread()
+    const executor = new WorkerExecutor({ nodeId: 'server-7', blockstore, createThread: () => thread, deadlineMs: 5_000 })
+
+    const pending = executor.execute(task)
+    await settled('the task to be posted', () => thread.posted.length === 1)
+    thread.answer({
+      id: thread.posted[0]!.id,
+      ok: true,
+      // A CBOR major type 7 byte no canonical value uses.
+      outputBytes: new Uint8Array([0xff]) as Uint8Array<ArrayBuffer>,
+      fuelUsed: 0,
+      execMs: 0,
+      hostCalls: 0,
+      peakMemoryPages: 0,
+    })
+    const outcome = await pending
+    expect(outcome.ok).toBe(false)
+    if (outcome.ok) return
+    expect(outcome.reason.startsWith('worker output did not decode: ')).toBe(true)
+    expect(outcome.failure).toBe('task')
+  })
+
+  it('files a queued task that never got a thread as the node\'s', async () => {
+    // The no-thread arm of `#expire`: the head's thread dies, the factory cannot build its
+    // replacement, so the tail is still in the queue at its own deadline.
+    const { blockstore, task } = await seeded()
+    const threads: ReturnType<typeof fakeThread>[] = []
+    const executor = new WorkerExecutor({
+      nodeId: 'server-7',
+      blockstore,
+      maxThreads: 1,
+      deadlineMs: 40,
+      createThread: () => {
+        if (threads.length > 0) throw new Error('no thread can be built')
+        const thread = fakeThread()
+        threads.push(thread)
+        return thread
+      },
+    })
+
+    const head = executor.execute(task)
+    const tail = executor.execute(task)
+    await settled('the head on the only thread and the tail queued behind it', () => executor.queued === 1)
+    expect(() => threads[0]!.die('gone')).toThrow('no thread can be built')
+
+    // The thread's death is not classified: it may be the guest's or the node's.
+    const dead = await head
+    expect(dead).toStrictEqual({ ok: false, reason: 'worker error: gone' })
+    expect('failure' in dead).toBe(false)
+    expect(await tail).toStrictEqual({ ok: false, reason: 'queued past deadline 40ms on server-7', failure: 'node' })
+  })
+
+  it('files a task offered to a stopped executor as the node\'s', async () => {
+    const { blockstore, task } = await seeded()
+    const executor = new WorkerExecutor({ nodeId: 'tab', blockstore, createThread: fakeThread, deadlineMs: 5_000 })
+    executor.terminate()
+    expect(await executor.execute(task)).toStrictEqual({ ok: false, reason: 'executor stopped', failure: 'node' })
+    expect(executor.started).toBe(0)
+  })
+
+  it('files a task whose blocks were still being read when Stop landed as the node\'s', async () => {
+    const { task } = await seeded()
+    let open!: () => void
+    const gate = new Promise<void>((resolve) => {
+      open = resolve
+    })
+    class GatedBlockstore extends MemoryBlockstore {
+      override async get(cid: Parameters<MemoryBlockstore['get']>[0]): ReturnType<MemoryBlockstore['get']> {
+        await gate
+        return super.get(cid)
+      }
+    }
+    const blockstore = new GatedBlockstore()
+    await blockstore.put(new Uint8Array([1, 2, 3]) as Uint8Array<ArrayBuffer>)
+    await blockstore.put(new Uint8Array([4, 5, 6]) as Uint8Array<ArrayBuffer>)
+    const executor = new WorkerExecutor({ nodeId: 'tab', blockstore, createThread: fakeThread, deadlineMs: 5_000 })
+
+    const pending = executor.execute(task)
+    executor.terminate()
+    open()
+    expect(await pending).toStrictEqual({ ok: false, reason: 'executor stopped', failure: 'node' })
+    expect(executor.started).toBe(0)
+    expect(executor.threadCount).toBe(0)
+  })
+
+  it('files a queued task at Stop as the node\'s, and leaves the running one unclassified', async () => {
+    const { blockstore, task } = await seeded()
+    const executor = new WorkerExecutor({ nodeId: 'tab', blockstore, maxThreads: 1, createThread: fakeThread, deadlineMs: 5_000 })
+
+    const running = executor.execute(task)
+    const queued = executor.execute(task)
+    await settled('one running and one queued', () => executor.threadCount === 1 && executor.queued === 1)
+    executor.terminate()
+
+    // The running guest was stopped mid-run: neither "ran and failed" nor "never ran".
+    const stopped = await running
+    expect(stopped).toStrictEqual({ ok: false, reason: 'executor stopped' })
+    expect('failure' in stopped).toBe(false)
+    expect(await queued).toStrictEqual({ ok: false, reason: 'executor stopped', failure: 'node' })
+  })
+
+  it('leaves a missing block unclassified', async () => {
+    const { task } = await seeded()
+    const executor = new WorkerExecutor({ nodeId: 'tab', blockstore: new MemoryBlockstore(), createThread: fakeThread })
+    const outcome = await executor.execute(task)
+    expect(outcome).toStrictEqual({ ok: false, reason: `module block missing: ${task.moduleCid.toString()}` })
+    expect('failure' in outcome).toBe(false)
   })
 })
 
