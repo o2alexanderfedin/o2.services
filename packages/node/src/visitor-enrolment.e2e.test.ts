@@ -400,6 +400,39 @@ async function advertised(): Promise<readonly string[]> {
     .map((address) => address.split('/p2p/').at(-1) ?? '')
 }
 
+/**
+ * 47-GAPS B38's capture: what the seed and the tab each hold for the tab, read only when the
+ * seed never advertised it.
+ *
+ * The one recorded red printed the seed's `peerAddrs` and nothing else, so it could not say
+ * whether the tab's reservation was missing on its side, or on the seed's side. This reads
+ * both: the seed's advertised peers, the tab's own `addresses()` (a `circuit` entry is a
+ * reservation the tab holds), the tab's `peers()` (whether it holds a connection to the
+ * seed), and the tail of the seed's stderr. It runs on the failure path only and changes no
+ * predicate and no budget. Every read is caught, so a page or a seed that is gone shows up as
+ * its error text and never replaces the timed-out message.
+ */
+async function seedAndTabHold(tab: Page | undefined): Promise<unknown> {
+  const settle = async <T>(read: () => Promise<T>): Promise<T | string> => {
+    try {
+      return await Promise.race([
+        read(),
+        new Promise<string>((resolve) => setTimeout(() => resolve('(no answer in 5000 ms)'), 5_000)),
+      ])
+    } catch (cause) {
+      return `(threw ${cause instanceof Error ? cause.message : String(cause)})`
+    }
+  }
+  return {
+    seedPeerAddrs: await settle(advertised),
+    seedPeerId: seed?.peerId ?? '(no seed)',
+    tabAddresses:
+      tab === undefined ? '(no page)' : await settle(async () => tab.evaluate(() => window.o2.addresses())),
+    tabPeers: tab === undefined ? '(no page)' : await settle(async () => tab.evaluate(() => window.o2.peers())),
+    seedStderrTail: (seed?.stderr() ?? '').slice(-1500),
+  }
+}
+
 /** Wait until `predicate` holds, naming what actually arrived. */
 async function until(
   predicate: () => boolean | Promise<boolean>,
@@ -969,7 +1002,7 @@ describe.each(ENGINES)('a visitor enrols this tab by clicking, in $name', ({ nam
           async () => (await advertised()).includes(peerId),
           ADMIT_BUDGET_MS,
           `the --admit-issuer seed to advertise the enrolled tab ${peerId}`,
-          advertised,
+          async () => seedAndTabHold(page),
         )
 
         // And the control still holds, in the same run, against the same seed: what
@@ -1458,7 +1491,7 @@ describe('a visitor enrols while the tab is slow, in chromium', () => {
         async () => (await advertised()).includes(peerId),
         ADMIT_BUDGET_MS,
         `the --admit-issuer seed to advertise the enrolled tab ${peerId}`,
-        advertised,
+        async () => seedAndTabHold(tab),
       )
     } finally {
       await page?.close().catch(() => {})
