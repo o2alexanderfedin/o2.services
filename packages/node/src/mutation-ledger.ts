@@ -7252,6 +7252,19 @@ export const MUTATIONS: readonly Mutation[] = [
     signatureSource: 'test-title',
     project: 'node',
   },
+  {
+    id: 'TDR1',
+    why:
+      '47-GAPS B23 limit (3), 47.2-05, 2026-11-26: the demo page is the one production caller of FunnelReporter.hostedRuntime. Without its observe line a runtime the running node hosts is never sent to the funnel, and byRuntime stays empty.',
+    file: 'packages/browser/demo/main.ts',
+    find: '    node.hostedRuntimes.observe((provider) => funnel.hostedRuntime(provider))\n',
+    replace: '',
+    caughtBy: ['packages/node/src/funnel-live.e2e.test.ts'],
+    // Observed by hand 2026-11-26: EXIT=1, `Tests  1 failed | 2 passed (3)`, `expected {} to deeply equal { 'o2-fixture|1.0.0': 1 }`. Restored by the surgical inverse; `cmp` 0.
+    signature: 'records a runtime on the running node and reads exactly its cell over GET /funnel',
+    signatureSource: 'test-title',
+    project: 'e2e',
+  },
 ]
 
 /**
