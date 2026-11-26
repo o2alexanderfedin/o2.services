@@ -182,7 +182,7 @@ export class DhtGateHookMissing extends Error {
 }
 
 /** How often a sweep of the whole routing table may run, at most. Piggybacks on activity. */
-export const DHT_GATE_SWEEP_FLOOR_MS = 1_000
+const DHT_GATE_SWEEP_FLOOR_MS = 1_000
 
 /** Where the re-ask backoff stops doubling: about five minutes, owner ruling 2026-11-23. */
 export const DHT_GATE_RETRY_CAP_MS = 300_000
