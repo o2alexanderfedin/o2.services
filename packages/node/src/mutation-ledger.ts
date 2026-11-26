@@ -7265,6 +7265,87 @@ export const MUTATIONS: readonly Mutation[] = [
     signatureSource: 'test-title',
     project: 'e2e',
   },
+  // 47-GAPS B21, 47.2-06b, orchestrator ruling 2026-11-26 under owner delegation: a re-ask
+  // dropped by the reservation store's clear() is not a refusal. Each plant observed by hand
+  // 2026-11-26, unloaded; restored by the surgical inverse, `cmp` 0.
+  {
+    id: 'TDF1',
+    why:
+      '47-GAPS B21, 47.2-06b, 2026-11-26: a second ask dropped by the store clear() (another relay filled the last slot) goes to `configured`. Without it the dropped ask reads as refused and the door is never asked again, the order seen in 47.2-06 catch-r5.',
+    file: 'packages/libp2p/src/relay-reask.ts',
+    find: '        if (second.name === DROPPED) return configured()\n',
+    replace: '',
+    caughtBy: ['packages/libp2p/src/relay-reask.test.ts'],
+    // Observed by hand 2026-11-26: EXIT=1, `Tests  1 failed | 12 passed (13)`, `expected 'refused' to be 'held-as-configured'`. Restored by the surgical inverse; `cmp` 0.
+    signature: 'asks as configured when the store cleared its queue with the second ask in it',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
+  {
+    id: 'TDF2',
+    why:
+      '47-GAPS B21, 47.2-06b, 2026-11-26: each ask reads the store relay:found-enough-relays event. Without it a dropped ask ends only on its bound, and the unit case (bound 60 s) times out.',
+    file: 'packages/libp2p/src/relay-reask.ts',
+    find: '        resolve({ ok: false, name: DROPPED, message: \'the reservation queue was cleared with the ask in it\' })\n',
+    replace: '        void DROPPED\n',
+    caughtBy: ['packages/libp2p/src/relay-reask.test.ts'],
+    // Observed by hand 2026-11-26: EXIT=1, `Tests  2 failed | 11 passed (13)`, `Error: Test timed out in 5000ms.` (both cleared-queue cases). Restored by the surgical inverse; `cmp` 0.
+    signature: 'asks as configured when the store cleared its queue with the second ask in it',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
+  {
+    id: 'TDF3',
+    why:
+      '47-GAPS B21, 47.2-06b, 2026-11-26: a first ask dropped by the store clear() goes to `configured`, not to a second `discovered` ask that the full store would refuse.',
+    file: 'packages/libp2p/src/relay-reask.ts',
+    find: '        if (first.name === DROPPED) return configured()\n',
+    replace: '',
+    caughtBy: ['packages/libp2p/src/relay-reask.test.ts'],
+    // Observed by hand 2026-11-26: EXIT=1, `Tests  1 failed | 12 passed (13)`, `expected 'held-on-second-ask' to be 'held-as-configured'`. Restored by the surgical inverse; `cmp` 0.
+    signature: 'asks as configured when the store cleared its queue with the first ask in it',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
+  {
+    id: 'TDF4',
+    why:
+      '47-GAPS B21, 47.2-06b, 2026-11-26: the event is ignored when this node holds the relay, because its own job filled the slot. Without the hasReservation check a granted ask is read as dropped.',
+    file: 'packages/libp2p/src/relay-reask.ts',
+    find: '      if (!asker.hasReservation(peerId)) {\n        resolve(',
+    replace: '      if (true) {\n        resolve(',
+    caughtBy: ['packages/libp2p/src/relay-reask.test.ts'],
+    // Observed by hand 2026-11-26: EXIT=1, `Tests  1 failed | 12 passed (13)`, `expected 'refused' to be 'held'`. Restored by the surgical inverse; `cmp` 0.
+    signature: 'reads the event as its own when this node holds the relay that filled the slot',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
+  {
+    id: 'TDF5',
+    why:
+      '47-GAPS B21, 47.2-06b, 2026-11-26: a second ask that ends on its bound got no door answer, so it goes to `configured`. Without it the bound reads as a refusal, as at HEAD before this plan.',
+    file: 'packages/libp2p/src/relay-reask.ts',
+    find: '        if (second.name === BOUND) return configured()\n',
+    replace: '',
+    caughtBy: ['packages/libp2p/src/relay-reask.test.ts'],
+    // Observed by hand 2026-11-26: EXIT=1, `Tests  1 failed | 12 passed (13)`, `expected 'refused' to be 'held-as-configured'`. Restored by the surgical inverse; `cmp` 0.
+    signature: 'asks as configured when the second ask got no answer within its bound',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
+  {
+    id: 'TDF6',
+    why:
+      '47-GAPS B21, 47.2-06b, 2026-11-26: a store without addEventListener leaves RelayReask not ready. Without the check the re-ask runs deaf to the event and a dropped ask is read only on its bound.',
+    file: 'packages/libp2p/src/relay-reask.ts',
+    find: '  if (typeof addEventListener !== \'function\' || typeof removeEventListener !== \'function\') return null\n',
+    replace: '',
+    caughtBy: ['packages/libp2p/src/relay-reask.test.ts'],
+    // Observed by hand 2026-11-26: EXIT=1, `Tests  1 failed | 12 passed (13)`, `expected true to be false` (the deaf store). Restored by the surgical inverse; `cmp` 0.
+    signature: 'says so when no transport was wrapped, or the one wrapped has no reservation store',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
 ]
 
 /**

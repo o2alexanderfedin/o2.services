@@ -13,7 +13,13 @@ import type { ReservationAsker } from './relay-reask.ts'
 
 const RELAY = peerIdFromString('12D3KooWDV6SN9CaqTXKMosNbzWq77KjWmZNaJ9wVMN8rMG4iYow')
 
-type Answer = 'ok' | 'refused' | 'had-enough' | 'never'
+/**
+ * `cleared` is the 47-GAPS B21 ordering: the ask's job waits in the queue, another relay's
+ * reservation fills the last slot, and the store clears the queue (the job is dropped and
+ * never settles) and then dispatches `relay:found-enough-relays`. `own-fill` is this node's own
+ * job filling the slot: the reservation is held before the event, as in the real store.
+ */
+type Answer = 'ok' | 'refused' | 'had-enough' | 'never' | 'cleared' | 'own-fill'
 
 function named(name: string, message: string): Error {
   const error = new Error(message)
@@ -25,23 +31,49 @@ function named(name: string, message: string): Error {
 function scripted(answers: readonly Answer[], held = false, boundMs = 50): {
   readonly reask: RelayReask
   readonly asks: string[]
+  readonly listeners: ReadonlySet<() => void>
 } {
   const asks: string[] = []
   const queue = [...answers]
-  const store: ReservationAsker = {
-    hasReservation: () => held,
+  const listeners = new Set<() => void>()
+  let holds = held
+  const foundEnough = (): void => {
+    for (const listener of [...listeners]) listener()
+  }
+  // The store's own shape, which `RelayReask.wrap` adapts: `addEventListener` and
+  // `removeEventListener` for `relay:found-enough-relays`, as `ReservationStore` has them.
+  const store: Omit<ReservationAsker, 'onFoundEnough'> & {
+    addEventListener: (name: string, listener: () => void) => void
+    removeEventListener: (name: string, listener: () => void) => void
+  } = {
+    hasReservation: () => holds,
+    addEventListener: (name, listener) => {
+      if (name === 'relay:found-enough-relays') listeners.add(listener)
+    },
+    removeEventListener: (name, listener) => {
+      if (name === 'relay:found-enough-relays') listeners.delete(listener)
+    },
     addRelay: async (_peerId, type) => {
       asks.push(type)
       const answer = queue.shift() ?? 'refused'
       if (answer === 'ok') return {}
       if (answer === 'never') return new Promise<never>(() => {})
+      if (answer === 'cleared') {
+        setTimeout(foundEnough, 5)
+        return new Promise<never>(() => {})
+      }
+      if (answer === 'own-fill') {
+        holds = true
+        foundEnough()
+        return {}
+      }
       if (answer === 'had-enough') throw named('HadEnoughRelaysError', 'do not need any more relays')
       throw new Error('reservation failed with status PERMISSION_DENIED')
     },
   }
   const reask = new RelayReask({ boundMs })
   reask.wrap(() => ({ reservationStore: store }))(undefined)
-  return { reask, asks }
+  return { reask, asks, listeners }
 }
 
 describe('RelayReask', () => {
@@ -75,6 +107,35 @@ describe('RelayReask', () => {
     expect(asks).toEqual(['discovered', 'discovered', 'configured'])
   })
 
+  // 47-GAPS B21, 2026-11-26. The bound is a minute, so a case that ends in this case's time
+  // ended because the dropped ask was read from the store's event, not from the timer.
+  it('asks as configured when the store cleared its queue with the second ask in it', async () => {
+    const { reask, asks, listeners } = scripted(['refused', 'cleared', 'ok'], false, 60_000)
+    const startedAt = Date.now()
+    expect((await reask.reask([RELAY]))[0]?.kind).toBe('held-as-configured')
+    expect(asks).toEqual(['discovered', 'discovered', 'configured'])
+    expect(Date.now() - startedAt).toBeLessThan(1_000)
+    expect(listeners.size).toBe(0)
+  })
+
+  it('asks as configured when the store cleared its queue with the first ask in it', async () => {
+    const { reask, asks } = scripted(['cleared', 'ok'], false, 60_000)
+    expect((await reask.reask([RELAY]))[0]?.kind).toBe('held-as-configured')
+    expect(asks).toEqual(['discovered', 'configured'])
+  })
+
+  it('reads the event as its own when this node holds the relay that filled the slot', async () => {
+    const { reask, asks } = scripted(['own-fill'], false, 60_000)
+    expect((await reask.reask([RELAY]))[0]?.kind).toBe('held')
+    expect(asks).toEqual(['discovered'])
+  })
+
+  it('asks as configured when the second ask got no answer within its bound', async () => {
+    const { reask, asks } = scripted(['refused', 'never', 'ok'])
+    expect((await reask.reask([RELAY]))[0]?.kind).toBe('held-as-configured')
+    expect(asks).toEqual(['discovered', 'discovered', 'configured'])
+  })
+
   it('reports a relay that refuses every ask, after two', async () => {
     const { reask, asks } = scripted(['refused', 'refused', 'ok'])
     expect((await reask.reask([RELAY]))[0]).toEqual({
@@ -94,6 +155,11 @@ describe('RelayReask', () => {
     const transport = { name: 'not a relay transport' }
     expect(bare.wrap(() => transport)(undefined)).toBe(transport)
     expect(bare.ready).toBe(false)
+
+    // 47-GAPS B21: without the store's event the dropped ask is read only on the bound again.
+    const deaf = new RelayReask()
+    deaf.wrap(() => ({ reservationStore: { addRelay: async () => ({}), hasReservation: () => false } }))(undefined)
+    expect(deaf.ready).toBe(false)
   })
 
   // 47-GAPS B30. The bound is a minute here, so an ask that settles in this case's time

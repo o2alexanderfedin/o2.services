@@ -15,6 +15,10 @@ import { RelayReask } from '@o2/libp2p'
  * A release that renames `reservationStore`, `addRelay` or `hasReservation` leaves the tab's
  * re-ask inert, and the only other reading of that is a slow-enrolment e2e case. This one is
  * cheap and says which member went.
+ *
+ * 47-GAPS B21, 2026-11-26: the store's `addEventListener` is read too, for
+ * `relay:found-enough-relays`. Without it a re-ask dropped by the store's `clear()` is read
+ * only on its bound, as a refusal, and `ready` is false here.
  */
 describe('RelayReask against the installed circuit relay transport', () => {
   it('holds the transport libp2p builds, and reads its reservation store', async () => {
@@ -27,7 +31,7 @@ describe('RelayReask against the installed circuit relay transport', () => {
       services: { identify: identify() },
     })
     try {
-      expect(reask.ready, 'the wrapped transport exposes no reservationStore.addRelay/hasReservation').toBe(true)
+      expect(reask.ready, 'the wrapped transport exposes no reservationStore.addRelay/hasReservation/addEventListener').toBe(true)
       // A relay nobody is connected to holds no reservation, so the first question is answered
       // without an ask, and the ask that follows fails fast rather than hanging.
       const stranger = peerIdFromString('12D3KooWDV6SN9CaqTXKMosNbzWq77KjWmZNaJ9wVMN8rMG4iYow')

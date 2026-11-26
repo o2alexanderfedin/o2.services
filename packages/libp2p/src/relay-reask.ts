@@ -48,6 +48,32 @@ import type { PeerId } from '@libp2p/interface'
  * 2026-11-23, `dist/src/queue/index.js`). Measured: a re-ask queued behind the provider's
  * reservation did not settle in 90 s.
  *
+ * ## A dropped ask is not a refusal (47-GAPS B21, Phase 47.2, 2026-11-26)
+ *
+ * The paragraph above made the bound the only way a cleared ask ended, and `reask` then read
+ * that bound as final: it fell back to `'configured'` only on `HadEnoughRelaysError`. Seen
+ * 2026-11-26 in one red run of `enrolment-residual.node.test.ts` with libp2p's relay logs on
+ * (47.2-06): the door refused RESERVE 1, the second `'discovered'` ask queued a new door job
+ * behind the provider's, the provider's reservation filled the slot, `have discovered enough
+ * relays` cleared the queue, and the second ask ended on the 10 s bound as `refused`. No
+ * RESERVE reached the door again.
+ *
+ * The store dispatches `relay:found-enough-relays` right after that `clear()`
+ * (`#checkReservationCount`, `dist/src/transport/reservation-store.js`). Each ask now listens
+ * for it. If it fires while the ask is pending and this node holds no reservation on that
+ * relay, the ask was dropped without a door answer: it settles at once as
+ * {@link DROPPED} and goes to `'configured'`, as `HadEnoughRelaysError` does. When this node's
+ * own job filled the slot, `reservations.set` ran before the event, so `hasReservation` is true
+ * and the event is ignored. A second ask that ends on the bound also never got a door answer,
+ * so it goes to `'configured'` too. A door's own answer (`PERMISSION_DENIED`) on the second ask
+ * is still final for the connection, the 47-GAPS B24 rule.
+ *
+ * **A stated limit:** the event says that the queue was cleared, not which job it cleared. With
+ * the default reservation concurrency of 1, the job running at `clear()` is the one that filled
+ * the slot, so a pending door job was a waiting one. With a higher concurrency, a door job
+ * running beside it would be read as dropped, and the `'configured'` ask could reach the door
+ * before that job's answer. Neither tier sets the concurrency.
+ *
  * ## Stopping (47-GAPS B30)
  *
  * The re-ask is not awaited by a node's start, so it can still be running when the node
@@ -64,13 +90,19 @@ import type { PeerId } from '@libp2p/interface'
  *
  * `@libp2p/circuit-relay-v2` exports only the factory, so {@link RelayReask.wrap} wraps it and
  * keeps the instance libp2p builds. The members read, `reservationStore.addRelay` and
- * `hasReservation`, are public on the installed declaration (`dist/src/transport/index.d.ts`,
+ * `hasReservation`, and the store's `addEventListener` for `relay:found-enough-relays`
+ * (2026-11-26), are public on the installed declaration (`dist/src/transport/index.d.ts`,
  * `reservation-store.d.ts`). A release that drops them makes {@link RelayReask.ready} false,
  * and `relay-reask.node.test.ts` fails on that.
  */
 export interface ReservationAsker {
   addRelay: (peerId: PeerId, type: 'discovered' | 'configured') => Promise<unknown>
   hasReservation: (peerId: PeerId) => boolean
+  /**
+   * Call `listener` each time the store has cleared its reservation queue because it holds all
+   * the discovered relays it wants (`relay:found-enough-relays`). Returns the unsubscribe.
+   */
+  onFoundEnough: (listener: () => void) => () => void
 }
 
 /**
@@ -94,15 +126,33 @@ type Asked = { readonly ok: true } | { readonly ok: false; readonly name: string
 /** The transport's answer that it wants no more discovered relays. Not a refusal by a relay. */
 const HAD_ENOUGH = 'HadEnoughRelaysError'
 
+/** What an ask settles to when the store cleared its queue with the ask in it. Not a refusal. */
+const DROPPED = 'ReaskDroppedError'
+
+/** What an ask settles to when {@link REASK_BOUND_MS} ran out. No door answer either. */
+const BOUND = 'ReaskBoundError'
+
 function askerOf(transport: unknown): ReservationAsker | null {
   if (transport === null || typeof transport !== 'object') return null
   const store = (transport as { reservationStore?: unknown }).reservationStore
   if (store === null || typeof store !== 'object') return null
-  const { addRelay, hasReservation } = store as { addRelay?: unknown; hasReservation?: unknown }
+  const { addRelay, hasReservation, addEventListener, removeEventListener } = store as {
+    addRelay?: unknown
+    hasReservation?: unknown
+    addEventListener?: unknown
+    removeEventListener?: unknown
+  }
   if (typeof addRelay !== 'function' || typeof hasReservation !== 'function') return null
+  if (typeof addEventListener !== 'function' || typeof removeEventListener !== 'function') return null
   return {
     addRelay: async (peerId, type) => addRelay.call(store, peerId, type) as Promise<unknown>,
     hasReservation: (peerId) => hasReservation.call(store, peerId) === true,
+    onFoundEnough: (listener) => {
+      addEventListener.call(store, 'relay:found-enough-relays', listener)
+      return () => {
+        removeEventListener.call(store, 'relay:found-enough-relays', listener)
+      }
+    },
   }
 }
 
@@ -120,10 +170,18 @@ async function ask(
   if (stop.aborted) return stopped
   let timer: ReturnType<typeof setTimeout> | undefined
   let onStop: (() => void) | undefined
+  let unsubscribe: (() => void) | undefined
   const bound = new Promise<Asked>((resolve) => {
     timer = setTimeout(() => {
-      resolve({ ok: false, name: 'ReaskBoundError', message: `no answer within ${boundMs}ms` })
+      resolve({ ok: false, name: BOUND, message: `no answer within ${boundMs}ms` })
     }, boundMs)
+    // 47-GAPS B21: the store cleared its queue. If this node holds no reservation on the relay,
+    // the ask was dropped unsettled and will get no door answer.
+    unsubscribe = asker.onFoundEnough(() => {
+      if (!asker.hasReservation(peerId)) {
+        resolve({ ok: false, name: DROPPED, message: 'the reservation queue was cleared with the ask in it' })
+      }
+    })
     // A backstop only, where the host has it: `stop` below is what releases the timer.
     if (typeof timer === 'object' && typeof (timer as { unref?: unknown }).unref === 'function') {
       ;(timer as { unref: () => void }).unref()
@@ -147,6 +205,7 @@ async function ask(
   } finally {
     if (timer !== undefined) clearTimeout(timer)
     if (onStop !== undefined) stop.removeEventListener('abort', onStop)
+    if (unsubscribe !== undefined) unsubscribe()
   }
 }
 
@@ -198,10 +257,13 @@ export class RelayReask {
         if (first.ok) return { relay, kind: 'held' }
         if (first.name === STOPPED) return { relay, kind: 'stopped' }
         if (first.name === HAD_ENOUGH) return configured()
+        if (first.name === DROPPED) return configured()
         const second = await ask(asker, peerId, 'discovered', boundMs, stop)
         if (second.ok) return { relay, kind: 'held-on-second-ask' }
         if (second.name === STOPPED) return { relay, kind: 'stopped' }
         if (second.name === HAD_ENOUGH) return configured()
+        if (second.name === DROPPED) return configured()
+        if (second.name === BOUND) return configured()
         return { relay, kind: 'refused', reason: second.message }
       }),
     )
