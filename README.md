@@ -319,7 +319,8 @@ bash scripts/build-coturn.sh
 It downloads coturn 4.19.2, OpenSSL 4.1.0 and libevent 2.1.13-stable, checks each
 tarball against a pinned SHA-256 before it extracts it (a mismatch stops the script
 and names the file), and builds `turnserver` into `.cache/coturn`, which git
-ignores. It writes nothing outside `.cache/`. A second run exits at once when the
+ignores. Its temporary files stay under `.cache/` too (coturn's configure is edited
+off its hard-coded `/var/tmp`). A second run exits at once when the
 prefix already holds 4.19.2. The specs look in `.cache/coturn/bin` before `PATH`,
 so no `PATH` edit is needed; a host with `turnserver` already on `PATH` (for example
 from `brew install coturn`) keeps working without the script.

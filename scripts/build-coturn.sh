@@ -15,8 +15,10 @@
 #   The digest is the check, not the URL. Never change a digest to match a download.
 # - Builds OpenSSL and libevent as static libraries and coturn against them, all into the prefix.
 #   The `turnserver` it produces links only system libraries (`otool -L` read on macOS).
-# - Uses no sudo and no Homebrew, and writes nothing outside `<repo>/.cache/` (`.cache/` is in
-#   `.gitignore`). It refuses a prefix outside `<repo>/.cache/`.
+# - Uses no sudo and no Homebrew. It installs only into the prefix, keeps its temporary files
+#   under `<repo>/.cache/coturn-build/src/tmp` (TMPDIR, and coturn's configure edited off its
+#   hard-coded /var/tmp), and refuses a prefix outside `<repo>/.cache/` (`.cache/` is in
+#   `.gitignore`).
 # - Leaves only the prefix and the checked tarballs (`.cache/coturn-build/dl`); the extracted
 #   source tree is removed when the script exits.
 # - Re-running it is cheap: if `<prefix>/bin/turnserver --version` already prints 4.19.2, it
@@ -149,6 +151,23 @@ mkdir -p "$SRC"
 tar -xzf "${DL}/${OPENSSL_FILE}" -C "$SRC"
 tar -xzf "${DL}/${LIBEVENT_FILE}" -C "$SRC"
 tar -xzf "${DL}/${COTURN_FILE}" -C "$SRC"
+
+# Temporary files stay under .cache/ too. The compilers and OpenSSL's build honour TMPDIR, and the
+# directory goes with the sources on exit.
+export TMPDIR="${SRC}/tmp"
+mkdir -p "$TMPDIR"
+
+# coturn's configure ignores TMPDIR: it picks /var/tmp (else /tmp) by hand for its probe programs
+# (`Use TMP dir /var/tmp`, read in the 2026-11-26 build log). Its fallback is ".", the source tree,
+# under .cache/. Both tests are turned off in the extracted copy, after the checksum, and the script
+# stops if the text it edits is not there exactly once each.
+COTURN_CONFIGURE="${SRC}/coturn-${COTURN_VERSION}/configure"
+for probe in 'if [ -d /var/tmp ] ; then' 'elif [ -d /tmp ] ; then'; do
+  [ "$(grep -cxF "$probe" "$COTURN_CONFIGURE")" = 1 ] ||
+    die "coturn's configure no longer holds the line '${probe}' exactly once; its temp directory cannot be kept under .cache/"
+done
+sed -i.orig -e 's|^if \[ -d /var/tmp \] ; then$|if false ; then|' \
+  -e 's|^elif \[ -d /tmp \] ; then$|elif false ; then|' "$COTURN_CONFIGURE"
 
 export PKG_CONFIG_PATH="${PREFIX}/lib/pkgconfig"
 export CPPFLAGS="-I${PREFIX}/include"
