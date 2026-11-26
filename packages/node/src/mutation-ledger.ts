@@ -7400,6 +7400,20 @@ export const MUTATIONS: readonly Mutation[] = [
     signatureSource: 'test-title',
     project: 'node',
   },
+  {
+    id: 'TDL1',
+    why:
+      '47.2-08, 2026-11-26: the NET-17 case reads one `@libp2p/utils` across the lock. Every family member the 2026-11-23 patch releases move asks for `@libp2p/utils ^7.4.6`, so a bump that leaves the two exact 7.4.5 pins behind nests a second copy, and two copies of one type vocabulary is the failure CLAUDE.md records for `@libp2p/interface`. The plant puts a nested 7.4.4 entry in the lock.',
+    file: 'package-lock.json',
+    find: '    "node_modules/@libp2p/utils": {\n',
+    replace:
+      '    "node_modules/@libp2p/zz/node_modules/@libp2p/utils": {\n      "version": "7.4.4"\n    },\n    "node_modules/@libp2p/utils": {\n',
+    caughtBy: ['packages/node/src/transport-bounds.node.test.ts'],
+    // Observed by hand 2026-11-26 on the 3.5.1 family: `-t "NET-17"` EXIT=1, `Tests  1 failed | 38 skipped (39)`, `AssertionError: expected [ '7.4.4', '7.4.5' ] to have a length of 1 but got 2` at the utils line. Restored by the surgical inverse; `cmp` 0.
+    signature: 'resolves one @libp2p/interface and one @libp2p/crypto, at 5.2.0 or later, across the whole install',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
 ]
 
 /**

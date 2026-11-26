@@ -1623,8 +1623,12 @@ describe('NET-17 — the gate runs on one js-libp2p family', () => {
     }
     const iface = versionsOf('@libp2p/interface')
     const crypto = versionsOf('@libp2p/crypto')
+    // 47.2-08: every moved family member asks for `@libp2p/utils ^7.4.6`, so a bump that leaves
+    // the exact 7.4.5 pins behind nests a second copy. TDL1 plants one in the lock.
+    const utils = versionsOf('@libp2p/utils')
     expect(iface).toHaveLength(1)
     expect(crypto).toHaveLength(1)
+    expect(utils).toHaveLength(1)
     const [major = 0, minor = 0, patch = 0] = (crypto[0] ?? '0.0.0').split('.').map(Number)
     expect(major * 1e6 + minor * 1e3 + patch).toBeGreaterThanOrEqual(5 * 1e6 + 2 * 1e3)
   })
