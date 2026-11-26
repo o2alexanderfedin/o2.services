@@ -9,13 +9,13 @@
   "dependencies": {
     "@chainsafe/libp2p-noise": "17.0.0",
     "@chainsafe/libp2p-yamux": "8.0.1",
-    "@libp2p/circuit-relay-v2": "4.2.17",
-    "@libp2p/identify": "4.1.18",
-    "@libp2p/kad-dht": "16.4.9",
+    "@libp2p/circuit-relay-v2": "4.2.18",
+    "@libp2p/identify": "4.1.19",
+    "@libp2p/kad-dht": "16.4.10",
     "@libp2p/peer-id": "6.0.18",
-    "@libp2p/ping": "3.1.17",
-    "@libp2p/webrtc": "7.0.2",
-    "@libp2p/websockets": "10.1.25",
+    "@libp2p/ping": "3.1.18",
+    "@libp2p/webrtc": "7.0.3",
+    "@libp2p/websockets": "10.1.26",
     "@multiformats/multiaddr": "13.0.3",
     "@o2/aot": "*",
     "@o2/core": "*",
@@ -23,6 +23,6 @@
     "@o2/libp2p": "*",
     "@o2/net": "*",
     "idb": "8.0.3",
-    "libp2p": "3.5.1"
+    "libp2p": "3.5.2"
   }
 }
