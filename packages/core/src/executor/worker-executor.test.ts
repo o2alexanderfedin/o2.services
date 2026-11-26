@@ -420,7 +420,7 @@ describe('47-GAPS B36 — a task that waited in the queue past its deadline is r
  * set to `undefined`, which the canonical encoder refuses.
  */
 describe('47-GAPS B37 — a failure names whose condition ended it', () => {
-  it('files a guest failure the thread reports as the task\'s', async () => {
+  it('files a guest failure the thread reports against the task', async () => {
     const { blockstore, task } = await seeded()
     const thread = fakeThread()
     const executor = new WorkerExecutor({ nodeId: 'server-7', blockstore, createThread: () => thread, deadlineMs: 5_000 })
@@ -431,7 +431,7 @@ describe('47-GAPS B37 — a failure names whose condition ended it', () => {
     expect(await pending).toStrictEqual({ ok: false, reason: 'the guest trapped', failure: 'task' })
   })
 
-  it('files an output that does not decode as the task\'s', async () => {
+  it('files an output that does not decode against the task', async () => {
     const { blockstore, task } = await seeded()
     const thread = fakeThread()
     const executor = new WorkerExecutor({ nodeId: 'server-7', blockstore, createThread: () => thread, deadlineMs: 5_000 })
@@ -455,7 +455,7 @@ describe('47-GAPS B37 — a failure names whose condition ended it', () => {
     expect(outcome.failure).toBe('task')
   })
 
-  it('files a queued task that never got a thread as the node\'s', async () => {
+  it('files a queued task that never got a thread against the node', async () => {
     // The no-thread arm of `#expire`: the head's thread dies, the factory cannot build its
     // replacement, so the tail is still in the queue at its own deadline.
     const { blockstore, task } = await seeded()
@@ -485,7 +485,7 @@ describe('47-GAPS B37 — a failure names whose condition ended it', () => {
     expect(await tail).toStrictEqual({ ok: false, reason: 'queued past deadline 40ms on server-7', failure: 'node' })
   })
 
-  it('files a task offered to a stopped executor as the node\'s', async () => {
+  it('files a task offered to a stopped executor against the node', async () => {
     const { blockstore, task } = await seeded()
     const executor = new WorkerExecutor({ nodeId: 'tab', blockstore, createThread: fakeThread, deadlineMs: 5_000 })
     executor.terminate()
@@ -493,7 +493,7 @@ describe('47-GAPS B37 — a failure names whose condition ended it', () => {
     expect(executor.started).toBe(0)
   })
 
-  it('files a task whose blocks were still being read when Stop landed as the node\'s', async () => {
+  it('files a task whose blocks were still being read when Stop landed against the node', async () => {
     const { task } = await seeded()
     let open!: () => void
     const gate = new Promise<void>((resolve) => {
@@ -518,7 +518,7 @@ describe('47-GAPS B37 — a failure names whose condition ended it', () => {
     expect(executor.threadCount).toBe(0)
   })
 
-  it('files a queued task at Stop as the node\'s, and leaves the running one unclassified', async () => {
+  it('files a queued task at Stop against the node, and leaves the running one unclassified', async () => {
     const { blockstore, task } = await seeded()
     const executor = new WorkerExecutor({ nodeId: 'tab', blockstore, maxThreads: 1, createThread: fakeThread, deadlineMs: 5_000 })
 

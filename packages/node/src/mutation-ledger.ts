@@ -6923,6 +6923,126 @@ export const MUTATIONS: readonly Mutation[] = [
     signatureSource: 'test-title',
     project: 'node',
   },
+  // 47-GAPS B37, 47.2-03: the failure kind WorkerExecutor sets on each site the plan's table
+  // classifies (TDK1-TDK8), and one site it leaves absent (TDK9). Each plant swaps the kind
+  // for the other value; run alone, sequentially, on a host with other projects' jobs.
+  {
+    id: 'TDK1',
+    why:
+      '47-GAPS B37, 47.2-03, 2026-11-26: a guest failure the thread reports is filed as the task\'s. Swapped to \'node\', a module that traps reads as the node\'s fault and escapes the kind a classifier holds against the task.',
+    file: 'packages/core/src/executor/worker-executor.ts',
+    find: 'the guest\'s run is what failed.\n        failure: \'task\',\n',
+    replace: 'the guest\'s run is what failed.\n        failure: \'node\',\n',
+    caughtBy: ['packages/core/src/executor/worker-executor.test.ts'],
+    // Observed by hand 2026-11-26: EXIT=1, `Tests  2 failed | 40 passed (42)`, `-   "failure": "task"` / `+   "failure": "node"` on the B37 case and on the B32 answered-thread case. Restored by the surgical inverse; `cmp` 0.
+    signature: 'files a guest failure the thread reports against the task',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
+  {
+    id: 'TDK2',
+    why:
+      '47-GAPS B37, 47.2-03, 2026-11-26: an output that does not decode is filed as the task\'s: the guest ran and its output is what failed. Swapped to \'node\', a guest returning garbage blames the node that ran it.',
+    file: 'packages/core/src/executor/worker-executor.ts',
+    find: 'the output it returned is what failed.\n          failure: \'task\',\n',
+    replace: 'the output it returned is what failed.\n          failure: \'node\',\n',
+    caughtBy: ['packages/core/src/executor/worker-executor.test.ts'],
+    // Observed by hand 2026-11-26: EXIT=1, `Tests  1 failed | 41 passed (42)`, `expected 'node' to be 'task'`. Restored by the surgical inverse; `cmp` 0.
+    signature: 'files an output that does not decode against the task',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
+  {
+    id: 'TDK3',
+    why:
+      '47-GAPS B37, 47.2-03, 2026-11-26: the started half of the #expire ternary: a guest that overran on a started thread is the task\'s. Swapped to \'node\', a looping module reads as a node condition, the misfiling the overrun reason was written to prevent.',
+    file: 'packages/core/src/executor/worker-executor.ts',
+    find: '      failure: started ? \'task\' : \'node\',\n',
+    replace: '      failure: started ? \'node\' : \'node\',\n',
+    caughtBy: ['packages/core/src/executor/worker-executor.test.ts', 'packages/node/src/execution-deadline.node.test.ts'],
+    // Observed by hand 2026-11-26: EXIT=1, `Tests  6 failed | 36 passed (42)`, `-   "failure": "task"` / `+   "failure": "node"`, including the real-thread case in execution-deadline. On the browser lane the same plant read `Tests  3 failed | 36 passed (39)`, `expected 'node' to be 'task'` on the spin case, on each of the three engines. Restored by the surgical inverse; `cmp` 0.
+    signature: 'refuses a task whose thread started and then never answered as an overrun, as before',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
+  {
+    id: 'TDK4',
+    why:
+      '47-GAPS B37, 47.2-03, 2026-11-26: the not-started half of the same ternary: a thread that never started ran no guest, waited or not (B32, B36). Swapped to \'task\', a slow start-up or a long queue blames the module.',
+    file: 'packages/core/src/executor/worker-executor.ts',
+    find: '      failure: started ? \'task\' : \'node\',\n',
+    replace: '      failure: started ? \'task\' : \'task\',\n',
+    caughtBy: ['packages/core/src/executor/worker-executor.test.ts', 'packages/node/src/execution-deadline.node.test.ts'],
+    // Observed by hand 2026-11-26: EXIT=1, `Tests  5 failed | 37 passed (42)`, `-   "failure": "node"` / `+   "failure": "task"`, on the unit B32 and B36 cases and both real-thread cases. Restored by the surgical inverse; `cmp` 0.
+    signature: 'refuses a task whose thread never said it started, with its own reason',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
+  {
+    id: 'TDK5',
+    why:
+      '47-GAPS B37, 47.2-03, 2026-11-26: the no-thread queued arm of #expire: a task that never got a thread ran no guest. Swapped to \'task\', a node that cannot build a thread blames the module that waited.',
+    file: 'packages/core/src/executor/worker-executor.ts',
+    find: '        reason: queuedReason,\n        failure: \'node\',\n',
+    replace: '        reason: queuedReason,\n        failure: \'task\',\n',
+    caughtBy: ['packages/core/src/executor/worker-executor.test.ts'],
+    // Observed by hand 2026-11-26: EXIT=1, `Tests  1 failed | 41 passed (42)`, `-   "failure": "node"` / `+   "failure": "task"`. Restored by the surgical inverse; `cmp` 0.
+    signature: 'files a queued task that never got a thread against the node',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
+  {
+    id: 'TDK6',
+    why:
+      '47-GAPS B37, 47.2-03, 2026-11-26: execute on a stopped executor, the first return: a stopped node runs no guest. Swapped to \'task\', a visitor\'s Stop blames every module offered after it.',
+    file: 'packages/core/src/executor/worker-executor.ts',
+    find: 'a stopped node runs no guest.\n    if (this.#terminated) {\n      return {\n        ok: false,\n        reason: \'executor stopped\',\n        failure: \'node\',\n',
+    replace: 'a stopped node runs no guest.\n    if (this.#terminated) {\n      return {\n        ok: false,\n        reason: \'executor stopped\',\n        failure: \'task\',\n',
+    caughtBy: ['packages/core/src/executor/worker-executor.test.ts'],
+    // Observed by hand 2026-11-26: EXIT=1, `Tests  1 failed | 41 passed (42)`, `-   "failure": "node"` / `+   "failure": "task"`. On the browser lane `Tests  3 failed | 36 passed (39)`, `expected 'task' to be 'node'` on `refuses further work once stopped, and stays stopped`, on each of the three engines. Restored by the surgical inverse; `cmp` 0.
+    signature: 'files a task offered to a stopped executor against the node',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
+  {
+    id: 'TDK7',
+    why:
+      '47-GAPS B37, 47.2-03, 2026-11-26: terminate() settles what is still pending, the tasks that were queued and never ran, as the node\'s. Swapped to \'task\', Stop blames the modules it kept from running.',
+    file: 'packages/core/src/executor/worker-executor.ts',
+    find: '        reason: \'executor stopped\',\n        failure: \'node\',\n      })\n    }\n',
+    replace: '        reason: \'executor stopped\',\n        failure: \'task\',\n      })\n    }\n',
+    caughtBy: ['packages/core/src/executor/worker-executor.test.ts'],
+    // Observed by hand 2026-11-26: EXIT=1, `Tests  1 failed | 41 passed (42)`, `-   "failure": "node"` / `+   "failure": "task"`. On the browser lane `Tests  3 failed | 36 passed (39)` on the B37 queued-at-Stop case, on each of the three engines. Restored by the surgical inverse; `cmp` 0.
+    signature: 'files a queued task at Stop against the node, and leaves the running one unclassified',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
+  {
+    id: 'TDK8',
+    why:
+      '47-GAPS B37, 47.2-03, 2026-11-26: execute\'s second stopped return, after the block reads: Stop landed while the blocks were read, and no guest ran. Swapped to \'task\', a Stop during a slow read blames the module.',
+    file: 'packages/core/src/executor/worker-executor.ts',
+    find: 'it was pressed to prevent.\n    if (this.#terminated) {\n      return {\n        ok: false,\n        reason: \'executor stopped\',\n        failure: \'node\',\n',
+    replace: 'it was pressed to prevent.\n    if (this.#terminated) {\n      return {\n        ok: false,\n        reason: \'executor stopped\',\n        failure: \'task\',\n',
+    caughtBy: ['packages/core/src/executor/worker-executor.test.ts'],
+    // Observed by hand 2026-11-26: EXIT=1, `Tests  1 failed | 41 passed (42)`, `-   "failure": "node"` / `+   "failure": "task"`. Restored by the surgical inverse; `cmp` 0.
+    signature: 'files a task whose blocks were still being read when Stop landed against the node',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
+  {
+    id: 'TDK9',
+    why:
+      '47-GAPS B37, 47.2-03, 2026-11-26: a task settled by #discardThread (a thread\'s onError, or a guest running at Stop) carries no kind: the table classifies neither. A kind set there would file a dead thread or a stopped guest as the node\'s with no ruling behind it.',
+    file: 'packages/core/src/executor/worker-executor.ts',
+    find: '      this.#running.delete(id)\n      this.#settle(id, { ok: false, reason })\n',
+    replace: '      this.#running.delete(id)\n      this.#settle(id, { ok: false, reason, failure: \'node\' })\n',
+    caughtBy: ['packages/core/src/executor/worker-executor.test.ts'],
+    // Observed by hand 2026-11-26: EXIT=1, `Tests  2 failed | 40 passed (42)`, `+   "failure": "node"` on the onError head and on the task running at Stop. On the browser lane `Tests  6 failed | 33 passed (39)`, `expected true to be false` on `'failure' in outcome`, two cases on each of the three engines. Restored by the surgical inverse; `cmp` 0.
+    signature: 'files a queued task at Stop against the node, and leaves the running one unclassified',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
 ]
 
 /**
