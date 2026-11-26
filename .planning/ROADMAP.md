@@ -3194,7 +3194,15 @@ the measurement recorded. No item closes by widening what counts as passing.
 7. **libp2p patch family:** moved to latest as one commit, with the 47.1 gate (`transport-bounds` 5 of 5, one version of each family member in `npm ls`, `tsc` 0), or reverted with the measurement recorded.
 8. Lanes node, browser, e2e and agents each run alone, and the mutation ledger is re-observed at the final HEAD.
 **Not in scope, by ruling:** the hosted node redeploy (#66, owner deploy gate); an owner-grant UI (CAP-02, by design, 47-18); a Node-tier funnel sender and the start-report half of B23 (disclosure decisions).
-**Plans:** 0 plans
+**Plans:** 9 plans
 
 Plans:
-- [ ] TBD (run /gsd-plan-phase 47.2 to break down)
+- [ ] `47.2-01-PLAN.md` — measure B21 (two arms, under load), B31, B38 and the aot cause at HEAD, before any change (wave 1)
+- [ ] `47.2-02-PLAN.md` — coturn build script into an ignored .cache prefix; the harness looks there first; TDC1-2 (wave 2)
+- [ ] `47.2-03-PLAN.md` — B37 core: ExecutionFailureKind, set at the WorkerExecutor sites on both tiers; TDK* (wave 3)
+- [ ] `47.2-04-PLAN.md` — B37 wire: exec/commit codecs, remoteDispatch reads the kind, back-compat; B37 closed; TDW* (wave 4)
+- [ ] `47.2-05-PLAN.md` — B23: funnel-live drives the demo's hostedRuntime line; TDR1 (wave 5)
+- [ ] `47.2-06-PLAN.md` — B21, B31, B38 rows from 01's counts: closed or stated limits; halt on recurrence (wave 6)
+- [ ] `47.2-07-PLAN.md` — unused exports: drop only what nothing consumes; measured list (wave 7)
+- [ ] `47.2-08-PLAN.md` — libp2p family to latest in one commit, after a human legitimacy check; revert on red; TDL1 (wave 8)
+- [ ] `47.2-09-PLAN.md` — phase gate: ledger at final HEAD, four lanes alone, counts, gap rows, audit, stack text (wave 9)
