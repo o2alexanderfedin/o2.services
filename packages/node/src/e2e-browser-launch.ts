@@ -1,9 +1,10 @@
 import { spawn } from 'node:child_process'
 import type { ChildProcess } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
-import { readdirSync, rmSync } from 'node:fs'
+import { existsSync, readdirSync, rmSync } from 'node:fs'
 import { createServer } from 'node:net'
 import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 /**
  * How the e2e fixtures launch a browser, and the one Chromium flag they all pass.
  *
@@ -298,6 +299,19 @@ export interface CoturnHarness {
   stop(): void
 }
 
+/** The repository root, from this module's own location (`packages/node/src/`). */
+const ROOT = fileURLToPath(new URL('../../..', import.meta.url))
+
+/**
+ * The `turnserver` command `startCoturn` spawns: the repo prefix's binary when
+ * `scripts/build-coturn.sh` has built one into `<root>/.cache/coturn`, and the bare name
+ * otherwise, so PATH decides and a host with coturn on PATH keeps working. 47.1 G3(a), 47.2-02.
+ */
+export function turnserverCommand(root: string): string {
+  const built = join(root, '.cache', 'coturn', 'bin', 'turnserver')
+  return existsSync(built) ? built : 'turnserver'
+}
+
 /** The line coturn prints once its UDP listener is up. Matched rather than slept on. */
 const READY_PATTERN = /listener opened on/i
 
@@ -313,7 +327,7 @@ export async function startCoturn(options: { readonly port?: number } = {}): Pro
   const realm = 'o2.invalid'
 
   const child: ChildProcess = spawn(
-    'turnserver',
+    turnserverCommand(ROOT),
     [
       // Loopback only, both legs. This is the fence, not a preference.
       '--listening-ip=127.0.0.1',
