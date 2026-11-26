@@ -300,19 +300,23 @@ export class RpcEndpoint {
     return late.length
   }
 
-  /** Send one reply frame, as {@link #sendReply} does, and never throw. */
+  /** Send one reply frame, and once more as {@link #sendAgain} rules, and never throw. */
   async #sendQuietly(to: string, frame: Uint8Array<ArrayBuffer>): Promise<void> {
     if (this.#closed) return
     try {
-      await this.#sendReply(to, frame)
-    } catch {
-      // As in `#receive`: throwing here would surface in the transport's delivery path.
+      await this.#transport.send(to, frame)
+    } catch (cause) {
+      try {
+        await this.#sendAgain(to, frame, cause)
+      } catch {
+        // As in `#receive`: throwing here would surface in the transport's delivery path.
+      }
     }
   }
 
   /**
-   * 47.2-GAPS G10 - send a reply frame, and send it once more when the first send failed for
-   * any reason but this node's own refusal.
+   * 47.2-GAPS G10 - after a reply frame's first send failed with `cause`, send it once more,
+   * unless the failure was this node's own refusal.
    *
    * The requester cannot learn that a reply was lost: `Transport` is a datagram port, so the
    * reply travels on a stream this node opens, and the requester holds only a pending entry
@@ -329,16 +333,19 @@ export class RpcEndpoint {
    *
    * Two sends at most, so a requester that is gone costs one more send, bounded by the
    * transport's own send timeout.
+   *
+   * **Only the second send is here; each caller makes the first one itself.** The first
+   * version wrapped both sends in one async method, which put one more promise hop between a
+   * successful send and `afterSent` in `#receive`. On a transport that delivers inside `send`
+   * the requester then read its reply before this node released the sovereign hold the reply
+   * was scanned against: `sovereign-egress.test.ts` was red 3 of 6, deterministically, at
+   * `a766aa88` (47.2-GAPS G12). A successful first send now settles exactly as it did before
+   * G10.
    */
-  async #sendReply(to: string, frame: Uint8Array<ArrayBuffer>): Promise<void> {
-    try {
-      await this.#transport.send(to, frame)
-      return
-    } catch (cause) {
-      if (cause instanceof SendRefused) throw cause
-      if (cause instanceof Error && cause.name === 'EgressRefusal') throw cause
-      if (this.#closed) throw cause
-    }
+  async #sendAgain(to: string, frame: Uint8Array<ArrayBuffer>, cause: unknown): Promise<void> {
+    if (cause instanceof SendRefused) throw cause
+    if (cause instanceof Error && cause.name === 'EgressRefusal') throw cause
+    if (this.#closed) throw cause
     await this.#transport.send(to, frame)
   }
 
@@ -455,14 +462,19 @@ export class RpcEndpoint {
       answering.sending = true
       const frame = this.#encodeReply(id, reply)
       try {
-        await this.#sendReply(from, frame)
-      } catch {
-        // Sent twice and failed twice, or refused by this node (G10): the requester will
-        // time out. Nothing useful to do here — and throwing
-        // would surface inside the transport's delivery path. This `catch` covers
-        // `transport.send` alone: `Transport.send` is declared to return a promise
-        // but nothing forbids a synchronous throw, so it stays a `try`/`catch` rather
-        // than a `.catch()`, which would see only the rejection.
+        // The first send directly, not through a helper: see `#sendAgain` (G12).
+        await this.#transport.send(from, frame)
+      } catch (cause) {
+        try {
+          await this.#sendAgain(from, frame, cause)
+        } catch {
+          // Sent twice and failed twice, or refused by this node (G10): the requester will
+          // time out. Nothing useful to do here — and throwing
+          // would surface inside the transport's delivery path. These `catch`es cover
+          // `transport.send` alone: `Transport.send` is declared to return a promise
+          // but nothing forbids a synchronous throw, so it stays a `try`/`catch` rather
+          // than a `.catch()`, which would see only the rejection.
+        }
       }
     } finally {
       this.#answering.delete(answering)
