@@ -87,6 +87,7 @@ import type {
   EnrollmentRefusal,
   EnrollmentRequest,
   EnrollmentResult,
+  ExecutionFailureKind,
   ExecutionOutcome,
   Freshness,
   NameDelegation,
@@ -1862,7 +1863,13 @@ export function encodeResponse(response: AgentResponse): CanonicalValue {
             peakMemoryPages: response.outcome.peakMemoryPages,
             attestation: attestationToValue(response.outcome.attestation),
           }
-        : { kind: 'exec', ok: false, reason: response.outcome.reason }
+        : {
+            kind: 'exec',
+            ok: false,
+            reason: response.outcome.reason,
+            // 47-GAPS B37: on the wire only when the outcome has one, never as `undefined`.
+            ...(response.outcome.failure === undefined ? {} : { failure: response.outcome.failure }),
+          }
   }
 }
 
@@ -1901,6 +1908,20 @@ function parseGuestCount(value: CanonicalValue | undefined): number | null {
   if (value === undefined) return 0
   if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0) return null
   return value
+}
+
+/**
+ * The `failure` of an `exec` or `commit` failure frame (47-GAPS B37), or `undefined` for none.
+ *
+ * **Absent reads as absent**, on `parseExecMs`'s reasoning: a peer on a build from before the
+ * field answers without it, and its frame reads exactly as it did then. **Unrecognised reads as
+ * absent too, and is never refused**, the disposition `offer`'s `standing` takes: a value a
+ * later build adds must not cost an old requestor the reason it came with. **Never read as
+ * `'node'` unless the frame says exactly that**: `'node'` blames nobody, and garbage must not
+ * buy it. The value is self-reported and unverified, like `execMs`.
+ */
+function parseFailureKind(value: CanonicalValue | undefined): ExecutionFailureKind | undefined {
+  return value === 'task' || value === 'node' ? value : undefined
 }
 
 export function parseResponse(body: CanonicalValue): AgentResponse | null {
@@ -2110,9 +2131,14 @@ export function parseResponse(body: CanonicalValue): AgentResponse | null {
       }
       if (record['ok'] !== false) return null
       const reason = record['reason']
+      const failure = parseFailureKind(record['failure'])
       return {
         kind: 'exec',
-        outcome: { ok: false, reason: typeof reason === 'string' ? reason : 'unspecified' },
+        outcome: {
+          ok: false,
+          reason: typeof reason === 'string' ? reason : 'unspecified',
+          ...(failure === undefined ? {} : { failure }),
+        },
       }
     }
     default:

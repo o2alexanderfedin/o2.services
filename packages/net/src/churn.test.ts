@@ -1,5 +1,5 @@
-import { MemoryBlockstore, MemoryNetwork, SendRefused, canonicalCid } from '@o2/core'
-import type { CanonicalValue, ExecutionOutcome, Executor, Task, Transport } from '@o2/core'
+import { MemoryBlockstore, MemoryNetwork, SendRefused, WorkerExecutor, canonicalCid } from '@o2/core'
+import type { CanonicalValue, ComputeThread, ExecutionOutcome, Executor, Task, Transport } from '@o2/core'
 import { CID } from 'multiformats/cid'
 import { describe, expect, it } from 'vitest'
 import { EgressRefusal, RpcEndpoint, remoteDispatch, serveAgent } from './index.ts'
@@ -290,6 +290,106 @@ describe('CHURN-01 — an accepted dispatch names its result by its content addr
     } finally {
       requestorRpc.close()
       for (const rpc of serving) rpc.close()
+    }
+  })
+})
+
+/**
+ * 47-GAPS B37, 47.2-04 — `remoteDispatch` files a failed `exec` from the typed key.
+ *
+ * A failure the executing node files against itself (`failure: 'node'`) is a node condition:
+ * the same task on another node is expected to succeed. Before B37 the only carrier was the
+ * reason text, so `worker did not start` and `queued past deadline` were filed as `task`.
+ * The kind is read from the key and never from the reason.
+ */
+describe('47-GAPS B37 — remoteDispatch files an exec failure by its typed kind', () => {
+  const shard: ShardWork = { shardId: 's0', label: 'public' }
+
+  /** Serve `executor` as `server` over a fresh in-process fabric and dispatch one task to it. */
+  const dispatchTo = async (executor: Executor, task: Task): Promise<DispatchOutcome> => {
+    const network = new MemoryNetwork()
+    const serverRpc = new RpcEndpoint(network.connect('server'), { timeoutMs: 2_000 })
+    serveAgent({
+      paused: 'never-pauses',
+      rpc: serverRpc,
+      executor,
+      blockstore: new MemoryBlockstore(),
+      egress: 'holds-no-registrations',
+      authorize: 'serves-unauthenticated',
+      index: 'serves-no-records',
+      enroll: 'issues-no-certificates',
+      capacity: 'accepts-every-offer',
+      ledger: 'keeps-no-ledger',
+      reservations: 'relays-for-nobody',
+      onDispatch: 'reports-no-dispatch',
+      attest: 'signs-nothing',
+    })
+    const requestorRpc = new RpcEndpoint(network.connect('requestor'), { timeoutMs: 2_000 })
+    try {
+      return await remoteDispatch({ rpc: requestorRpc, blockstore: new MemoryBlockstore(), taskFor: () => task })(
+        shard,
+        'server',
+      )
+    } finally {
+      requestorRpc.close()
+      serverRpc.close()
+    }
+  }
+
+  const anyTask: Task = {
+    moduleCid: CID.parse('bafkqaaa'),
+    inputCid: CID.parse('bafkqaaa'),
+    partitionIndex: 0,
+    partitionCount: 1,
+    label: 'public',
+  }
+
+  it('files an exec failure the executing node filed against itself as node, with its reason unchanged', async () => {
+    const executor: Executor = {
+      nodeId: 'server',
+      execute: async () => ({ ok: false, reason: 'x', failure: 'node' }),
+    }
+    expect(await dispatchTo(executor, anyTask)).toStrictEqual({ ok: false, kind: 'node', reason: 'x' })
+  })
+
+  it('files an exec failure filed against the task as task', async () => {
+    const executor: Executor = {
+      nodeId: 'server',
+      execute: async () => ({ ok: false, reason: 'x', failure: 'task' }),
+    }
+    expect(await dispatchTo(executor, anyTask)).toStrictEqual({ ok: false, kind: 'task', reason: 'x' })
+  })
+
+  it('files a worker that did not start as node, from the executor through the agent to remoteDispatch', async () => {
+    // No stub between the executor and the classifier: a real `WorkerExecutor`, served by
+    // `serveAgent`, dispatched by `remoteDispatch`. A 'node' kind lost at any layer turns this red.
+    // The module and input blocks are seeded, so the failure is not `module block missing`.
+    const blockstore = new MemoryBlockstore()
+    const moduleCid = await blockstore.put(new Uint8Array([1, 2, 3]) as Uint8Array<ArrayBuffer>)
+    const inputCid = await blockstore.put(new Uint8Array([4, 5, 6]) as Uint8Array<ArrayBuffer>)
+
+    /** A thread that takes the post, never reports its start and never answers. */
+    const neverStarting = (): ComputeThread => ({
+      post: () => {},
+      onResponse: () => {},
+      onError: () => {},
+      onStart: () => {},
+      kill: () => {},
+    })
+    const executor = new WorkerExecutor({
+      nodeId: 'server',
+      blockstore,
+      createThread: neverStarting,
+      deadlineMs: 40,
+    })
+    try {
+      const outcome = await dispatchTo(executor, { ...anyTask, moduleCid, inputCid })
+      expect(outcome.ok).toBe(false)
+      if (outcome.ok) return
+      expect(outcome.kind).toBe('node')
+      expect(outcome.reason.startsWith('worker did not start within 40ms')).toBe(true)
+    } finally {
+      executor.terminate()
     }
   })
 })

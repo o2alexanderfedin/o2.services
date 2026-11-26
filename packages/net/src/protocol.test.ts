@@ -1082,3 +1082,31 @@ describe('CAP-04 - a reach-grants file is decoded by the wire\'s own delegation 
     for (const [failure, part] of lines) expect(describeReachGrantsFileFailure(failure)).toContain(part)
   })
 })
+
+/**
+ * 47-GAPS B37, 47.2-04 — an `exec` failure says whose condition ended it, as a typed key.
+ *
+ * `ExecutionOutcome`'s failure arm carries an optional `failure: 'task' | 'node'` since
+ * 47.2-03. These cases read the key across the codec. The decode rule follows the `standing`
+ * precedent above: `'task'` and `'node'` are read, and anything else, or no key, reads as
+ * absent. It is never refused (a later value must not cost an old requestor the reason) and
+ * never read as `'node'` (garbage must not buy a verdict that blames nobody).
+ */
+describe('47-GAPS B37 — an exec failure carries its failure kind over the wire', () => {
+  it('round-trips an exec failure filed against the node', () => {
+    const response = { kind: 'exec', outcome: { ok: false, reason: 'r', failure: 'node' } } as const
+    expect(parseResponse(encodeResponse(response))).toStrictEqual(response)
+  })
+
+  it('round-trips an exec failure filed against the task', () => {
+    const response = { kind: 'exec', outcome: { ok: false, reason: 'r', failure: 'task' } } as const
+    expect(parseResponse(encodeResponse(response))).toStrictEqual(response)
+  })
+
+  it('encodes no failure key for an exec failure that has none, and decodes none', () => {
+    const response = { kind: 'exec', outcome: { ok: false, reason: 'r' } } as const
+    const encoded = encodeResponse(response) as Record<string, CanonicalValue>
+    expect('failure' in encoded).toBe(false)
+    expect(parseResponse(encoded)).toStrictEqual(response)
+  })
+})
