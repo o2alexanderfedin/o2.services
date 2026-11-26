@@ -7346,6 +7346,34 @@ export const MUTATIONS: readonly Mutation[] = [
     signatureSource: 'test-title',
     project: 'node',
   },
+  // 47.2-06c (47.2-GAPS G7, G8), 2026-11-26: spec-side fixes. Each plant observed by hand,
+  // restored by the surgical inverse, `cmp` 0.
+  {
+    id: 'TDG1',
+    why:
+      '47.2-GAPS G7, 47.2-06c, 2026-11-26: the residual case waits for the door decision that read the outsider certificate, not for its first one. Without it the wait returns on the out-of-budget refusal from before the outsider served records, and the wrong-issuer assertion reads that text, the red seen in the lane at 16e1d898.',
+    file: 'packages/node/src/enrolment-residual.node.test.ts',
+    find: '  return decision !== undefined && !OUT_OF_BUDGET.some((pattern) => pattern.test(decision.reason))\n',
+    replace: '  return decision !== undefined\n',
+    caughtBy: ['packages/node/src/enrolment-residual.node.test.ts'],
+    // Observed by hand 2026-11-26: EXIT=1, `Tests  1 failed | 4 skipped (5)`, `expected '12D3KooWAnCx5Lgr2no5JDP7iTJhbucYV4qbj…' to contain 'which is not a pinned provider'`. Restored by the surgical inverse; `cmp` 0.
+    signature: 'reads the wrong-issuer reason from the decision that read the certificate, when the first one was out of budget',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
+  {
+    id: 'TDG2',
+    why:
+      '47.2-GAPS G8, 47.2-06c, 2026-11-26: the B26 provider holds its rpc until the gate refused, not for a fixed time and not at the dial. Released at once, the joiner answers the gate before its deadline, the first RESERVE is not refused, and the case reads a premise it does not have.',
+    file: 'packages/node/src/enrol-through-a-closed-door.node.test.ts',
+    find: '    const hold = await holdingRpc(provider, () => relay.admissionDecisions.some((d) => !d.admitted))\n',
+    replace: '    const hold = await holdingRpc(provider, () => true)\n',
+    caughtBy: ['packages/node/src/enrol-through-a-closed-door.node.test.ts'],
+    // Observed by hand 2026-11-26: EXIT=1, `Tests  1 failed | 8 skipped (9)`, `AssertionError: expected null not to be null` (nothing was held). Restored by the surgical inverse; `cmp` 0.
+    signature: 'reserves the joiner on the gated relay once it holds a certificate',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
 ]
 
 /**

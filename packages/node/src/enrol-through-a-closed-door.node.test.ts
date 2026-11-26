@@ -1,15 +1,13 @@
 import { mkdtemp, rm } from 'node:fs/promises'
-import { connect as connectNet, createServer as createNetServer } from 'node:net'
-import type { Socket } from 'node:net'
 import { createHook } from 'node:async_hooks'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import type { ConnectionGater, PeerId } from '@libp2p/interface'
+import type { ConnectionGater, PeerId, StreamHandler, StreamHandlerOptions } from '@libp2p/interface'
 import { peerIdFromString } from '@libp2p/peer-id'
 import { verifyCertificate } from '@o2/core'
 import type { PublicKeyHex } from '@o2/core'
-import { O2_RPC_PROTOCOL, SEED_BYTES, nodeKeyForPeerId } from '@o2/libp2p'
+import { O2_RPC_PROTOCOL, O2_RPC_PROTOCOL_V1, SEED_BYTES, nodeKeyForPeerId } from '@o2/libp2p'
 import { encodeRequest, parseResponse } from '@o2/net'
 import { FabricNode, RELAY_ADMISSION_DEADLINE_MS } from './fabric-node.ts'
 import type { FabricNodeOptions } from './fabric-node.ts'
@@ -871,51 +869,68 @@ describe('AUTH-04 — the two questions the gate’s revocation story rests on',
  * a certificate and is never reserved on the relay it was configured with.
  *
  * The slowness is made from the fixture side, with no change to the node: the provider is a
- * separate node reached through a TCP hop that holds the joiner's first connection past the
- * deadline. A separate provider is required, because a provider that is also the relay is
- * already connected when enrolment dials it, and nothing could be held.
+ * separate node whose fabric rpc handler holds every inbound stream until the gate has refused
+ * the joiner's first RESERVE, so the joiner's enrolment request is answered only after that.
+ *
+ * **Held at the provider's rpc handler and released on the gate's refusal (47.2-GAPS G8,
+ * 2026-11-26).** The hold was a TCP hop in front of the provider that kept the joiner's first
+ * connection for a fixed 4.5 s, between two clocks the spec does not own: the gate's 3.5 s
+ * deadline, which stretches under load (3.57-4.94 s in 47.2-06c's logged runs, 3.7-6.0 s in
+ * 47.2-06's), and libp2p's 6 s per-address dial ceiling (`ADDRESS_DIAL_TIMEOUT`), which the
+ * hold plus the WebSocket, Noise and yamux upgrade had to fit under. Logged red `g8/pre/r7`:
+ * the gate refused at 4.2 s, the hop let go at 4.5 s, and the upgrade did not finish by 6 s, so
+ * the enrolment dial aborted (`provider unreachable … The operation was aborted due to
+ * timeout`). A hop released on the refusal instead still failed the same way once in 20
+ * (`g8/fixed/r20`): the RESERVE went out 0.7 s after the dial and the gate took 4.4 s, so the
+ * refusal came 5.55 s into the dial. Held after the connection is up, no dial clock runs: the
+ * held request is bounded only by the joiner's 20 s `rpcTimeoutMs`. And because the joiner
+ * cannot serve `records` before it holds a certificate, it cannot answer the gate before the
+ * gate refuses.
  */
 describe('47-GAPS B26 — a joiner whose enrolment outlasted the relay admission deadline', () => {
-  /** Past the 3.5 s deadline, and under libp2p's 6 s per-address dial ceiling. */
-  const HOLD_MS = 4_500
-
-  /** Forward 127.0.0.1:<port> to `upstreamPort`, holding the first connection `HOLD_MS`. */
-  async function holdingHop(upstreamPort: number): Promise<{
-    readonly port: number
+  /**
+   * Hold every inbound fabric rpc stream on `node` until `released()`, then hand it to the
+   * handler `FabricNode` registered. Reaches into libp2p's registrar the way {@link gaterOf}
+   * reaches into its gater; `handle(..., { force: true })` is libp2p's own replace path.
+   */
+  async function holdingRpc(node: FabricNode, released: () => boolean): Promise<{
     readonly heldMs: () => number | null
-    readonly close: () => Promise<void>
+    readonly close: () => void
   }> {
-    let connections = 0
+    const registrar = (node.libp2p as unknown as {
+      readonly components?: { readonly registrar?: { getHandler(protocol: string): { handler: StreamHandler; options: StreamHandlerOptions } } }
+    }).components?.registrar
+    if (registrar === undefined) throw new Error('libp2p no longer exposes components.registrar')
+    let open = false
+    let heldFrom: number | null = null
     let heldMs: number | null = null
-    const sockets = new Set<Socket>()
-    const server = createNetServer((client) => {
-      sockets.add(client)
-      client.pause()
-      connections += 1
-      const first = connections === 1
-      const openedAt = Date.now()
-      const forward = (): void => {
-        if (first) heldMs = Date.now() - openedAt
-        const upstream = connectNet(upstreamPort, '127.0.0.1')
-        sockets.add(upstream)
-        upstream.on('error', () => client.destroy())
-        client.on('error', () => upstream.destroy())
-        client.pipe(upstream)
-        upstream.pipe(client)
-        client.resume()
-      }
-      if (first) setTimeout(forward, HOLD_MS)
-      else forward()
-    })
-    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()))
-    const address = server.address()
-    if (address === null || typeof address === 'string') throw new Error('the hop has no port')
+    const waiting: (() => void)[] = []
+    const poll = setInterval(() => {
+      if (!released()) return
+      clearInterval(poll)
+      open = true
+      if (heldFrom !== null) heldMs = Date.now() - heldFrom
+      for (const go of waiting.splice(0)) go()
+    }, 20)
+    for (const protocol of [O2_RPC_PROTOCOL, O2_RPC_PROTOCOL_V1]) {
+      const { handler, options } = registrar.getHandler(protocol)
+      await node.libp2p.handle(
+        protocol,
+        async (stream, connection) => {
+          if (!open) {
+            heldFrom ??= Date.now()
+            await new Promise<void>((resolve) => waiting.push(resolve))
+          }
+          await handler(stream, connection)
+        },
+        { ...options, force: true },
+      )
+    }
     return {
-      port: address.port,
       heldMs: () => heldMs,
-      close: async () => {
-        for (const socket of sockets) socket.destroy()
-        await new Promise<void>((resolve) => server.close(() => resolve()))
+      close: () => {
+        clearInterval(poll)
+        for (const go of waiting.splice(0)) go()
       },
     }
   }
@@ -930,10 +945,8 @@ describe('47-GAPS B26 — a joiner whose enrolment outlasted the relay admission
       relayAdmission: new Set<PublicKeyHex>([issuer as PublicKeyHex]),
     })
     const relayAddr = wsAddrOf(relay)
-    const providerAddr = wsAddrOf(provider)
-    const port = /\/tcp\/(\d+)\/ws\//.exec(providerAddr)?.[1]
-    if (port === undefined) throw new Error(`no /tcp/<port>/ws/ in ${providerAddr}`)
-    const hop = await holdingHop(Number(port))
+    // Released on the gate's first refusal; nothing else reserves on this relay.
+    const hold = await holdingRpc(provider, () => relay.admissionDecisions.some((d) => !d.admitted))
     try {
       const watcher = new ReservationWatcher()
       const joiner = await start({
@@ -944,21 +957,25 @@ describe('47-GAPS B26 — a joiner whose enrolment outlasted the relay admission
         rpcTimeoutMs: 20_000,
         enrollment: {
           userPrivateKey: USER_SEED,
-          providerAddr: `/ip4/127.0.0.1/tcp/${hop.port}/ws/p2p/${provider.peerId}`,
+          providerAddr: wsAddrOf(provider),
         },
       })
 
-      // The premise, read rather than assumed: enrolment was held past the gate's deadline,
-      // and the relay refused the RESERVE it was sent before the joiner could answer. The
-      // hold is read against the deadline itself (B25's `a08`: a 4 s timer read 3999 ms).
-      expect(hop.heldMs()).not.toBeNull()
-      expect(hop.heldMs() as number).toBeGreaterThan(RELAY_ADMISSION_DEADLINE_MS)
-      await until(
-        () => watcher.failures.some((f) => f.kind === 'refused'),
-        30_000,
-        'the gated relay to refuse the joiner’s first RESERVE',
-        () => ({ failures: watcher.failures }),
-      )
+      // The premise, read rather than assumed, and read at the relay: enrolment was held
+      // until the gate decided, and the gate refused the RESERVE it was sent because the
+      // joiner could not answer, after spending its whole deadline asking.
+      //
+      // **Not read from the joiner's watcher (47.2-GAPS G8, 2026-11-26).** It was, and a gate
+      // that decides past libp2p's 5 s `reservationCompletionTimeout` is never heard by the
+      // joiner: logged red `g8/fixed/r7` had the gate refuse at 4947 ms, the joiner's store
+      // give up at 5014 ms with `TimeoutError: The operation was aborted due to timeout`, and
+      // no `reservation failed with status` line for the watcher to read, so the wait saw
+      // `{"failures":[]}` for 30 s while the claim below already held.
+      expect(hold.heldMs()).not.toBeNull()
+      const first = relay.admissionDecisions.find((d) => d.peerId === joiner.peerId)
+      expect(first?.admitted, JSON.stringify(relay.admissionDecisions)).toBe(false)
+      expect(first?.reason).toContain('did not answer a records request')
+      expect(first?.ms as number).toBeGreaterThanOrEqual(RELAY_ADMISSION_DEADLINE_MS)
       expect(joiner.certificate).not.toBeNull()
       const verdict = verifyCertificate(
         joiner.certificate as NonNullable<typeof joiner.certificate>,
@@ -973,11 +990,11 @@ describe('47-GAPS B26 — a joiner whose enrolment outlasted the relay admission
         () => relay.reservedPeerIds.includes(joiner.peerId),
         30_000,
         'the gated relay to hold the enrolled joiner',
-        () => ({ reserved: relay.reservedPeerIds, failures: watcher.failures }),
+        () => ({ reserved: relay.reservedPeerIds, failures: watcher.failures, decisions: relay.admissionDecisions }),
       )
       expect(relay.reservedPeerIds).toContain(joiner.peerId)
     } finally {
-      await hop.close()
+      hold.close()
     }
   }, 120_000)
 
