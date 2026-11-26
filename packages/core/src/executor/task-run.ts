@@ -31,7 +31,7 @@
 
 import { encodeCanonical } from '../canonical/encode.ts'
 import { MemoryBlockstore } from '../blockstore/memory.ts'
-import type { ExecutionOutcome } from '../ports.ts'
+import type { ExecutionFailureKind, ExecutionOutcome } from '../ports.ts'
 import type { FetchLogEntry } from './guest-fetch.ts'
 import { WasmExecutor } from './wasm.ts'
 
@@ -100,7 +100,18 @@ export type WorkerTaskResponse =
       /** The guest's memory at the end, in 64 KiB pages — `ExecutionOutcome.peakMemoryPages`. */
       readonly peakMemoryPages: number
     }
-  | { readonly id: number; readonly ok: false; readonly reason: string }
+  | {
+      readonly id: number
+      readonly ok: false
+      readonly reason: string
+      /**
+       * Set only to `'node'`, and only where this thread failed for a reason the guest did
+       * not cause: a cached Module lost on replay, and a reply that could not be posted back
+       * (47.2-04 ruling, 2026-11-26, 47-GAPS B37). Omitted otherwise, and the calling thread
+       * reads an absent key as `'task'`. A string, so the arm stays cloneable.
+       */
+      readonly failure?: ExecutionFailureKind
+    }
   | {
       readonly id: number
       /**
@@ -222,6 +233,8 @@ async function runReplay(
         reason:
           `the compute thread no longer holds the compiled module for replay ${String(replay)}, ` +
           'and a re-post carries no module bytes to compile it from again',
+        // 47.2-04 ruling: the guest did not cause a lost cache entry.
+        failure: 'node',
       }
     }
     if (module === undefined) {
@@ -313,6 +326,8 @@ export async function runTaskAndPost(
       reason: `the result could not be posted back to the calling thread: ${
         cause instanceof Error ? cause.message : String(cause)
       }`,
+      // 47.2-04 ruling: the guest did not cause a reply that cannot be sent back.
+      failure: 'node',
     })
   }
 }

@@ -294,8 +294,10 @@ export class WorkerExecutor implements Executor {
       this.#settle(response.id, {
         ok: false,
         reason: response.reason,
-        // 47-GAPS B37: the thread ran the guest, and the guest's run is what failed.
-        failure: 'task',
+        // 47-GAPS B37: the thread ran the guest, and the guest's run is what failed, unless
+        // the thread filed the condition as its own (47.2-04 ruling: a cached module lost on
+        // replay, a reply that could not be posted back). Only the exact 'node' is read.
+        failure: response.failure === 'node' ? 'node' : 'task',
       })
     } else {
       try {

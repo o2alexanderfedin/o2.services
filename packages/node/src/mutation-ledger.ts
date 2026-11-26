@@ -6931,10 +6931,11 @@ export const MUTATIONS: readonly Mutation[] = [
     why:
       '47-GAPS B37, 47.2-03, 2026-11-26: a guest failure the thread reports is filed as the task\'s. Swapped to \'node\', a module that traps reads as the node\'s fault and escapes the kind a classifier holds against the task.',
     file: 'packages/core/src/executor/worker-executor.ts',
-    find: 'the guest\'s run is what failed.\n        failure: \'task\',\n',
-    replace: 'the guest\'s run is what failed.\n        failure: \'node\',\n',
+    find: '        failure: response.failure === \'node\' ? \'node\' : \'task\',\n',
+    replace: '        failure: response.failure === \'node\' ? \'node\' : \'node\',\n',
     caughtBy: ['packages/core/src/executor/worker-executor.test.ts'],
     // Observed by hand 2026-11-26: EXIT=1, `Tests  2 failed | 40 passed (42)`, `-   "failure": "task"` / `+   "failure": "node"` on the B37 case and on the B32 answered-thread case. Restored by the surgical inverse; `cmp` 0.
+    // Re-anchored 2026-11-26 by 47.2-04: the line became the ternary that reads the thread's own `failure` (47.2-04 ruling); the plant keeps its meaning, the absent arm swapped to 'node'. Re-observed by the mutation runner in 47.2-04.
     signature: 'files a guest failure the thread reports against the task',
     signatureSource: 'test-title',
     project: 'node',

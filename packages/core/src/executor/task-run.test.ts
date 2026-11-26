@@ -102,6 +102,9 @@ describe('runTaskAndPost — a response that could not be posted comes back as a
     // what the platform said about it.
     expect(substitute.reason).toContain('could not be posted back to the calling thread')
     expect(substitute.reason).toContain('could not be cloned')
+    // 47.2-04 ruling (2026-11-26): the guest did not cause a reply that could not cross, so
+    // the thread files it against the node.
+    expect(substitute.failure).toBe('node')
   })
 
   it('carries nothing but the correlation id, the arm, and the reason', async () => {
@@ -124,8 +127,9 @@ describe('runTaskAndPost — a response that could not be posted comes back as a
     if (substitute === undefined) throw new Error('no substitute was posted')
     // The substitute must be cloneable by construction, or it fails for the same
     // reason the first one did and the thread goes quiet after all. Two numbers, a
-    // boolean and a string — none of the guest's bytes come along.
-    expect(Object.keys(substitute).sort()).toEqual(['id', 'ok', 'reason'])
+    // boolean and a string — none of the guest's bytes come along. 2026-11-26, 47.2-04: plus
+    // `failure`, a second string, which the ruling on a reply that cannot be sent back adds.
+    expect(Object.keys(substitute).sort()).toEqual(['failure', 'id', 'ok', 'reason'])
     for (const value of Object.values(substitute)) {
       expect(['number', 'boolean', 'string']).toContain(typeof value)
     }
@@ -233,7 +237,17 @@ describe('runTask - CAP-04, one run of a replay sequence on the thread', () => {
       reason:
         'the compute thread no longer holds the compiled module for replay 9002, ' +
         'and a re-post carries no module bytes to compile it from again',
+      // 47.2-04 ruling (2026-11-26): the guest did not cause a lost cache entry.
+      failure: 'node',
     })
     expect(cachedReplayCount()).toBe(before)
+  })
+})
+
+describe('47.2-04 ruling — a thread reply names only the conditions the guest did not cause', () => {
+  it('files a module that does not compile with no failure key, so the caller reads it as the task', async () => {
+    const answered = await runTask(REQUEST)
+    expect(answered.ok).toBe(false)
+    expect('failure' in answered).toBe(false)
   })
 })

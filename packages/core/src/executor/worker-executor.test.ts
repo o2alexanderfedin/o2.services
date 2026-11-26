@@ -431,6 +431,19 @@ describe('47-GAPS B37 — a failure names whose condition ended it', () => {
     expect(await pending).toStrictEqual({ ok: false, reason: 'the guest trapped', failure: 'task' })
   })
 
+  it('files a thread refusal the thread filed against the node as the node', async () => {
+    // 47.2-04 ruling (2026-11-26): a cached module lost on replay, or a reply that could not
+    // be sent back, is the thread's own condition, and the reply says so in `failure`.
+    const { blockstore, task } = await seeded()
+    const thread = fakeThread()
+    const executor = new WorkerExecutor({ nodeId: 'server-7', blockstore, createThread: () => thread, deadlineMs: 5_000 })
+
+    const pending = executor.execute(task)
+    await settled('the task to be posted', () => thread.posted.length === 1)
+    thread.answer({ id: thread.posted[0]!.id, ok: false, reason: 'lost on replay', failure: 'node' })
+    expect(await pending).toStrictEqual({ ok: false, reason: 'lost on replay', failure: 'node' })
+  })
+
   it('files an output that does not decode against the task', async () => {
     const { blockstore, task } = await seeded()
     const thread = fakeThread()
