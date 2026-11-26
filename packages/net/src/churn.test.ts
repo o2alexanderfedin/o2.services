@@ -393,3 +393,61 @@ describe('47-GAPS B37 — remoteDispatch files an exec failure by its typed kind
     }
   })
 })
+
+/**
+ * 47-GAPS B37, 47.2-04, R5 — `remoteDispatch` over a raw frame, as an old or a broken peer sends it.
+ *
+ * The server below answers a fixed frame, so what is read is exactly the bytes a peer chose.
+ */
+describe('47-GAPS B37 — remoteDispatch files a frame with no recognised kind as task', () => {
+  const shard: ShardWork = { shardId: 's0', label: 'public' }
+
+  const dispatchAnswered = async (frame: CanonicalValue): Promise<DispatchOutcome> => {
+    const network = new MemoryNetwork()
+    const serverRpc = new RpcEndpoint(network.connect('server'), { timeoutMs: 2_000 })
+    serverRpc.serve(async () => frame)
+    const requestorRpc = new RpcEndpoint(network.connect('requestor'), { timeoutMs: 2_000 })
+    try {
+      return await remoteDispatch({
+        rpc: requestorRpc,
+        blockstore: new MemoryBlockstore(),
+        taskFor: () => ({
+          moduleCid: CID.parse('bafkqaaa'),
+          inputCid: CID.parse('bafkqaaa'),
+          partitionIndex: 0,
+          partitionCount: 1,
+          label: 'public',
+        }),
+      })(shard, 'server')
+    } finally {
+      requestorRpc.close()
+      serverRpc.close()
+    }
+  }
+
+  it('files a frame from a peer built before the key as task', async () => {
+    expect(await dispatchAnswered({ kind: 'exec', ok: false, reason: 'trapped' })).toStrictEqual({
+      ok: false,
+      kind: 'task',
+      reason: 'trapped',
+    })
+  })
+
+  it('files a frame with an unrecognised failure kind as task', async () => {
+    for (const failure of ['sender', 7] as const) {
+      expect(await dispatchAnswered({ kind: 'exec', ok: false, reason: 'trapped', failure })).toStrictEqual({
+        ok: false,
+        kind: 'task',
+        reason: 'trapped',
+      })
+    }
+  })
+
+  it('files a raw frame that says node as node', async () => {
+    expect(await dispatchAnswered({ kind: 'exec', ok: false, reason: 'trapped', failure: 'node' })).toStrictEqual({
+      ok: false,
+      kind: 'node',
+      reason: 'trapped',
+    })
+  })
+})

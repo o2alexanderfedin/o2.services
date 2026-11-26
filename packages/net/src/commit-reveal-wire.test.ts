@@ -706,3 +706,56 @@ describe('VER-02 — submitJob takes the ceremony path, and the ledger row says 
     }
   })
 })
+
+/**
+ * 47-GAPS B37, 47.2-04 — a commit refusal carries the executor's failure kind (R4).
+ *
+ * A commit is an exec whose answer is withheld, so an executor that failed before there was
+ * an answer to withhold has the same kind to report on this frame as on an `exec`. The
+ * `reveal` frame is not widened.
+ */
+describe('47-GAPS B37 — a commit refusal carries its failure kind', () => {
+  it('round-trips a commit failure filed against the node, and encodes no key when it has none', () => {
+    const filed = { kind: 'commit', outcome: { ok: false, reason: 'r', failure: 'node' } } as const
+    expect(parseResponse(encodeResponse(filed))).toStrictEqual(filed)
+    const plain = { kind: 'commit', outcome: { ok: false, reason: 'r' } } as const
+    const encoded = encodeResponse(plain)
+    expect(Object.keys(encoded as object).sort()).toEqual(['kind', 'ok', 'reason'])
+    expect(parseResponse(encoded)).toStrictEqual(plain)
+  })
+
+  it('reads an unrecognised commit failure kind as absent, never as node', () => {
+    for (const failure of ['sender', 7] as const) {
+      const frame = { kind: 'commit', ok: false, reason: 'r', failure } as CanonicalValue
+      expect(parseResponse(frame)).toStrictEqual({ kind: 'commit', outcome: { ok: false, reason: 'r' } })
+    }
+  })
+
+  it('carries the failure kind of an executor that failed into the commit reply', async () => {
+    const net = new MemoryNetwork()
+    const rpc = new RpcEndpoint(net.connect('w0'), { timeoutMs: 2_000 })
+    serveAgent({
+      paused: 'never-pauses',
+      rpc,
+      executor: { nodeId: 'w0', execute: async () => ({ ok: false, reason: 'queued', failure: 'node' }) },
+      blockstore: new MemoryBlockstore(),
+      egress: 'holds-no-registrations',
+      authorize: 'serves-unauthenticated',
+      index: 'serves-no-records',
+      enroll: 'issues-no-certificates',
+      capacity: 'accepts-every-offer',
+      ledger: 'keeps-no-ledger',
+      reservations: 'relays-for-nobody',
+      onDispatch: 'reports-no-dispatch',
+      attest: 'signs-nothing',
+    })
+    const alice = new RpcEndpoint(net.connect('alice'), { timeoutMs: 2_000 })
+    try {
+      const outcome = await new RemoteExecutor('w0', alice, 'dispatches-unauthenticated').commit(taskAt(1))
+      expect(outcome).toStrictEqual({ ok: false, reason: 'queued', failure: 'node' })
+    } finally {
+      alice.close()
+      rpc.close()
+    }
+  })
+})

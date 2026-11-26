@@ -1110,3 +1110,28 @@ describe('47-GAPS B37 — an exec failure carries its failure kind over the wire
     expect(parseResponse(encoded)).toStrictEqual(response)
   })
 })
+
+/**
+ * 47-GAPS B37, 47.2-04, R5 — a frame from a peer built before the key decodes as it did.
+ *
+ * Read through the same `asRecord` an old parser uses, so these are also the reading an old
+ * requestor makes of a new frame: a key it does not know is a key it does not read.
+ */
+describe('47-GAPS B37 — an exec failure frame without a recognised kind reads as before', () => {
+  it('decodes an exec failure frame with no failure key to the reason alone', () => {
+    const frame = { kind: 'exec', ok: false, reason: 'trapped' } as CanonicalValue
+    expect(parseResponse(frame)).toStrictEqual({ kind: 'exec', outcome: { ok: false, reason: 'trapped' } })
+  })
+
+  it('reads an unrecognised exec failure kind as absent, never refused and never as node', () => {
+    for (const failure of ['sender', 7, 'NODE', null] as const) {
+      const frame = { kind: 'exec', ok: false, reason: 'trapped', failure } as CanonicalValue
+      expect(parseResponse(frame)).toStrictEqual({ kind: 'exec', outcome: { ok: false, reason: 'trapped' } })
+    }
+  })
+
+  it('decodes an exec failure frame carrying an unrelated extra key exactly as without it', () => {
+    const frame = { kind: 'exec', ok: false, reason: 'trapped', hint: 'later' } as CanonicalValue
+    expect(parseResponse(frame)).toStrictEqual({ kind: 'exec', outcome: { ok: false, reason: 'trapped' } })
+  })
+})

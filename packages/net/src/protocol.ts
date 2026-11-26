@@ -1830,7 +1830,13 @@ export function encodeResponse(response: AgentResponse): CanonicalValue {
             digest: response.outcome.digest,
             handle: response.outcome.handle,
           }
-        : { kind: 'commit', ok: false, reason: response.outcome.reason }
+        : {
+            kind: 'commit',
+            ok: false,
+            reason: response.outcome.reason,
+            // 47-GAPS B37: the commit refusal's kind, under the exec arm's rule.
+            ...(response.outcome.failure === undefined ? {} : { failure: response.outcome.failure }),
+          }
     case 'reveal':
       return response.outcome.ok
         ? {
@@ -2055,9 +2061,14 @@ export function parseResponse(body: CanonicalValue): AgentResponse | null {
       }
       if (record['ok'] !== false) return null
       const reason = record['reason']
+      const commitFailure = parseFailureKind(record['failure'])
       return {
         kind: 'commit',
-        outcome: { ok: false, reason: typeof reason === 'string' ? reason : 'unspecified' },
+        outcome: {
+          ok: false,
+          reason: typeof reason === 'string' ? reason : 'unspecified',
+          ...(commitFailure === undefined ? {} : { failure: commitFailure }),
+        },
       }
     }
     case 'reveal': {

@@ -6,7 +6,7 @@ import { toHex } from '../capability.ts'
 import { EnrollmentAuthority, requestEnrollment } from '../enrollment.ts'
 import type { NodeCertificate } from '../enrollment.ts'
 import type { ComputeThread, ExecutionOutcome, Executor, Task } from '../ports.ts'
-import { verifyResultAttestation } from '../result-attestation.ts'
+import { signResult, verifyResultAttestation } from '../result-attestation.ts'
 import type { ResultSigner } from '../result-attestation.ts'
 import { attestResults } from './attesting-executor.ts'
 import type { WorkerTaskRequest, WorkerTaskResponse } from './task-run.ts'
@@ -128,6 +128,48 @@ describe('the wrapper signs what the inner executor returned', () => {
     if (!outcome.ok) return
     expect(outcome.output).toEqual({ shard: 1, sum: 7 })
     expect(outcome.fuelUsed).toBe(11)
+  })
+})
+
+/**
+ * 47-GAPS B37, 47.2-04 — the failure kind reaches no signed and no content-addressed bytes.
+ *
+ * `failure` sits on the failure arm only, and the wrapper signs only a success. So a failure
+ * filed against the node is handed back as the very object the inner executor returned, and a
+ * success is signed over exactly the work it was signed over before the key existed: the
+ * caller's task and the CID of the output, nothing else.
+ */
+describe('47-GAPS B37 — the failure kind enters no attestation and no result CID', () => {
+  it('returns a failure filed against the node by identity and signs nothing', async () => {
+    const filed: ExecutionOutcome = { ok: false, reason: 'worker did not start', failure: 'node' }
+    const failing: Executor = { nodeId: 'server-4', execute: () => Promise.resolve(filed) }
+
+    const outcome = await attestResults(failing, await enrolled(4)).execute(await aTask())
+
+    expect(outcome).toBe(filed)
+    expect('attestation' in outcome).toBe(false)
+  })
+
+  it('signs a success over the task and the output CID alone, with no failure key anywhere', async () => {
+    const signer = await enrolled(5)
+    const task = await aTask(3)
+    const outcome = await attestResults(inner('server-5'), signer).execute(task)
+    expect(outcome.ok).toBe(true)
+    if (!outcome.ok) return
+    expect('failure' in outcome).toBe(false)
+
+    // The result CID is the output's own, computed here from the output alone.
+    const hashed = await canonicalCid({ shard: 3, sum: 21 })
+    if (!hashed.ok) throw new Error('fixture output not encodable')
+    // And the attestation is byte-for-byte the one signed directly over that work.
+    expect(outcome.attestation).toStrictEqual(
+      signResult(signer, {
+        moduleCid: task.moduleCid,
+        inputCid: task.inputCid,
+        partitionIndex: task.partitionIndex,
+        outputCid: hashed.cid,
+      }),
+    )
   })
 })
 

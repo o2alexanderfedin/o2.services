@@ -27,6 +27,7 @@ import type {
   Delegation,
   EnrollmentAuthority,
   EnrollmentRequest,
+  ExecutionOutcome,
   Executor,
   LocalCapacity,
   RecordIndex,
@@ -1600,7 +1601,11 @@ export function serveAgent(options: AgentOptions): void {
       // handler catch, which replies `{error: …}`. `parseResponse` does not
       // recognise that shape, so the requestor reported the response *malformed*
       // and the actual reason was lost on the way home.
-      let outcome
+      //
+      // 47-GAPS B37, 47.2-04, R4: the two failures this branch builds itself
+      // (`unauthorized:`, `execution failed on`) carry no `failure` key, because there
+      // is no executor kind to carry; they read as `task` at `remoteDispatch`.
+      let outcome: ExecutionOutcome
       try {
         // Authorisation first. The ordering is the requirement: refusing after
         // execution would already have run the module against the owner's data.
@@ -1664,7 +1669,15 @@ export function serveAgent(options: AgentOptions): void {
         // cross on this frame at all — it crosses on the `reveal`, which does its own
         // NET-10 scan.
         if (!outcome.ok) {
-          return encodeResponse({ kind: 'commit', outcome: { ok: false, reason: outcome.reason } })
+          // 47-GAPS B37, R4: the executor's kind goes out on the commit refusal too.
+          return encodeResponse({
+            kind: 'commit',
+            outcome: {
+              ok: false,
+              reason: outcome.reason,
+              ...(outcome.failure === undefined ? {} : { failure: outcome.failure }),
+            },
+          })
         }
         const hashed = await canonicalCid(outcome.output)
         if (!hashed.ok) {
@@ -1704,10 +1717,20 @@ export function serveAgent(options: AgentOptions): void {
       // the guarantee.
       const candidateBody = encodeResponse({ kind: 'exec', outcome })
       const violated = refusedReason(egress, from, candidateBody, executor.nodeId)
+      // 47-GAPS B37, R4: the replacement keeps a kind only from a failure that had one. A
+      // success refused here is a task condition (its output would have leaked), so no key.
+      const replacedKind = outcome.ok ? undefined : outcome.failure
       const body =
         violated === null
           ? candidateBody
-          : encodeResponse({ kind: 'exec', outcome: { ok: false, reason: violated } })
+          : encodeResponse({
+              kind: 'exec',
+              outcome: {
+                ok: false,
+                reason: violated,
+                ...(replacedKind === undefined ? {} : { failure: replacedKind }),
+              },
+            })
       // Given back here rather than where the hold was taken, because the frame it
       // exists to be scanned against is *this reply*, which has not been sent yet at
       // the moment `execute` resolves. `rpc.ts` invokes this in a `finally` around the
