@@ -24,7 +24,11 @@
 #
 # Proven on macOS x86_64 (2026-11-26, Apple clang 21, macOS 26.2). Linux is unmeasured.
 #
-# pkg-config: whether a build needs it is measured in 47.2-02 Task 2 and recorded here.
+# pkg-config: REQUIRED, measured on this host on 2026-11-26. With no `pkg-config` (or `pkgconf`)
+# on PATH, OpenSSL and libevent built, and coturn's configure stopped with
+# `ERROR: pkg-config not found` (EXIT=1). So the script checks for it up front and refuses by name
+# before it downloads anything. It is the one host tool here that macOS does not ship; on this host
+# it is a user-local build (`~/.local/bin/pkg-config`, 0.29.2).
 
 set -euo pipefail
 
@@ -78,6 +82,11 @@ if [ -x "${PREFIX}/bin/turnserver" ] && turnserver_version "$PREFIX" | grep -q "
   echo "build-coturn: ${PREFIX}/bin/turnserver is already coturn ${COTURN_VERSION}; nothing to build"
   turnserver_version "$PREFIX"
   exit 0
+fi
+
+# coturn's configure finds OpenSSL and libevent only through pkg-config (measured, see header).
+if ! command -v pkg-config >/dev/null 2>&1; then
+  die "pkg-config is not on PATH, and coturn's configure stops without it ('ERROR: pkg-config not found'). Install pkg-config (or pkgconf, which provides a pkg-config command) and run this script again."
 fi
 
 mkdir -p "$PREFIX"

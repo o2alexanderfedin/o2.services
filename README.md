@@ -308,27 +308,26 @@ the combination.
 Select a project explicitly (`vitest run --project node`). A bare path filter fans
 out across all five and is far slower than it looks.
 
-**The `e2e` lane needs `turnserver` (coturn) on `PATH`.** `turn-end-to-end` and
-`turn-fallback` start a loopback coturn and fail, not skip, when it is absent. With
-Homebrew: `brew install coturn`. With no Homebrew, build it from source into a
-private prefix, and install nothing system-wide (done on 2026-11-21 with coturn
-4.19.2, OpenSSL 4.1.0 and libevent 2.1.13-stable):
+**The `e2e` lane needs coturn (`turnserver`).** `turn-end-to-end` and
+`turn-fallback` start a loopback coturn and fail, not skip, when it is absent. Build
+it with one command, which installs nothing system-wide and needs no sudo:
 
 ```bash
-PREFIX=$HOME/.local/coturn        # any directory you own
-# OpenSSL (release tarball from github.com/openssl/openssl/releases)
-./Configure --prefix=$PREFIX --openssldir=$PREFIX/ssl --libdir=lib no-shared no-tests \
-  && make -j8 && make install_sw
-# libevent (release tarball from github.com/libevent/libevent/releases)
-PKG_CONFIG_PATH=$PREFIX/lib/pkgconfig CPPFLAGS=-I$PREFIX/include LDFLAGS=-L$PREFIX/lib \
-  ./configure --prefix=$PREFIX --disable-shared --disable-samples && make -j8 && make install
-# coturn (tag tarball from github.com/coturn/coturn/releases)
-PKG_CONFIG_PATH=$PREFIX/lib/pkgconfig CPPFLAGS=-I$PREFIX/include LDFLAGS=-L$PREFIX/lib \
-  ./configure --prefix=$PREFIX && make -j8 && make install
-PATH=$PREFIX/bin:$PATH npx vitest run --project e2e
+bash scripts/build-coturn.sh
 ```
 
-The lane is green only while that prefix is on `PATH` for the run.
+It downloads coturn 4.19.2, OpenSSL 4.1.0 and libevent 2.1.13-stable, checks each
+tarball against a pinned SHA-256 before it extracts it (a mismatch stops the script
+and names the file), and builds `turnserver` into `.cache/coturn`, which git
+ignores. It writes nothing outside `.cache/`. A second run exits at once when the
+prefix already holds 4.19.2. The specs look in `.cache/coturn/bin` before `PATH`,
+so no `PATH` edit is needed; a host with `turnserver` already on `PATH` (for example
+from `brew install coturn`) keeps working without the script.
+
+The script needs `curl`, `make`, a C compiler, `perl` and **`pkg-config`**.
+Measured on macOS x86_64 on 2026-11-26: with no `pkg-config` on `PATH`, coturn's
+configure stops with `ERROR: pkg-config not found`, so the script checks for it
+first and refuses by name. Linux is unmeasured.
 
 Multi-node tests come in three shapes: in-process over a memory transport for
 determinism, real OS processes spawned via `spawn(process.execPath, …)` for
