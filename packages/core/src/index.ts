@@ -75,7 +75,6 @@ export {
   checkMemoryCap,
   DEFAULT_MAX_MEMORY_PAGES,
   describeMemoryRefusal,
-  MAX_WASM32_PAGES,
   readDeclaredMemories,
 } from './executor/guest-memory.ts'
 export type { DeclaredMemory, MemoryCapPolicy, MemoryCapVerdict, MemoryRefusal } from './executor/guest-memory.ts'

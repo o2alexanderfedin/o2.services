@@ -138,10 +138,10 @@ import type { CanonicalValue } from '../canonical/encode.ts'
 import type { Task } from '../ports.ts'
 
 /** The import name a guest calls to send a request. */
-export const O2_FETCH = 'fetch'
+const O2_FETCH = 'fetch'
 
 /** The import name a guest calls to copy the response into its memory. */
-export const O2_FETCH_READ = 'fetch_read'
+const O2_FETCH_READ = 'fetch_read'
 
 /**
  * Fetches one task may make. A configuration choice: enough for a guest that pages through

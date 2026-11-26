@@ -64,7 +64,7 @@ import type { AddressPin, AddressPinner, FetchPort, PinnedAddress } from '@o2/ne
 import type { Delegation } from '@o2/core'
 
 /** One refused range: the CIDR and the name an operator line prints. */
-export interface NamedRange {
+interface NamedRange {
   readonly cidr: string
   readonly name: string
 }
@@ -73,7 +73,7 @@ export interface NamedRange {
  * Every range a host with no listing may not resolve to. First match names the rule, so the
  * narrower IPv6 entries come before `::/96`.
  */
-export const NON_PUBLIC_RANGES: readonly NamedRange[] = [
+const NON_PUBLIC_RANGES: readonly NamedRange[] = [
   { cidr: '0.0.0.0/8', name: 'this network' },
   { cidr: '10.0.0.0/8', name: 'private' },
   { cidr: '100.64.0.0/10', name: 'shared address space (CGNAT)' },

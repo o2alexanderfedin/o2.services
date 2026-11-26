@@ -110,7 +110,7 @@ export interface ReservationAsker {
  * (`DEFAULT_RESERVATION_COMPLETION_TIMEOUT`): one for an attempt already in flight, one for
  * the RESERVE this ask sends.
  */
-export const REASK_BOUND_MS = 10_000
+const REASK_BOUND_MS = 10_000
 
 /** What one relay's re-ask came to — the reading a test or a log line needs. */
 export type ReaskOutcome =
