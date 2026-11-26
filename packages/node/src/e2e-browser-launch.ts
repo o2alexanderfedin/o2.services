@@ -312,6 +312,23 @@ export function turnserverCommand(root: string): string {
   return existsSync(built) ? built : 'turnserver'
 }
 
+/**
+ * The refusal `startCoturn` rejects with when `turnserver` cannot be spawned. Its first remedy
+ * is the repo script, which builds into the prefix {@link turnserverCommand} reads, so no PATH
+ * edit is needed. 47.1 G3(a), 47.2-02.
+ */
+export function coturnMissingMessage(cause: string): string {
+  return (
+    `could not start 'turnserver': ${cause}\n` +
+    `coturn is REQUIRED by this spec and a skip would be a vacuous green. Build it:\n` +
+    `  bash scripts/build-coturn.sh\n` +
+    `which builds coturn 4.19.2 from pinned, checksummed source into .cache/coturn, where this\n` +
+    `harness finds it with no PATH edit (README.md, Testing). Or put a turnserver on PATH:\n` +
+    `  brew install coturn\n` +
+    `Verified as coturn 4.17.2 (2026-09-02) and 4.19.2 (2026-11-21, built from source).`
+  )
+}
+
 /** The line coturn prints once its UDP listener is up. Matched rather than slept on. */
 const READY_PATTERN = /listener opened on/i
 
@@ -369,16 +386,7 @@ export async function startCoturn(options: { readonly port?: number } = {}): Pro
     const poll = setInterval(() => {
       if (spawnError !== null) {
         clearInterval(poll)
-        reject(
-          new Error(
-            `could not start 'turnserver': ${String(spawnError)}\n` +
-              `coturn is REQUIRED by this spec and a skip would be a vacuous green. Install it:\n` +
-              `  brew install coturn\n` +
-              `or, with no Homebrew, build it from source into a prefix and put <prefix>/bin on\n` +
-              `PATH (README.md, Testing). Verified as coturn 4.17.2 (2026-09-02) and 4.19.2\n` +
-              `(2026-11-21, built from source).`,
-          ),
-        )
+        reject(new Error(coturnMissingMessage(String(spawnError))))
         return
       }
       if (READY_PATTERN.test(log)) {

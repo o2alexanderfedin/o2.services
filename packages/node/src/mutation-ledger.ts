@@ -6894,6 +6894,35 @@ export const MUTATIONS: readonly Mutation[] = [
     signatureSource: 'test-title',
     project: 'agents',
   },
+  {
+    id: 'TDC1',
+    why:
+      '47.1 G3(a), 47.2-02, 2026-11-26: the e2e TURN harness spawns the turnserver that ' +
+      'scripts/build-coturn.sh built into <repo>/.cache/coturn before it falls back to PATH. Without ' +
+      'the existence branch a fresh clone that ran the script still fails both TURN specs.',
+    file: 'packages/node/src/e2e-browser-launch.ts',
+    find: "existsSync(built) ? built : 'turnserver'",
+    replace: "false ? built : 'turnserver'",
+    caughtBy: ['packages/node/src/hermetic-fixtures.node.test.ts'],
+    // Observed by hand 2026-11-26: EXIT=1, `Tests  1 failed | 6 passed (7)`, `expected 'turnserver' to be '/var/folders/…/o2-coturn-prefix-…/.cache/coturn/bin/turnserver'`. Restored by the surgical inverse; `cmp` 0.
+    signature: 'answers the repo prefix’s turnserver when the script has built one',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
+  {
+    id: 'TDC2',
+    why:
+      '47.1 G3(a), 47.2-02, 2026-11-26: the refusal on a missing turnserver names the repo script, ' +
+      'so a developer is told the one command that fixes it with no system install.',
+    file: 'packages/node/src/e2e-browser-launch.ts',
+    find: '`  bash scripts/build-coturn.sh\\n` +',
+    replace: '`  bash scripts\\n` +',
+    caughtBy: ['packages/node/src/hermetic-fixtures.node.test.ts'],
+    // Observed by hand 2026-11-26: EXIT=1, `Tests  1 failed | 6 passed (7)`, `expected 'could not start \'turnserver\': Error…' to contain 'scripts/build-coturn.sh'`. Restored by the surgical inverse; `cmp` 0.
+    signature: 'names the build script in its refusal',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
 ]
 
 /**
