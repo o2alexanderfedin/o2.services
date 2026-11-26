@@ -137,12 +137,6 @@ import { decodeCanonical, encodeCanonical } from '../canonical/encode.ts'
 import type { CanonicalValue } from '../canonical/encode.ts'
 import type { Task } from '../ports.ts'
 
-/** The import name a guest calls to send a request. */
-const O2_FETCH = 'fetch'
-
-/** The import name a guest calls to copy the response into its memory. */
-const O2_FETCH_READ = 'fetch_read'
-
 /**
  * Fetches one task may make. A configuration choice: enough for a guest that pages through
  * an API a few times, and small enough that the (k+1)-fold replay cost stays bounded.
