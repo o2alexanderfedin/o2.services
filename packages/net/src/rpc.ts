@@ -265,7 +265,8 @@ export class RpcEndpoint {
    * instead of reaching the handler. A request whose handler is still running gets the
    * handler's reply. One still running after `withinMs` (default 5000 ms) is answered with
    * `{ error: refusal }` in its place, and its late result is not sent. A reply already being
-   * sent at the bound is waited for; the transport's own send timeout bounds it.
+   * sent at the bound is waited for; twice the transport's own send timeout bounds it, because
+   * a failed reply send is sent once more (47.2-GAPS G10).
    *
    * Resolves with the number of requests the bound answered. It does not close the endpoint:
    * the caller closes it after this resolves, because {@link close} drops a reply that has
@@ -299,14 +300,46 @@ export class RpcEndpoint {
     return late.length
   }
 
-  /** Send one reply frame; a failure is the requester's timeout, and nothing here can help. */
+  /** Send one reply frame, as {@link #sendReply} does, and never throw. */
   async #sendQuietly(to: string, frame: Uint8Array<ArrayBuffer>): Promise<void> {
     if (this.#closed) return
     try {
-      await this.#transport.send(to, frame)
+      await this.#sendReply(to, frame)
     } catch {
       // As in `#receive`: throwing here would surface in the transport's delivery path.
     }
+  }
+
+  /**
+   * 47.2-GAPS G10 - send a reply frame, and send it once more when the first send failed for
+   * any reason but this node's own refusal.
+   *
+   * The requester cannot learn that a reply was lost: `Transport` is a datagram port, so the
+   * reply travels on a stream this node opens, and the requester holds only a pending entry
+   * and a timer. Measured in lane 6 at `c54d99de`: 16 `commit` replies failed with
+   * `StreamResetError` when their connection was aborted mid-send, and each requester waited
+   * out its 30 s timeout. A second send dials again, and a fresh connection carries it. A
+   * duplicate is harmless, because the requester drops a `res` with no pending entry in
+   * silence (the `late or duplicate reply` line in `#receive`).
+   *
+   * A refusal by this node is final: a `SendRefused` is a bound and an `EgressRefusal` is the
+   * egress tap, and a second attempt would only be refused, or counted, again. The name is
+   * read rather than the class, because `egress.ts` wraps this endpoint's transport and this
+   * module does not import it.
+   *
+   * Two sends at most, so a requester that is gone costs one more send, bounded by the
+   * transport's own send timeout.
+   */
+  async #sendReply(to: string, frame: Uint8Array<ArrayBuffer>): Promise<void> {
+    try {
+      await this.#transport.send(to, frame)
+      return
+    } catch (cause) {
+      if (cause instanceof SendRefused) throw cause
+      if (cause instanceof Error && cause.name === 'EgressRefusal') throw cause
+      if (this.#closed) throw cause
+    }
+    await this.#transport.send(to, frame)
   }
 
   /** Reject every in-flight request and stop listening. */
@@ -422,9 +455,10 @@ export class RpcEndpoint {
       answering.sending = true
       const frame = this.#encodeReply(id, reply)
       try {
-        await this.#transport.send(from, frame)
+        await this.#sendReply(from, frame)
       } catch {
-        // The requester will time out. Nothing useful to do here — and throwing
+        // Sent twice and failed twice, or refused by this node (G10): the requester will
+        // time out. Nothing useful to do here — and throwing
         // would surface inside the transport's delivery path. This `catch` covers
         // `transport.send` alone: `Transport.send` is declared to return a promise
         // but nothing forbids a synchronous throw, so it stays a `try`/`catch` rather

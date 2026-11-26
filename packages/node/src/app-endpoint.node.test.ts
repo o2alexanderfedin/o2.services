@@ -773,3 +773,70 @@ describe('47.2-GAPS G3 - FabricNode.stop drains its fabric endpoint', () => {
     console.info(`47.2-GAPS G3 stop with a fabric request past the stop drain bound: ${stoppedMs} ms`)
   }, 60_000)
 })
+
+/**
+ * 47.2-GAPS G10: a reply whose connection is aborted while its stream is open.
+ *
+ * Read in traced lane 6 at `c54d99de`: 16 `commit` replies were handled, and each send failed
+ * with `StreamResetError`, so each requester waited out its 30 s timeout. The requester holds
+ * no read that could see it, because a reply travels on a stream the responder opens. Here the
+ * responder's first reply stream opens, and then the connection under it is aborted, as
+ * libp2p's connection monitor aborts a connection whose ping failed. That the monitor did it in
+ * lane 6, and from which side, is a candidate and is not shown.
+ *
+ * - **Aborted by the responder:** the reply send fails, `RpcEndpoint` sends it once more, and a
+ *   fresh connection carries it. That is the fix.
+ * - **Aborted by the requester:** a stated limit, pinned. The responder's write and close
+ *   resolve before the reset reaches it, so the transport reports the reply sent. The
+ *   requester's aborted muxer drops it, and the requester learns only by its own timeout. No
+ *   second send is made, because nothing failed. A change that answers it turns this red on
+ *   purpose.
+ */
+describe('47.2-GAPS G10 - a reply whose connection was aborted mid-send', () => {
+  it('[G10] a reply whose send failed when the responder aborted the connection is sent again; one the requester aborted under is lost', async () => {
+    const observed: Record<string, unknown> = {}
+    const rpcDials: Record<string, number> = {}
+    for (const side of ['responder', 'requester'] as const) {
+      const [a, b] = await Promise.all([startNode(`${side}-a`), startNode(`${side}-b`)])
+      await b.dial(a.multiaddrs[0]!)
+      let open = (): void => {}
+      const gate = new Promise<void>((resolve) => {
+        open = resolve
+      })
+      a.rpc.serve(async (_from, body) => {
+        await gate
+        return { answered: body }
+      })
+      const dialProtocol = a.libp2p.dialProtocol.bind(a.libp2p)
+      rpcDials[side] = 0
+      // The first fabric rpc stream a opens is its reply. Its connection is aborted once it is open.
+      a.libp2p.dialProtocol = (async (...args: Parameters<typeof dialProtocol>) => {
+        const stream = await dialProtocol(...args)
+        if (String(args[1]).includes('/o2/rpc/')) {
+          rpcDials[side] = (rpcDials[side] ?? 0) + 1
+          if (rpcDials[side] === 1) {
+            const victims =
+              side === 'requester'
+                ? b.libp2p.getConnections(peerIdFromString(a.peerId))
+                : a.libp2p.getConnections(peerIdFromString(b.peerId))
+            for (const connection of victims) connection.abort(new Error('planted ping failure'))
+          }
+        }
+        return stream
+      }) as typeof a.libp2p.dialProtocol
+      const asked = b.rpc.request(a.peerId, 'commit')
+      await new Promise((resolve) => setTimeout(resolve, 100))
+      open()
+      // A local bound, well under the 30 s request timeout: a lost reply shows as `silent`.
+      observed[side] = await Promise.race([
+        asked.catch((cause: unknown) => String(cause)),
+        new Promise<'silent'>((resolve) => setTimeout(() => resolve('silent'), side === 'requester' ? 3_000 : 10_000)),
+      ])
+    }
+    console.info(`47.2-GAPS G10 replies across an aborted connection: ${JSON.stringify({ observed, rpcDials })}`)
+    expect({ observed, rpcDials }).toEqual({
+      observed: { responder: { answered: 'commit' }, requester: 'silent' },
+      rpcDials: { responder: 2, requester: 1 },
+    })
+  }, 60_000)
+})

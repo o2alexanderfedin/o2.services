@@ -7387,6 +7387,19 @@ export const MUTATIONS: readonly Mutation[] = [
     signatureSource: 'test-title',
     project: 'node',
   },
+  {
+    id: 'TDG4',
+    why:
+      '47.2-GAPS G10, 47.2-06e, 2026-11-26: a reply whose send failed for any reason but this node\'s own refusal is sent once more. The requester holds no read that could see the failure, because a reply travels on a stream the responder opens, so without the second send a reply lost to an aborted connection costs the requester its whole 30 s timeout (16 `commit` replies in traced lane 6 at c54d99de).',
+    file: 'packages/net/src/rpc.ts',
+    find: '      if (this.#closed) throw cause\n',
+    replace: '      throw cause\n',
+    caughtBy: ['packages/net/src/rpc.test.ts', 'packages/node/src/app-endpoint.node.test.ts'],
+    // Observed by hand 2026-11-26: rpc.test.ts EXIT=1, `Tests  3 failed | 11 passed (14)`, `expected 'silent' to deeply equal { answered: 'commit' }`; app-endpoint.node.test.ts -t "[G10]" EXIT=1, `Tests  1 failed | 17 skipped (18)`, responder side `silent` with 1 rpc dial. Restored by the surgical inverse; `cmp` 0.
+    signature: '[G10] answers the requester when the first reply send fails with a reset, not at its timeout',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
 ]
 
 /**
