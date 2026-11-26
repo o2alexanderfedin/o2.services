@@ -7044,6 +7044,175 @@ export const MUTATIONS: readonly Mutation[] = [
     signatureSource: 'test-title',
     project: 'node',
   },
+  {
+    id: 'TDW1',
+    why:
+      '47-GAPS B37, 47.2-04, 2026-11-26: the exec failure arm of encodeResponse puts `failure` on the wire when the outcome has one. Dropped, a node-filed failure leaves the executing node as a bare reason and the requestor files it as the task.',
+    file: 'packages/net/src/protocol.ts',
+    find: '            // 47-GAPS B37: on the wire only when the outcome has one, never as `undefined`.\n            ...(response.outcome.failure === undefined ? {} : { failure: response.outcome.failure }),\n',
+    replace: '            // 47-GAPS B37: on the wire only when the outcome has one, never as `undefined`.\n',
+    caughtBy: ['packages/net/src/churn.test.ts', 'packages/net/src/protocol.test.ts', 'packages/net/src/sovereign-execution.test.ts'],
+    // Observed by hand 2026-11-26: EXIT=1, `Tests  5 failed | 96 passed (101)`. Restored by the surgical inverse; `cmp` 0.
+    signature: 'round-trips an exec failure filed against the node',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
+  {
+    id: 'TDW2',
+    why:
+      '47-GAPS B37, 47.2-04, 2026-11-26: the exec failure arm of parseResponse reads `failure`. Dropped, every frame decodes as a peer built before the key and remoteDispatch files a node condition as the task.',
+    file: 'packages/net/src/protocol.ts',
+    find: '      const failure = parseFailureKind(record[\'failure\'])\n',
+    replace: '      const failure = parseFailureKind(undefined)\n',
+    caughtBy: ['packages/net/src/churn.test.ts', 'packages/net/src/protocol.test.ts', 'packages/net/src/sovereign-execution.test.ts'],
+    // Observed by hand 2026-11-26: EXIT=1, `Tests  6 failed | 95 passed (101)`. Restored by the surgical inverse; `cmp` 0.
+    signature: 'files a raw frame that says node as node',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
+  {
+    id: 'TDW3',
+    why:
+      '47-GAPS B37, 47.2-04, 2026-11-26: the decode rule reads only the exact strings task and node. Read as given, a peer can put any string in the field and a value no build knows reaches the classifier as a kind.',
+    file: 'packages/net/src/protocol.ts',
+    find: '  return value === \'task\' || value === \'node\' ? value : undefined\n',
+    replace: '  return typeof value === \'string\' ? (value as ExecutionFailureKind) : undefined\n',
+    caughtBy: ['packages/net/src/commit-reveal-wire.test.ts', 'packages/net/src/protocol.test.ts'],
+    // Observed by hand 2026-11-26: EXIT=1, `Tests  2 failed | 99 passed (101)`. Restored by the surgical inverse; `cmp` 0.
+    signature: 'reads an unrecognised exec failure kind as absent, never refused and never as node',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
+  {
+    id: 'TDW4',
+    why:
+      '47-GAPS B37, 47.2-04, 2026-11-26: an absent key reads as absent (R5). Read as node, every peer built before the key is filed as blaming nobody, and the old frames stop decoding as they did.',
+    file: 'packages/net/src/protocol.ts',
+    find: '  return value === \'task\' || value === \'node\' ? value : undefined\n',
+    replace: '  return value === \'task\' || value === \'node\' ? value : value === undefined ? \'node\' : undefined\n',
+    caughtBy: ['packages/net/src/churn.test.ts', 'packages/net/src/commit-reveal-wire.test.ts', 'packages/net/src/protocol.test.ts', 'packages/net/src/sovereign-execution.test.ts'],
+    // Observed by hand 2026-11-26: EXIT=1, `Tests  7 failed | 94 passed (101)`. Restored by the surgical inverse; `cmp` 0.
+    signature: 'decodes an exec failure frame with no failure key to the reason alone',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
+  {
+    id: 'TDW5',
+    why:
+      '47-GAPS B37, 47.2-04, 2026-11-26: the commit failure arm of encodeResponse carries `failure` (R4). Dropped, a commit refusal loses the kind the executor gave it.',
+    file: 'packages/net/src/protocol.ts',
+    find: '            // 47-GAPS B37: the commit refusal\'s kind, under the exec arm\'s rule.\n            ...(response.outcome.failure === undefined ? {} : { failure: response.outcome.failure }),\n',
+    replace: '            // 47-GAPS B37: the commit refusal\'s kind, under the exec arm\'s rule.\n',
+    caughtBy: ['packages/net/src/commit-reveal-wire.test.ts'],
+    // Observed by hand 2026-11-26: EXIT=1, `Tests  2 failed | 99 passed (101)`. Restored by the surgical inverse; `cmp` 0.
+    signature: 'carries the failure kind of an executor that failed into the commit reply',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
+  {
+    id: 'TDW6',
+    why:
+      '47-GAPS B37, 47.2-04, 2026-11-26: the commit failure arm of parseResponse reads `failure` (R4). Dropped, the commit refusal arrives with no kind.',
+    file: 'packages/net/src/protocol.ts',
+    find: '      const commitFailure = parseFailureKind(record[\'failure\'])\n',
+    replace: '      const commitFailure = parseFailureKind(undefined)\n',
+    caughtBy: ['packages/net/src/commit-reveal-wire.test.ts'],
+    // Observed by hand 2026-11-26: EXIT=1, `Tests  2 failed | 99 passed (101)`. Restored by the surgical inverse; `cmp` 0.
+    signature: 'round-trips a commit failure filed against the node, and encodes no key when it has none',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
+  {
+    id: 'TDW7',
+    why:
+      '47-GAPS B37, 47.2-04, 2026-11-26: agent.ts carries the executor failure kind into the commit refusal (R4, the :1667 site). Removed, a commit over a node-filed failure goes out with no kind.',
+    file: 'packages/net/src/agent.ts',
+    find: '              reason: outcome.reason,\n              ...(outcome.failure === undefined ? {} : { failure: outcome.failure }),\n',
+    replace: '              reason: outcome.reason,\n',
+    caughtBy: ['packages/net/src/commit-reveal-wire.test.ts'],
+    // Observed by hand 2026-11-26: EXIT=1, `Tests  1 failed | 100 passed (101)`. Restored by the surgical inverse; `cmp` 0.
+    signature: 'carries the failure kind of an executor that failed into the commit reply',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
+  {
+    id: 'TDW8',
+    why:
+      '47-GAPS B37, 47.2-04, 2026-11-26: agent.ts carries a replaced failure kind through the NET-10 egress replacement (R4, the :1710 site). Removed, a node-filed failure whose reason held the payload goes out with no kind.',
+    file: 'packages/net/src/agent.ts',
+    find: '      const replacedKind = outcome.ok ? undefined : outcome.failure\n',
+    replace: '      const replacedKind = outcome.ok ? undefined : undefined\n',
+    caughtBy: ['packages/net/src/sovereign-execution.test.ts'],
+    // Observed by hand 2026-11-26: EXIT=1, `Tests  1 failed | 100 passed (101)`. Restored by the surgical inverse; `cmp` 0.
+    signature: 'replaces a failure filed against the node that carried the payload with a refusal that keeps the kind',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
+  {
+    id: 'TDW9',
+    why:
+      '47-GAPS B37, 47.2-04, 2026-11-26: remoteDispatch files failure node as DispatchOutcome kind node (R3), from the key. Reverted to task for every failure, the B37 complaint returns: worker did not start is filed against the task.',
+    file: 'packages/net/src/churn.ts',
+    find: '      const kind = response.outcome.failure === \'node\' ? \'node\' : \'task\'\n',
+    replace: '      const kind = response.outcome.failure === \'node\' ? \'task\' : \'task\'\n',
+    caughtBy: ['packages/net/src/churn.test.ts'],
+    // Observed by hand 2026-11-26: EXIT=1, `Tests  3 failed | 98 passed (101)`. Restored by the surgical inverse; `cmp` 0.
+    signature: 'files a worker that did not start as node, from the executor through the agent to remoteDispatch',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
+  {
+    id: 'TDW10',
+    why:
+      '47-GAPS B37, 47.2-04 (orchestrator ruling 2026-11-26), 2026-11-26: orchestrator ruling (a): the thread files a cached module lost on replay as node, because the guest did not cause it. Dropped, the lost cache entry reads as the task.',
+    file: 'packages/core/src/executor/task-run.ts',
+    find: '        // 47.2-04 ruling: the guest did not cause a lost cache entry.\n        failure: \'node\',\n',
+    replace: '        // 47.2-04 ruling: the guest did not cause a lost cache entry.\n',
+    caughtBy: ['packages/core/src/executor/task-run.test.ts'],
+    // Observed by hand 2026-11-26: EXIT=1, `Tests  1 failed | 47 passed (48)`. Restored by the surgical inverse; `cmp` 0.
+    signature: 'refuses by name a re-post whose Module this thread no longer holds (47-GAPS A18)',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
+  {
+    id: 'TDW11',
+    why:
+      '47-GAPS B37, 47.2-04 (orchestrator ruling 2026-11-26), 2026-11-26: orchestrator ruling (c): the thread files a reply it cannot post back as node, because the guest did not cause it. Dropped, an unsendable reply reads as the task.',
+    file: 'packages/core/src/executor/task-run.ts',
+    find: '      // 47.2-04 ruling: the guest did not cause a reply that cannot be sent back.\n      failure: \'node\',\n',
+    replace: '      // 47.2-04 ruling: the guest did not cause a reply that cannot be sent back.\n',
+    caughtBy: ['packages/core/src/executor/task-run.test.ts'],
+    // Observed by hand 2026-11-26: EXIT=1, `Tests  2 failed | 46 passed (48)`. Restored by the surgical inverse; `cmp` 0.
+    signature: 'answers with the failure arm, naming what the post refused',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
+  {
+    id: 'TDW12',
+    why:
+      '47-GAPS B37, 47.2-04 (orchestrator ruling 2026-11-26), 2026-11-26: WorkerExecutor reads the thread reply failure node (orchestrator ruling). Ignored, rulings (a) and (c) are set by the thread and lost at the executor.',
+    file: 'packages/core/src/executor/worker-executor.ts',
+    find: '        failure: response.failure === \'node\' ? \'node\' : \'task\',\n',
+    replace: '        failure: response.failure === \'node\' ? \'task\' : \'task\',\n',
+    caughtBy: ['packages/core/src/executor/worker-executor.test.ts'],
+    // Observed by hand 2026-11-26: EXIT=1, `Tests  1 failed | 47 passed (48)`. Restored by the surgical inverse; `cmp` 0.
+    signature: 'files a thread refusal the thread filed against the node as the node',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
+  {
+    id: 'TDW13',
+    why:
+      '47-GAPS B37, 47.2-04, 2026-11-26: the egress replacement of a SUCCESS carries no kind: a successful output refused by the scan is a task condition (R4, agent.ts:732-734). A kind there would set a key on a refusal no executor classified.',
+    file: 'packages/net/src/agent.ts',
+    find: '      const replacedKind = outcome.ok ? undefined : outcome.failure\n',
+    replace: '      const replacedKind = outcome.ok ? \'task\' : outcome.failure\n',
+    caughtBy: ['packages/net/src/sovereign-execution.test.ts'],
+    // Observed by hand 2026-11-26: EXIT=1, `Tests  1 failed | 100 passed (101)`. Restored by the surgical inverse; `cmp` 0.
+    signature: 'replaces a success that carried the payload with a refusal that has no failure key',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
 ]
 
 /**
