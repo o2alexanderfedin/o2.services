@@ -121,3 +121,9 @@ packages/aot/artifacts/
 # would silently stop covering the third somebody adds — and the failure mode of that
 # omission is a private key in the history, which cannot be taken back by deleting it.
 .secrets/
+
+# Local build prefixes written by repo scripts. `scripts/build-coturn.sh` builds coturn into
+# `.cache/coturn` (and its build tree into `.cache/coturn-build`), and the e2e TURN harness looks
+# there before PATH. Ignored BEFORE anything writes into it, for `.o2-seed/`'s stated reason: six
+# specs snapshot `git status --porcelain` around themselves and assert it is unchanged.
+.cache/
