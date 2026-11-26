@@ -719,3 +719,57 @@ describe('47-GAPS B11 - FabricNode.stop drains its app endpoints', () => {
     console.info(`47-GAPS B11 stop joined a 2000 ms release: ${stoppedMs} ms`)
   }, 60_000)
 })
+
+/**
+ * 47.2-GAPS G3: `stop` drains the fabric endpoint before it closes it, as a release drains an
+ * app endpoint. Until then `stop` closed it at once when the app drain ended, so a fabric
+ * handler still running got no reply and a request that arrived next was dropped, and either
+ * sender waited out its whole 30 s timeout. The node here has no app endpoint, so the stop
+ * reaches the fabric endpoint at once. The handler is the fixture's own, served on `a.rpc`
+ * in place of the fabric's: the subject is the stop's order, not what the fabric answers.
+ */
+describe('47.2-GAPS G3 - FabricNode.stop drains its fabric endpoint', () => {
+  it('[G3] stop sends the reply to a fabric request in flight, and answers one past its bound and one that arrives meanwhile by name', async () => {
+    const [a, b] = await Promise.all([startNode('a'), startNode('b')])
+    await b.dial(a.multiaddrs[0]!)
+    let open = (): void => {}
+    const gate = new Promise<void>((resolve) => {
+      open = resolve
+    })
+    const seen: CanonicalValue[] = []
+    a.rpc.serve(async (_from, body) => {
+      seen.push(body)
+      if (body === 'stuck') return new Promise<CanonicalValue>(() => {})
+      await gate
+      return { answered: body }
+    })
+    const slow = failureOf(b.rpc.request(a.peerId, 'slow'))
+    const stuck = b.rpc.request(a.peerId, 'stuck')
+    await until(() => seen.length === 2, 10_000, 'both requests to reach the handler')
+
+    const stoppedAt = Date.now()
+    const stopping = a.stop()
+    // Sent after the stop began: it arrives at a fabric endpoint that is draining.
+    const late = b.rpc.request(a.peerId, 'late')
+    // The handler answers only after the stop began, so the reply is one the stop let out.
+    await new Promise((resolve) => setTimeout(resolve, 100))
+    open()
+    // A local bound, well under the 30 s request timeout: a reply the stop dropped would
+    // show here as `silent`, not as a 30 s wait.
+    const within = <T>(settling: Promise<T>): Promise<T | 'silent'> =>
+      Promise.race([settling, new Promise<'silent'>((resolve) => setTimeout(() => resolve('silent'), 10_000))])
+    const refusal = { error: `${a.peerId} is stopping, so its fabric endpoint answers no new request` }
+    const observed = {
+      slow: await within(slow),
+      stuck: await within(stuck.catch((cause: unknown) => String(cause))),
+      late: await within(late.catch((cause: unknown) => String(cause))),
+    }
+    console.info(`47.2-GAPS G3 fabric requests across a stop: ${JSON.stringify(observed)}`)
+    expect(observed).toEqual({ slow: null, stuck: refusal, late: refusal })
+    expect(await slow).toBeNull()
+    await stopping
+    const stoppedMs = Date.now() - stoppedAt
+    expect(stoppedMs).toBeLessThan(10_000)
+    console.info(`47.2-GAPS G3 stop with a fabric request past the stop drain bound: ${stoppedMs} ms`)
+  }, 60_000)
+})

@@ -1524,6 +1524,14 @@ function admittedOnly(
  */
 const APP_STOP_DRAIN_WITHIN_MS = 1_000
 
+/**
+ * 47.2-GAPS G3 - what a stopping tab's fabric endpoint answers a request with once its own
+ * drain began. `fabric-node.ts` uses the same text.
+ */
+function stoppingRefusal(peerId: string): string {
+  return `${peerId} is stopping, so its fabric endpoint answers no new request`
+}
+
 export class BrowserNode {
   readonly libp2p: Libp2p
   readonly transport: Libp2pTransport
@@ -3815,7 +3823,9 @@ export class BrowserNode {
     )
     // The fabric endpoint closes after the app drain, not before it: closed first, it dropped
     // every fabric request that arrived during the drain, and the sender waited out its 30 s
-    // timeout (measured, 47-GAPS B11).
+    // timeout (measured, 47-GAPS B11). 47.2-GAPS G3, as in `fabric-node.ts`: and it drains
+    // before it closes, so a new request is refused by name and a running handler is answered.
+    await this.rpc.drain({ refusal: stoppingRefusal(this.peerId), withinMs: APP_STOP_DRAIN_WITHIN_MS })
     this.rpc.close()
     // AUTH-02, and before the transport for `fabric-node.ts`'s stated reason: the verifier
     // holds two listeners on `libp2p`, and a stopped tab that kept them would react to a

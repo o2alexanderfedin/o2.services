@@ -1829,6 +1829,14 @@ function admittedOnly(
  */
 const APP_STOP_DRAIN_WITHIN_MS = 1_000
 
+/**
+ * 47.2-GAPS G3 - what a stopping node's fabric endpoint answers a request with once its own
+ * drain began (`RpcEndpoint.drain`'s refusal). `browser-node.ts` uses the same text.
+ */
+function stoppingRefusal(peerId: string): string {
+  return `${peerId} is stopping, so its fabric endpoint answers no new request`
+}
+
 export class FabricNode {
   readonly libp2p: Libp2p
   readonly transport: Libp2pTransport
@@ -4349,15 +4357,22 @@ export class FabricNode {
         await this.releaseAppEndpoint(protocol, { drainWithinMs: APP_STOP_DRAIN_WITHIN_MS }).catch(() => {})
       }),
     )
+    // Before the fabric drain and the transport, and not optional: a task in flight holds a
+    // live thread, and a thread nobody killed keeps the process alive after everything else
+    // has been shut down. `terminate()` is idempotent, and it resolves anything pending
+    // rather than leaving a caller awaiting a promise that will never settle. Before the
+    // drain (47.2-GAPS G3), so an exec in flight is answered now and does not hold the drain
+    // to its bound.
+    this.#compute.terminate()
     // The fabric endpoint closes after the app drain, not before it: closed first, it dropped
     // every fabric request that arrived during the drain, and the sender waited out its 30 s
-    // timeout (measured, 47-GAPS B11).
+    // timeout (measured, 47-GAPS B11). 47.2-GAPS G3: and it drains before it closes, as an app
+    // endpoint does. Closed at once, a fabric handler still running got no reply and a request
+    // that arrived next was dropped, and either sender waited out its 30 s timeout. Draining,
+    // a new request is refused by name, a running handler's reply is sent, and one still
+    // running past APP_STOP_DRAIN_WITHIN_MS is answered with the same refusal.
+    await this.rpc.drain({ refusal: stoppingRefusal(this.peerId), withinMs: APP_STOP_DRAIN_WITHIN_MS })
     this.rpc.close()
-    // Before the transport, and not optional: a task in flight holds a live thread,
-    // and a thread nobody killed keeps the process alive after everything else has
-    // been shut down. `terminate()` is idempotent, and it resolves anything pending
-    // rather than leaving a caller awaiting a promise that will never settle.
-    this.#compute.terminate()
     // AUTH-02, and before the transport: the verifier holds two listeners on `libp2p`, and
     // a stopped node that kept them would react to a `peer:connect` by issuing a records
     // request through an endpoint it has already closed.

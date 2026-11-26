@@ -7374,6 +7374,19 @@ export const MUTATIONS: readonly Mutation[] = [
     signatureSource: 'test-title',
     project: 'node',
   },
+  {
+    id: 'TDG3',
+    why:
+      '47.2-GAPS G3, 47.2-06d, 2026-11-26: stop drains the fabric endpoint before it closes it. Closed at once, a fabric handler still running got no reply and its sender waited out its 30 s timeout, and a request sent next got no named refusal.',
+    file: 'packages/node/src/fabric-node.ts',
+    find: '    await this.rpc.drain({ refusal: stoppingRefusal(this.peerId), withinMs: APP_STOP_DRAIN_WITHIN_MS })\n    this.rpc.close()\n',
+    replace: '    this.rpc.close()\n',
+    caughtBy: ['packages/node/src/app-endpoint.node.test.ts'],
+    // Observed by hand 2026-11-26: EXIT=1, `Tests  1 failed | 16 skipped (17)`, `AssertionError: expected { slow: 'silent', …(2) } to deeply equal { slow: null, …(2) }` (slow and stuck silent past the 10 s local bound; late `send-failed`). Restored by the surgical inverse; `cmp` 0.
+    signature: 'stop sends the reply to a fabric request in flight, and answers one past its bound and one that arrives meanwhile by name',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
 ]
 
 /**
