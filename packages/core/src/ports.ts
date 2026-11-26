@@ -118,8 +118,9 @@ export interface Task {
  * construction (`executor/attesting-executor.ts`), on the same terms as
  * `guardModuleProvenance`.
  *
- * The **failure arm carries nothing**: a failed execution attests nothing, because there
- * is no output and therefore no statement to sign.
+ * The **failure arm attests nothing and carries no output**: a failed execution has no
+ * output and therefore no statement to sign. It may carry `failure`, an
+ * {@link ExecutionFailureKind} naming whose condition ended the run (47-GAPS B37).
  */
 export type ExecutionOutcome =
   | {
@@ -167,7 +168,33 @@ export type ExecutionOutcome =
       peakMemoryPages: number
       attestation: AttestedResult
     }
-  | { ok: false; reason: string }
+  | {
+      ok: false
+      reason: string
+      /**
+       * Whose condition ended the run, as the executing node classified it (47-GAPS B37).
+       * Absent means not classified, and reads as the behaviour before the field existed.
+       *
+       * **Self-reported and unverified**, like `execMs`: a node that lies here is not caught.
+       * It is never on the success arm and never in signed or CID'd bytes. It is omitted
+       * when absent, never set to `undefined`, because the canonical encoder refuses
+       * `undefined`. Capacity is not an outcome: a node over capacity answers with the
+       * `error` frame, which a requestor already files as the node's condition.
+       */
+      failure?: ExecutionFailureKind
+    }
+
+/**
+ * Whose condition ended a failed execution (47-GAPS B37), set by the executing node.
+ *
+ * - `'task'`: the guest ran and failed, overran its deadline, or returned an output that
+ *   does not decode.
+ * - `'node'`: the guest never ran because of this node: its thread never started, the task
+ *   waited past its deadline, or the node was stopped.
+ *
+ * A classifier reads this and never the `reason` text.
+ */
+export type ExecutionFailureKind = 'task' | 'node'
 
 /**
  * Executes a task.

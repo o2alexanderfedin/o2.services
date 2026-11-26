@@ -308,7 +308,7 @@ describe('47-GAPS B32 — a thread that did not start is refused by name, not as
     const executor = new WorkerExecutor({ nodeId: 'server-7', blockstore, createThread: () => thread, deadlineMs: 40 })
 
     const outcome = await executor.execute(task)
-    expect(outcome).toStrictEqual({ ok: false, reason: 'worker did not start within 40ms on server-7' })
+    expect(outcome).toStrictEqual({ ok: false, reason: 'worker did not start within 40ms on server-7', failure: 'node' })
     // Still discarded: the task was posted to it, and killing it is the only way to take that back.
     expect(thread.kills).toBe(1)
     expect(executor.threadCount).toBe(0)
@@ -322,7 +322,7 @@ describe('47-GAPS B32 — a thread that did not start is refused by name, not as
     const pending = executor.execute(task)
     await settled('the task to be posted', () => thread.posted.length === 1)
     thread.start()
-    expect(await pending).toStrictEqual({ ok: false, reason: 'execution exceeded 40ms on server-7' })
+    expect(await pending).toStrictEqual({ ok: false, reason: 'execution exceeded 40ms on server-7', failure: 'task' })
     expect(thread.kills).toBe(1)
   })
 
@@ -337,7 +337,7 @@ describe('47-GAPS B32 — a thread that did not start is refused by name, not as
     thread.answer({ id: thread.posted[0]!.id, ok: false, reason: 'trapped' })
     expect(await first).toStrictEqual({ ok: false, reason: 'trapped' })
 
-    expect(await executor.execute(task)).toStrictEqual({ ok: false, reason: 'execution exceeded 40ms on server-7' })
+    expect(await executor.execute(task)).toStrictEqual({ ok: false, reason: 'execution exceeded 40ms on server-7', failure: 'task' })
   })
 })
 
@@ -380,8 +380,8 @@ describe('47-GAPS B36 — a task that waited in the queue past its deadline is r
     const tail = executor.execute(task)
     await settled('the head on the only thread and the tail queued behind it', () => executor.queued === 1)
 
-    expect(await head).toStrictEqual({ ok: false, reason: 'worker did not start within 40ms on server-7' })
-    expect(await tail).toStrictEqual({ ok: false, reason: 'queued past deadline 40ms on server-7' })
+    expect(await head).toStrictEqual({ ok: false, reason: 'worker did not start within 40ms on server-7', failure: 'node' })
+    expect(await tail).toStrictEqual({ ok: false, reason: 'queued past deadline 40ms on server-7', failure: 'node' })
     // The tail did come off the queue: a second thread exists only once the first was killed.
     expect(built.threads.length).toBe(2)
     expect(built.threads[1]?.posted.length).toBe(1)
@@ -401,10 +401,10 @@ describe('47-GAPS B36 — a task that waited in the queue past its deadline is r
     const tail = executor.execute(task)
     await settled('the tail to be queued', () => executor.queued === 1)
 
-    expect(await head).toStrictEqual({ ok: false, reason: 'worker did not start within 40ms on server-7' })
+    expect(await head).toStrictEqual({ ok: false, reason: 'worker did not start within 40ms on server-7', failure: 'node' })
     await settled('the tail to reach a fresh thread', () => built.threads[1]?.posted.length === 1)
     built.threads[1]?.start()
-    expect(await tail).toStrictEqual({ ok: false, reason: 'execution exceeded 40ms on server-7' })
+    expect(await tail).toStrictEqual({ ok: false, reason: 'execution exceeded 40ms on server-7', failure: 'task' })
   })
 })
 
@@ -961,7 +961,7 @@ describe('CAP-04 - a guest on a compute thread fetches by replay', () => {
     } finally {
       timers.mockRestore()
     }
-    expect(outcome).toStrictEqual({ ok: false, reason: 'execution exceeded 200ms on tab' })
+    expect(outcome).toStrictEqual({ ok: false, reason: 'execution exceeded 200ms on tab', failure: 'task' })
     // Armed once for the task: the one 200 ms timer, beside the session's own 300 ms one.
     expect(armed).toBe(1)
     expect(thread.kills).toBe(1)
@@ -1003,7 +1003,7 @@ describe('CAP-04 - a guest on a compute thread fetches by replay', () => {
     } finally {
       timers.mockRestore()
     }
-    expect(outcome).toStrictEqual({ ok: false, reason: 'execution exceeded 200ms on tab' })
+    expect(outcome).toStrictEqual({ ok: false, reason: 'execution exceeded 200ms on tab', failure: 'task' })
     expect(armed).toBe(1)
     expect(thread.kills).toBe(1)
   })

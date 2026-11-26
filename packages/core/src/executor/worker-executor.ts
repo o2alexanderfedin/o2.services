@@ -541,6 +541,9 @@ export class WorkerExecutor implements Executor {
         : waiting.queued
           ? queuedReason
           : `worker did not start within ${this.#deadlineMs}ms on ${this.nodeId}`,
+      // 47-GAPS B37, `ExecutionFailureKind`: a started thread ran the guest, which overran
+      // (`'task'`); an unstarted one ran none (`'node'`), whether or not the task waited.
+      failure: started ? 'task' : 'node',
     })
     this.#discardThread(
       thread,

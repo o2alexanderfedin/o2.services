@@ -293,7 +293,7 @@ describe('CAP-01 — a real BrowserNode refuses a declared module against sovere
       })
     }
     const short = await startTab('slow-start-short', { createWorker: slowStartingWorker(SLOW_START_MS), taskDeadlineMs: 300 })
-    expect(await runOn(short)).toStrictEqual({ ok: false, reason: `worker did not start within 300ms on ${short.peerId}` })
+    expect(await runOn(short)).toStrictEqual({ ok: false, reason: `worker did not start within 300ms on ${short.peerId}`, failure: 'node' })
 
     const covered = await startTab('slow-start-covered', { createWorker: slowStartingWorker(SLOW_START_MS) })
     const outcome = await runOn(covered)

@@ -13,6 +13,7 @@ export type {
   Blockstore,
   ComputeThread,
   ComputeThreadFactory,
+  ExecutionFailureKind,
   ExecutionOutcome,
   Executor,
   Governor,

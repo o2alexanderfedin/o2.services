@@ -238,7 +238,7 @@ describe('47-GAPS B32 — a worker that did not start, on a real thread', () => 
     const { blockstore, task } = await seeded(MODULE_ECHOES_INPUT)
     const executor = new WorkerExecutor({ nodeId: 'node', blockstore, createThread: slowStartingThread(900), deadlineMs: 300 })
     try {
-      expect(await executor.execute(task)).toStrictEqual({ ok: false, reason: 'worker did not start within 300ms on node' })
+      expect(await executor.execute(task)).toStrictEqual({ ok: false, reason: 'worker did not start within 300ms on node', failure: 'node' })
     } finally {
       executor.terminate()
     }
@@ -252,8 +252,8 @@ describe('47-GAPS B32 — a worker that did not start, on a real thread', () => 
     try {
       const head = executor.execute(task)
       const tail = executor.execute(task)
-      expect(await head).toStrictEqual({ ok: false, reason: 'worker did not start within 300ms on node' })
-      expect(await tail).toStrictEqual({ ok: false, reason: 'queued past deadline 300ms on node' })
+      expect(await head).toStrictEqual({ ok: false, reason: 'worker did not start within 300ms on node', failure: 'node' })
+      expect(await tail).toStrictEqual({ ok: false, reason: 'queued past deadline 300ms on node', failure: 'node' })
     } finally {
       executor.terminate()
     }
