@@ -1306,9 +1306,18 @@ const NODE_MEASUREMENT = {
    * red files are `aot-dispatch` (`Hook timed out in 900000ms`, the emulated lift 47.2-01
    * measured; its three cases are collected and counted) and `admission-agents` (one case,
    * 47.2-GAPS G13). `4594 + 160 = 4754`. `files` did not move (261 + 31 = 292).
+   *
+   * **`tests` 4754 -> 4767 on 2026-11-27 (Phase 47.2, plan 11, the final gate)**, read off two
+   * full-lane runs at `73ff56dc`, each run alone: `npx vitest run --project node`: `Test Files
+   * 257 passed | 4 skipped (261)`, `Tests 4569 passed | 38 skipped (4607)`, EXIT=0, `real` 94.03 s,
+   * 1-minute load 19.15 -> 87.34 (32 cores, other projects' jobs). `npx vitest run --project
+   * agents`: `Test Files 1 failed | 30 passed (31)`, `Tests 157 passed | 3 skipped (160)`, EXIT=1,
+   * `real` 1725.88 s, load 20.53 -> 22.82; the red file is `aot-dispatch` (SC5's limit). The 13
+   * new node-lane cases came in 47.2-10 and 47.2-11 (G13's unit cases). `4607 + 160 = 4767`.
+   * `files` did not move.
    */
   files: 292,
-  tests: 4754,
+  tests: 4767,
   /**
    * Sum of the per-file costs the table below records, over **every** file of **both**
    * projects: 1 098 805 ms for the `node` project's 198 files by the accounted window, plus
