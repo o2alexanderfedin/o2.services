@@ -1415,7 +1415,17 @@ const NODE_MEASUREMENT = {
    * **2 597 636 -> 2 595 277 on 2026-11-24 (47-GAPS B32).** `execution-deadline.node.test.ts`
    * retaken again, 12 409 -> 10 050 (-2 359); see its row.
    */
-  sumOfFileSpansMs: 2_595_277,
+  /**
+   * **2 595 277 -> 2 602 517 on 2026-11-26 (47.2-GAPS G9, 47.2-10).** Three listed rows retaken
+   * by the module-lifecycle instrument, medians of three solo runs: `enrolment-residual`
+   * 13 344 -> 14 585 (+1 241), `enrol-through-a-closed-door` 73 566 -> 73 097 (-469) and
+   * `app-endpoint` 29 800 -> 36 268 (+6 468); see their rows. The listed total and this field
+   * move by the same +7 240. Still a blend of runs. `admission-agents` was read too, because
+   * G13 changed what its wrong-issuer arm sends: 59 377, 60 183 and 59 794 ms on the fixed tree
+   * against 59 506, 60 141 and 60 480 with G13's wiring disabled, so G13 does not move it. Its
+   * row (104 662, a lane reading) was not retaken here.
+   */
+  sumOfFileSpansMs: 2_602_517,
   /**
    * What `--reporter=json` alone said the same two runs summed to: 979 703 ms for the
    * `node` project plus **343 313** ms for the eleven `aot` files as the `aot` run's own
@@ -2479,7 +2489,12 @@ const MEASURED_NODE_SPANS: readonly (readonly [string, number])[] = [
   // a whole-project run. Retaken again 2026-11-24 (47-GAPS B34, one case, about 1 s): 72 993 ->
   // 73 566 ms by the same instrument, three solo runs, 73 621, 73 566 and 73 565; 1-minute load
   // 14 to 16 on 32 cores, `real` 74.66 to 74.72 s at `(user+sys)/real` 0.57.
-  ['packages/node/src/enrol-through-a-closed-door.node.test.ts', 73_566],
+  // Retaken 2026-11-26 (47.2-GAPS G9, 47.2-10): 73 566 -> 73 097 ms. 47.2-06c moved its B26 case
+  // from a 4.5 s TCP hop to a hold released on the gate's refusal. Same instrument, three solo runs
+  // back to back at `e446daca`, recorded at the median; 73 096, 73 097 and 73 176 ms.
+  // 1-minute load 12.7 to 13.4 on 32 cores (other projects' jobs), `real` 74.17, 74.40 and 74.17 s
+  // at `(user+sys)/real` 0.57.
+  ['packages/node/src/enrol-through-a-closed-door.node.test.ts', 73_097],
   ['packages/node/src/sovereign-arm.node.test.ts', 61_788],
   ['packages/node/src/enrollment.node.test.ts', 48_300],
   ['packages/node/src/tree-reduce-agents.node.test.ts', 43_318],
@@ -2487,6 +2502,27 @@ const MEASURED_NODE_SPANS: readonly (readonly [string, number])[] = [
   ['packages/node/src/closed-fabric-agents.node.test.ts', 41_559],
   ['packages/node/src/auto-tls.node.test.ts', 40_146],
   ['packages/node/src/relay-admission.node.test.ts', 37_531],
+  // Added 2026-11-20 (Phase 47, plan 03, APP-01). Module-lifecycle instrument
+  // (`prepare + collect + setup + duration` off `TestModule.diagnostic()`), three solo runs on
+  // a 32-core host: 12 302, 11 514 and 12 480 ms, recorded at the median. 1-minute load 14.04
+  // at the start and 20.34 at the end (load/core 0.44 to 0.64; peak not polled), `real` 13.82,
+  // 12.66 and 14.00 s at `(user+sys)/real` 0.77, 0.73 and 0.79. The file starts up to three
+  // real `FabricNode`s per case, one of them an enrolment provider, and two cases wait out an
+  // RPC timeout on purpose, so the cost is real-node wall clock rather than CPU. A second
+  // reader (vitest `Duration`, three solo runs at load/core about 0.2) gave 11 210, 11 370 and
+  // 11 500 ms. Either way it clears `SLOW_CUTOFF_MS` about elevenfold.
+  // Retaken 2026-11-23 (Phase 47, plan 23, the gate): 12 302 -> 29 800 ms. Module-lifecycle
+  // instrument (`prepare + collect + setup + duration` off `TestModule.diagnostic()`), three solo
+  // runs back to back on a 32-core host, recorded at the median; 29 032, 31 722 and 29 800 ms.
+  // 1-minute load 18.8 to 25.9, `real` 30.32, 33.52 and 31.20 s at `(user+sys)/real` 0.40, 0.48 and
+  // 0.42, so most of it is waiting (bounded drains and timeouts), not CPU. The full node lane read
+  // 35 400 ms. 47-GAPS A5, A6, B10 and B11 (47-24) added cases after the 12 302 ms row; this
+  // replaces it.
+  // Retaken 2026-11-26 (47.2-GAPS G9, 47.2-10): 29 800 -> 36 268 ms. 47.2-06d added `[G3]` and
+  // 47.2-06e added `[G10]`. Same instrument, three solo runs back to back, recorded at the median;
+  // 36 548, 36 198 and 36 268 ms. 1-minute load 12.6 to 13.2 on 32 cores, `real` 37.63, 37.28 and
+  // 37.34 s at `(user+sys)/real` 0.32. 47.2-06d's six lanes read 35 611-37 539 ms.
+  ['packages/node/src/app-endpoint.node.test.ts', 36_268],
   ['packages/node/src/reachability.node.test.ts', 34_678],
   ['packages/node/src/enrollment-cost.node.test.ts', 32_964],
   ['packages/node/src/enrolment-needs-no-reservation.node.test.ts', 31_776],
@@ -2508,23 +2544,6 @@ const MEASURED_NODE_SPANS: readonly (readonly [string, number])[] = [
   // load 17.7 to 44.4. 47-13, 47-16 and 47-19 added real-node blocks (success criteria 1 and 2, the
   // one-service block) after the 8 120 ms row was taken, and each recorded it stale.
   ['packages/node/src/reach-fetch.node.test.ts', 29_923],
-  // Added 2026-11-20 (Phase 47, plan 03, APP-01). Module-lifecycle instrument
-  // (`prepare + collect + setup + duration` off `TestModule.diagnostic()`), three solo runs on
-  // a 32-core host: 12 302, 11 514 and 12 480 ms, recorded at the median. 1-minute load 14.04
-  // at the start and 20.34 at the end (load/core 0.44 to 0.64; peak not polled), `real` 13.82,
-  // 12.66 and 14.00 s at `(user+sys)/real` 0.77, 0.73 and 0.79. The file starts up to three
-  // real `FabricNode`s per case, one of them an enrolment provider, and two cases wait out an
-  // RPC timeout on purpose, so the cost is real-node wall clock rather than CPU. A second
-  // reader (vitest `Duration`, three solo runs at load/core about 0.2) gave 11 210, 11 370 and
-  // 11 500 ms. Either way it clears `SLOW_CUTOFF_MS` about elevenfold.
-  // Retaken 2026-11-23 (Phase 47, plan 23, the gate): 12 302 -> 29 800 ms. Module-lifecycle
-  // instrument (`prepare + collect + setup + duration` off `TestModule.diagnostic()`), three solo
-  // runs back to back on a 32-core host, recorded at the median; 29 032, 31 722 and 29 800 ms.
-  // 1-minute load 18.8 to 25.9, `real` 30.32, 33.52 and 31.20 s at `(user+sys)/real` 0.40, 0.48 and
-  // 0.42, so most of it is waiting (bounded drains and timeouts), not CPU. The full node lane read
-  // 35 400 ms. 47-GAPS A5, A6, B10 and B11 (47-24) added cases after the 12 302 ms row; this
-  // replaces it.
-  ['packages/node/src/app-endpoint.node.test.ts', 29_800],
   ['packages/node/src/late-combine.node.test.ts', 24_187],
   ['tools/aot/cross-machine.node.test.ts', 23_678],
   // Retaken 2026-11-23 (Phase 47, plan 23, the gate): 16 724 -> 21 363 ms. Module-lifecycle
@@ -2542,9 +2561,14 @@ const MEASURED_NODE_SPANS: readonly (readonly [string, number])[] = [
   ['packages/node/src/admission.node.test.ts', 17_045],
   ['packages/node/src/certificate-verification.node.test.ts', 16_577],
   ['packages/node/src/speculation-agents.node.test.ts', 15_972],
+  // Retaken 2026-11-26 (47.2-GAPS G9, 47.2-10): 13 344 -> 14 585 ms. 47.2-06c added the forced
+  // out-of-budget case. Module-lifecycle instrument (`prepare + collect + setup + duration` off
+  // `TestModule.diagnostic()`), three solo runs back to back, recorded at the median; 14 585,
+  // 14 610 and 14 560 ms. 1-minute load 12.9 to 13.4 on 32 cores, `real` 15.65-15.68 s at
+  // `(user+sys)/real` 0.85.
+  ['packages/node/src/enrolment-residual.node.test.ts', 14_585],
   ['packages/node/src/peer-gate.node.test.ts', 13_604],
   ['packages/node/src/dht-registration.node.test.ts', 13_363],
-  ['packages/node/src/enrolment-residual.node.test.ts', 13_344],
   ['packages/node/src/transport-bounds.node.test.ts', 13_231],
   ['packages/node/src/churn-agents.node.test.ts', 12_552],
   ['packages/node/src/owner-domain-agents.node.test.ts', 12_482],
