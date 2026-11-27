@@ -408,7 +408,8 @@ async function advertised(): Promise<readonly string[]> {
  * whether the tab's reservation was missing on its side, or on the seed's side. This reads
  * both: the seed's advertised peers, the tab's own `addresses()` (a `circuit` entry is a
  * reservation the tab holds), the tab's `peers()` (whether it holds a connection to the
- * seed), and the tail of the seed's stderr. It runs on the failure path only and changes no
+ * seed), the fixture nodes' peer ids and direct addresses (47.2-GAPS G4), and the tail of the
+ * seed's stderr. It runs on the failure path only and changes no
  * predicate and no budget. Every read is caught, so a page or a seed that is gone shows up as
  * its error text and never replaces the timed-out message.
  */
@@ -426,6 +427,14 @@ async function seedAndTabHold(tab: Page | undefined): Promise<unknown> {
   return {
     seedPeerAddrs: await settle(advertised),
     seedPeerId: seed?.peerId ?? '(no seed)',
+    // 47.2-GAPS G4: B38's one red held its reservation on a peer id the capture could not name,
+    // so the fixture nodes' own peer ids and direct addresses (which carry the ws port) are here.
+    providerPeerId: provider?.peerId ?? '(no provider)',
+    providerAddr: provider === undefined ? '(no provider)' : providerAddr,
+    strangerPeerId: strangerNode?.peerId ?? '(no stranger)',
+    strangerAddr: strangerNode === undefined ? '(no stranger)' : strangerAddr,
+    memberPeerId: memberNode?.peerId ?? '(no member)',
+    memberAddr: memberNode === undefined ? '(no member)' : memberAddr,
     tabAddresses:
       tab === undefined ? '(no page)' : await settle(async () => tab.evaluate(() => window.o2.addresses())),
     tabPeers: tab === undefined ? '(no page)' : await settle(async () => tab.evaluate(() => window.o2.peers())),
