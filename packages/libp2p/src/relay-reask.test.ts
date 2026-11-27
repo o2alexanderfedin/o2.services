@@ -146,6 +146,31 @@ describe('RelayReask', () => {
     expect(asks).toEqual(['discovered', 'discovered'])
   })
 
+  // 47.2-GAPS G13, 2026-11-26. The order measured on `admission-agents.node.test.ts`'s
+  // wrong-issuer arm: the door refused the first ask on the certificate, the second ask was
+  // dropped, and before this the third (`configured`) RESERVE was refused a second time.
+  it('[G13] sends nothing more when the door refused after it asked this node for its records', async () => {
+    const { reask, asks, listeners } = scripted(['refused', 'cleared', 'refused'], false, 60_000)
+    expect(await reask.reask([RELAY], (relay) => relay.equals(RELAY))).toEqual([
+      { relay: RELAY.toString(), kind: 'refused', reason: 'reservation failed with status PERMISSION_DENIED' },
+    ])
+    expect(asks).toEqual(['discovered'])
+    expect(listeners.size).toBe(0)
+  })
+
+  it('[G13] asks on, as B21 does, when the records request came from another relay only', async () => {
+    const other = peerIdFromString('12D3KooWQYhTNQdmr3ArTeUHRYzFg94BKyTkoWBDWez9kSCVe2Xo')
+    const { reask, asks } = scripted(['refused', 'cleared', 'ok'], false, 60_000)
+    expect((await reask.reask([RELAY], (relay) => relay.equals(other)))[0]?.kind).toBe('held-as-configured')
+    expect(asks).toEqual(['discovered', 'discovered', 'configured'])
+  })
+
+  it('[G13] asks on after a first ask that got no door answer, even from a relay that asked', async () => {
+    const { reask, asks } = scripted(['never', 'had-enough', 'ok'])
+    expect((await reask.reask([RELAY], () => true))[0]?.kind).toBe('held-as-configured')
+    expect(asks).toEqual(['discovered', 'discovered', 'configured'])
+  })
+
   it('says so when no transport was wrapped, or the one wrapped has no reservation store', async () => {
     const unwrapped = new RelayReask()
     expect(unwrapped.ready).toBe(false)

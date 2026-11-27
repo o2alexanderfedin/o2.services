@@ -74,6 +74,22 @@ import type { PeerId } from '@libp2p/interface'
  * running beside it would be read as dropped, and the `'configured'` ask could reach the door
  * before that job's answer. Neither tier sets the concurrency.
  *
+ * ## A refusal after the door read the certificate is final (47.2-GAPS G13, 2026-11-26)
+ *
+ * The B21 repair made a dropped second ask go to `'configured'`. A node whose first ask the door
+ * refused *on its certificate* (an issuer the door does not pin) then sent a third RESERVE and was
+ * refused again. Measured 2026-11-26 with a temporary trace on `admission-agents.node.test.ts`'s
+ * wrong-issuer arm: ask 1 `discovered` `PERMISSION_DENIED` (+738 ms), ask 2 `discovered`
+ * dropped (+10 ms, the other provider filled the slot), ask 3 `configured` `PERMISSION_DENIED`.
+ * From the asks alone that is the B21 order (refused, dropped, configured), so the discriminator
+ * comes from outside: {@link RelayReask.reask}'s `answered` says whether this node's endpoint took
+ * a `records` request from that relay. If it did when the first ask is refused, the door could
+ * read the certificate, the refusal is final, and no second ask is sent.
+ *
+ * **A stated limit:** taking a request is not the door receiving the answer in its budget. A reply
+ * that lands after the door's deadline reads as answered, so that node is not asked again. Any
+ * `records` request from the relay counts, not only the admission gate's.
+ *
  * ## Stopping (47-GAPS B30)
  *
  * The re-ask is not awaited by a node's start, so it can still be running when the node
@@ -128,6 +144,9 @@ const HAD_ENOUGH = 'HadEnoughRelaysError'
 
 /** What an ask settles to when the store cleared its queue with the ask in it. Not a refusal. */
 const DROPPED = 'ReaskDroppedError'
+
+/** The status a door refuses this node with by name (libp2p's message carries it). */
+const DENIED = 'PERMISSION_DENIED'
 
 /** What an ask settles to when {@link REASK_BOUND_MS} ran out. No door answer either. */
 const BOUND = 'ReaskBoundError'
@@ -236,8 +255,19 @@ export class RelayReask {
    * Ask each configured relay for a reservation, as the module docblock describes.
    *
    * Never rejects. Call it after `serveAgent` and only on a node that holds a certificate.
+   *
+   * `answered(relay)` says whether this node's served endpoint took a `records` request from
+   * that relay (47.2-GAPS G13). It is read once, when the first ask ends with the door's own
+   * refusal. If it is true, the door could read this node's certificate before it refused, so
+   * the refusal is final and nothing more is sent: the B24 rule, one ask earlier. If it is
+   * false, the refusal was decided without an answer (the B25/B26 window) and the asks go on
+   * as before. Leaving it out is the reading of a node that cannot tell, which is the
+   * behaviour before G13.
    */
-  async reask(relays: readonly PeerId[]): Promise<readonly ReaskOutcome[]> {
+  async reask(
+    relays: readonly PeerId[],
+    answered: (relay: PeerId) => boolean = () => false,
+  ): Promise<readonly ReaskOutcome[]> {
     const asker = this.#asker
     const boundMs = this.#boundMs
     const stop = this.#stop.signal
@@ -258,6 +288,8 @@ export class RelayReask {
         if (first.name === STOPPED) return { relay, kind: 'stopped' }
         if (first.name === HAD_ENOUGH) return configured()
         if (first.name === DROPPED) return configured()
+        // 47.2-GAPS G13: a door that read this node's certificate and refused it refused by name.
+        if (first.message.includes(DENIED) && answered(peerId)) return { relay, kind: 'refused', reason: first.message }
         const second = await ask(asker, peerId, 'discovered', boundMs, stop)
         if (second.ok) return { relay, kind: 'held-on-second-ask' }
         if (second.name === STOPPED) return { relay, kind: 'stopped' }

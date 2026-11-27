@@ -140,6 +140,7 @@ import {
   UNREACHABLE_PROVIDER,
   authorizeCapability,
   enrolOverRpc,
+  parseRequest,
   // SCHED-03's refusal string, imported rather than composed a second time here: one
   // sentence a requestor reads, in one place, on `pausedRefusal`'s own discipline.
   pausedRefusal,
@@ -3219,6 +3220,13 @@ export class BrowserNode {
       lifecycle,
       relayReask,
     })
+    // 47.2-GAPS G13: the relays whose `records` request this tab's served handler took, read by
+    // `RelayReask` to tell a refusal made on the certificate from one made before it could
+    // answer. Only the served handler reports. See `fabric-node.ts`, which does the same.
+    const answeredRecords = new Set<string>()
+    rpc.onRequest((from, body) => {
+      if (parseRequest(body)?.kind === 'records') answeredRecords.add(from)
+    })
     serveAgent({
       rpc,
       // VER-08 — the signing layer, which is the outermost one. Every `exec` reply this
@@ -3404,7 +3412,10 @@ export class BrowserNode {
     // answer `records`, so a gated relay may have refused its RESERVE. It can answer now, so
     // each relay is asked once more. See `RelayReask` for the measurement and the bound.
     if (certificate !== null && relayPeerIds.length > 0) {
-      void relayReask.reask(relayPeerIds.map((relay) => peerIdFromString(relay)))
+      void relayReask.reask(
+        relayPeerIds.map((relay) => peerIdFromString(relay)),
+        (relay) => answeredRecords.has(relay.toString()),
+      )
     }
 
     // Started here, and the trigger is start **and every peer arrival**.

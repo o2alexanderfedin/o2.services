@@ -492,3 +492,34 @@ describe('RpcEndpoint — a reply whose send failed is sent once more (47.2-GAPS
     }
   })
 })
+
+/**
+ * 47.2-GAPS G13 — `onRequest` reports the requests the served handler takes, and only those.
+ * A node reads from it which relays asked it for `records` once it could answer, so a request
+ * that arrived before `serve` (the B25/B26 window) must not be reported.
+ */
+describe('RpcEndpoint.onRequest (47.2-GAPS G13)', () => {
+  it('[G13] reports a request the served handler takes, and not one that came before serve', async () => {
+    const transport = scriptedTransport()
+    const rpc = new RpcEndpoint(transport, { timeoutMs: 5_000 })
+    const seen: string[] = []
+    const unsubscribe = rpc.onRequest((from, body) => {
+      seen.push(`${from} ${JSON.stringify(body)}`)
+    })
+    try {
+      transport.deliver('early', { k: 'req', id: 1, body: { kind: 'records' } })
+      await new Promise((resolve) => setTimeout(resolve, 0))
+      expect(seen).toEqual([])
+      rpc.serve(async () => ({ ok: true }))
+      transport.deliver('relay', { k: 'req', id: 2, body: { kind: 'records' } })
+      await new Promise((resolve) => setTimeout(resolve, 0))
+      expect(seen).toEqual(['relay {"kind":"records"}'])
+      unsubscribe()
+      transport.deliver('relay', { k: 'req', id: 3, body: { kind: 'records' } })
+      await new Promise((resolve) => setTimeout(resolve, 0))
+      expect(seen).toHaveLength(1)
+    } finally {
+      rpc.close()
+    }
+  })
+})

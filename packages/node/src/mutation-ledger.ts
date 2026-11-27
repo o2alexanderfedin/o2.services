@@ -7400,6 +7400,48 @@ export const MUTATIONS: readonly Mutation[] = [
     signatureSource: 'test-title',
     project: 'node',
   },
+  // 47.2-GAPS G13, 47.2-10, orchestrator ruling 2026-11-26 (option b) under the owner's
+  // delegation: a door that read this node's certificate and refused it is not asked again.
+  // Each plant observed by hand 2026-11-26; restored by the surgical inverse, `cmp` 0.
+  {
+    id: 'TDG13',
+    why:
+      '47.2-GAPS G13, 47.2-10, 2026-11-26: a first ask the door refused with PERMISSION_DENIED, after this node answered its records request, is final. Without it the second ask is dropped when another relay fills the slot, the configured ask sends a third RESERVE, and the door refuses a certificate it already read a second time (admission-agents wrong-issuer arm: two refusal lines against the stranger one).',
+    file: 'packages/libp2p/src/relay-reask.ts',
+    find: "        if (first.message.includes(DENIED) && answered(peerId)) return { relay, kind: 'refused', reason: first.message }\n",
+    replace: '',
+    caughtBy: ['packages/libp2p/src/relay-reask.test.ts'],
+    // Observed by hand 2026-11-26: EXIT=1, `Tests  1 failed | 15 passed (16)`, `expected [ 'discovered', 'discovered', …(1) ] to deeply equal [ 'discovered' ]`. Restored by the surgical inverse; `cmp` 0.
+    signature: '[G13] sends nothing more when the door refused after it asked this node for its records',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
+  {
+    id: 'TDG13b',
+    why:
+      '47.2-GAPS G13, 47.2-10, 2026-11-26: RpcEndpoint.onRequest reports each request the served handler takes. Without the dispatch no tier learns which relay asked for records, so every refusal reads as made before the node could answer and the door is asked again.',
+    file: 'packages/net/src/rpc.ts',
+    find: '    if (this.#draining === null) for (const listener of this.#requestListeners) listener(from, body)\n',
+    replace: '    void this.#requestListeners\n',
+    caughtBy: ['packages/net/src/rpc.test.ts'],
+    // Observed by hand 2026-11-26: EXIT=1, `Tests  1 failed | 14 passed (15)`, `expected [] to deeply equal [ 'relay {"kind":"records"}' ]`. Restored by the surgical inverse; `cmp` 0.
+    signature: '[G13] reports a request the served handler takes, and not one that came before serve',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
+  {
+    id: 'TDG13c',
+    why:
+      '47.2-GAPS G13, 47.2-10, 2026-11-26: FabricNode passes RelayReask the relays whose records request it answered. Without it the agent tier never reads a refusal as final, and the wrong-issuer outsider prints two refusal lines against the stranger one.',
+    file: 'packages/node/src/fabric-node.ts',
+    find: '        (relay) => answeredRecords.has(relay.toString()),\n',
+    replace: '        () => answeredRecords.size < 0,\n',
+    caughtBy: ['packages/node/src/admission-agents.node.test.ts'],
+    // Observed by hand 2026-11-26: the whole file, EXIT=1, `Tests  1 failed | 5 passed (6)`, `expected [ …(2) ] to strictly equal [ Array(1) ]` at :1062, real 57.59. Restored by the surgical inverse; `cmp` 0.
+    signature: 'refuses a certificate from an unpinned issuer, and the joiner is told the same thing as one holding no certificate at all',
+    signatureSource: 'test-title',
+    project: 'agents',
+  },
   {
     id: 'TDL1',
     why:

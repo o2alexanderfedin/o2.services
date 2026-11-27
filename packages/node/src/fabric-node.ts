@@ -163,6 +163,7 @@ import {
   UNREACHABLE_PROVIDER,
   authorizeCapability,
   encodeRequest,
+  parseRequest,
   enrolOverRpc,
   parseResponse,
   refusesWhileStopping,
@@ -3603,6 +3604,14 @@ export class FabricNode {
     // two-device defect found on hardware, one tier down. The LAN demo hid it,
     // because `SeedServer` reads `reservedPeerIds` in-process and never asks over
     // the wire.
+    // 47.2-GAPS G13: the relays whose `records` request this node's served handler took. A
+    // relay in it that then refuses the re-ask's first RESERVE could read the certificate, so
+    // `RelayReask` reads that refusal as final. Only the served handler reports, so a request
+    // that came before `serveAgent` (the B25/B26 window) is not counted.
+    const answeredRecords = new Set<string>()
+    rpc.onRequest((from, body) => {
+      if (parseRequest(body)?.kind === 'records') answeredRecords.add(from)
+    })
     serveAgent({
       rpc,
       // VER-08 — the signing layer, which is the outermost one. Every `exec` reply this
@@ -3735,7 +3744,10 @@ export class FabricNode {
     // start is not held on a relay. The relay's gate decides every RESERVE this sends. See
     // `RelayReask` for the asks and their bound.
     if (certificate !== null && relayPeerIds.length > 0) {
-      void relayReask.reask(relayPeerIds.map((relay) => peerIdFromString(relay)))
+      void relayReask.reask(
+        relayPeerIds.map((relay) => peerIdFromString(relay)),
+        (relay) => answeredRecords.has(relay.toString()),
+      )
     }
 
     // Started here, and the trigger is start **and every peer arrival** rather than start

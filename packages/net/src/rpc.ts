@@ -183,6 +183,7 @@ export class RpcEndpoint {
   readonly #unsubscribe: () => void
   readonly #answering = new Set<Answering>()
   #handler: RpcHandler | null = null
+  readonly #requestListeners = new Set<(from: string, body: CanonicalValue) => void>()
   /** The refusal new requests get once {@link drain} began; `null` before. */
   #draining: string | null = null
   #nextId = 1
@@ -203,6 +204,19 @@ export class RpcEndpoint {
   /** Install the handler for inbound requests. Replaces any previous handler. */
   serve(handler: RpcHandler): void {
     this.#handler = handler
+  }
+
+  /**
+   * Call `listener` with each inbound request the served handler takes, just before it runs.
+   * A request that arrives with no handler installed, or while draining, is not reported.
+   * Returns the unsubscribe. `listener` must not throw (47.2-GAPS G13: a node reads from this
+   * which relays asked it for `records` once it could answer).
+   */
+  onRequest(listener: (from: string, body: CanonicalValue) => void): () => void {
+    this.#requestListeners.add(listener)
+    return () => {
+      this.#requestListeners.delete(listener)
+    }
   }
 
   /**
@@ -420,6 +434,7 @@ export class RpcEndpoint {
     // 47-GAPS B10: once a drain began, a new request is refused by name, never dropped.
     const handler = this.#draining === null ? this.#handler : refuseWith(this.#draining)
     if (handler === null) return
+    if (this.#draining === null) for (const listener of this.#requestListeners) listener(from, body)
 
     let finish = (): void => {}
     const done = new Promise<void>((resolve) => {
