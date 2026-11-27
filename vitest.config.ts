@@ -1426,11 +1426,16 @@ const NODE_MEASUREMENT = {
    * row (104 662, a lane reading) was not retaken here.
    */
   /**
+   * **2 634 702 -> 2 622 889 on 2026-11-26 (47.2-11, G16).** `tools/aot/cli.node.test.ts` retaken,
+   * 38 570 -> 26 757 (-11 813), the median of three solo runs by the module-lifecycle instrument;
+   * see its row. The listed total and this field move by the same amount.
+   */
+  /**
    * **2 602 517 -> 2 634 702 on 2026-11-26 (47.2-10, G2).** `tools/aot/cli.node.test.ts` retaken,
    * 6 385 -> 38 570 (+32 185), the median of three solo runs by the module-lifecycle instrument;
    * see its row. The listed total and this field move by the same amount.
    */
-  sumOfFileSpansMs: 2_634_702,
+  sumOfFileSpansMs: 2_622_889,
   /**
    * What `--reporter=json` alone said the same two runs summed to: 979 703 ms for the
    * `node` project plus **343 313** ms for the eleven `aot` files as the `aot` run's own
@@ -2506,13 +2511,6 @@ const MEASURED_NODE_SPANS: readonly (readonly [string, number])[] = [
   ['packages/node/src/quorum-agents.node.test.ts', 41_792],
   ['packages/node/src/closed-fabric-agents.node.test.ts', 41_559],
   ['packages/node/src/auto-tls.node.test.ts', 40_146],
-  // Retaken 2026-11-26 (47.2-10, 47.2-GAPS G2): 6 385 -> 38 570 ms. G2 added two cases, one of
-  // which builds a static hello ELF in the elfconv image and lifts it until `docker ps` shows its
-  // container. Module-lifecycle instrument, three solo runs back to back in `--project aot` at
-  // `1545e90f`, recorded at the median; 47 002, 28 561 and 38 570 ms. 1-minute load 23.6 to 33.9
-  // on 32 cores (other projects' jobs), `real` 50.06, 30.57 and 40.66 s at `(user+sys)/real` 0.29,
-  // 0.54 and 0.43: mostly waiting on the container build. Wide, and docker-dependent.
-  ['tools/aot/cli.node.test.ts', 38_570],
   ['packages/node/src/relay-admission.node.test.ts', 37_531],
   // Added 2026-11-20 (Phase 47, plan 03, APP-01). Module-lifecycle instrument
   // (`prepare + collect + setup + duration` off `TestModule.diagnostic()`), three solo runs on
@@ -2556,6 +2554,19 @@ const MEASURED_NODE_SPANS: readonly (readonly [string, number])[] = [
   // load 17.7 to 44.4. 47-13, 47-16 and 47-19 added real-node blocks (success criteria 1 and 2, the
   // one-service block) after the 8 120 ms row was taken, and each recorded it stale.
   ['packages/node/src/reach-fetch.node.test.ts', 29_923],
+  // Retaken 2026-11-26 (47.2-10, 47.2-GAPS G2): 6 385 -> 38 570 ms. G2 added two cases, one of
+  // which builds a static hello ELF in the elfconv image and lifts it until `docker ps` shows its
+  // container. Module-lifecycle instrument, three solo runs back to back in `--project aot` at
+  // `1545e90f`, recorded at the median; 47 002, 28 561 and 38 570 ms. 1-minute load 23.6 to 33.9
+  // on 32 cores (other projects' jobs), `real` 50.06, 30.57 and 40.66 s at `(user+sys)/real` 0.29,
+  // 0.54 and 0.43: mostly waiting on the container build. Wide, and docker-dependent.
+  // Retaken 2026-11-26 (47.2-11, 47.2-GAPS G16): 38 570 -> 26 757 ms. G16 added two cases, each
+  // a fixture spec in its own vitest process with a stub docker. Same instrument, three solo runs
+  // back to back in `--project aot` at the G16 commit, recorded at the median; 27 565, 26 757 and
+  // 26 741 ms. 1-minute load 20.7 to 23.8 on 32 cores (other projects' jobs), `real` 28.91, 28.07
+  // and 28.16 s. Lower than 47.2-10's wide median with two cases more, so it reads the container
+  // build's variance, not the new cases.
+  ['tools/aot/cli.node.test.ts', 26_757],
   ['packages/node/src/late-combine.node.test.ts', 24_187],
   ['tools/aot/cross-machine.node.test.ts', 23_678],
   // Retaken 2026-11-23 (Phase 47, plan 23, the gate): 16 724 -> 21 363 ms. Module-lifecycle
