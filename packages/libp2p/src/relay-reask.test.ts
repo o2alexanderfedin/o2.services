@@ -1,6 +1,6 @@
 import { peerIdFromString } from '@libp2p/peer-id'
 import { describe, expect, it } from 'vitest'
-import { RelayReask } from './relay-reask.ts'
+import { RecordsAsks, RelayReask } from './relay-reask.ts'
 import type { ReservationAsker } from './relay-reask.ts'
 
 /**
@@ -169,6 +169,40 @@ describe('RelayReask', () => {
     const { reask, asks } = scripted(['never', 'had-enough', 'ok'])
     expect((await reask.reask([RELAY], () => true))[0]?.kind).toBe('held-as-configured')
     expect(asks).toEqual(['discovered', 'discovered', 'configured'])
+  })
+
+  // 47.2-GAPS G13 limit (1), narrowed in 47.2-11. The ordering measured on a member whose answers
+  // were held at the door: it took several of the door's `records` asks, the door refused for
+  // want of an answer, and the refusal was read as one made on the certificate, so the member was
+  // never asked again. The gate asks again only while it holds no answer, so a relay that asked
+  // twice is not read as answered, and the re-ask goes on to a reservation.
+  it('[G13e] asks once more, and ends held, when the door asked this node twice before it refused', async () => {
+    const asked = new RecordsAsks()
+    asked.took(RELAY.toString())
+    asked.took(RELAY.toString())
+    const { reask, asks } = scripted(['refused', 'ok'])
+    expect(await reask.reask([RELAY], (relay) => asked.has(relay.toString()))).toEqual([
+      { relay: RELAY.toString(), kind: 'held-on-second-ask' },
+    ])
+    expect(asks).toEqual(['discovered', 'discovered'])
+  })
+
+  it('[G13e] counts a relay that asked exactly once, and never again once it asked twice', () => {
+    const asked = new RecordsAsks()
+    const relay = RELAY.toString()
+    const other = '12D3KooWQYhTNQdmr3ArTeUHRYzFg94BKyTkoWBDWez9kSCVe2Xo'
+    expect(asked.has(relay)).toBe(false)
+    asked.took(relay)
+    expect(asked.has(relay)).toBe(true)
+    expect(asked.size).toBe(1)
+    asked.took(relay)
+    expect(asked.has(relay)).toBe(false)
+    asked.took(relay)
+    expect(asked.has(relay)).toBe(false)
+    expect(asked.size).toBe(0)
+    asked.took(other)
+    expect(asked.has(other)).toBe(true)
+    expect(asked.size).toBe(1)
   })
 
   it('says so when no transport was wrapped, or the one wrapped has no reservation store', async () => {

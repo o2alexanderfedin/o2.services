@@ -88,7 +88,9 @@ import type { PeerId } from '@libp2p/interface'
  *
  * **A stated limit:** taking a request is not the door receiving the answer in its budget. A reply
  * that lands after the door's deadline reads as answered, so that node is not asked again. Any
- * `records` request from the relay counts, not only the admission gate's.
+ * `records` request from the relay counts, not only the admission gate's. **Narrowed in 47.2-11**
+ * ({@link RecordsAsks}): a relay that asked twice is not read as answered, because the gate asks
+ * again only while it holds no answer. A single ask answered late is still read as answered.
  *
  * ## Stopping (47-GAPS B30)
  *
@@ -228,6 +230,48 @@ async function ask(
   }
 }
 
+/**
+ * The relays that asked this node for `records` **exactly once** since it began serving: what a
+ * tier passes to {@link RelayReask.reask} as `answered` (47.2-GAPS G13).
+ *
+ * A tier calls {@link took} for each `records` request its served handler takes. A second
+ * request from the same relay takes that relay out for good, because the admission gate
+ * (`relayAdmissionGate` in `fabric-node.ts`) asks again only while it holds no answer: a second
+ * ask says the door did not hold this node's first answer within its attempt window, so a
+ * refusal after it may have been made for want of an answer, and the re-ask goes on.
+ *
+ * Measured in 47.2-11 with a temporary trace: a member whose answers were held at the door took
+ * 2 to 5 asks before the door's out-of-budget refusal; the wrong-issuer outsider of
+ * `admission-agents.node.test.ts:1062` took 1 before its refusal in 8 of 8 traced runs. A
+ * reply's send settling does not tell the two apart: `close` settles on this side whether or not
+ * the door has read the frame (traced: four replies settled while the door held them).
+ *
+ * **A stated limit:** a member that takes only one ask and answers it after the door's deadline
+ * still reads as answered, and is not asked again. So is one whose second ask came from another
+ * asker on the relay (its DHT gate's verifier) only after the refusal.
+ */
+export class RecordsAsks {
+  readonly #once = new Set<string>()
+  readonly #again = new Set<string>()
+
+  /** Note a `records` request this node's served handler took from `relay`. */
+  took(relay: string): void {
+    if (this.#again.has(relay)) return
+    if (this.#once.delete(relay)) this.#again.add(relay)
+    else this.#once.add(relay)
+  }
+
+  /** Whether `relay` asked exactly once. */
+  has(relay: string): boolean {
+    return this.#once.has(relay)
+  }
+
+  /** How many relays asked exactly once. */
+  get size(): number {
+    return this.#once.size
+  }
+}
+
 export class RelayReask {
   #asker: ReservationAsker | null = null
   readonly #boundMs: number
@@ -257,8 +301,8 @@ export class RelayReask {
    * Never rejects. Call it after `serveAgent` and only on a node that holds a certificate.
    *
    * `answered(relay)` says whether this node's served endpoint took a `records` request from
-   * that relay (47.2-GAPS G13). It is read once, when the first ask ends with the door's own
-   * refusal. If it is true, the door could read this node's certificate before it refused, so
+   * that relay, and exactly one ({@link RecordsAsks}, 47.2-GAPS G13). It is read once, when the
+   * first ask ends with the door's own refusal. If it is true, the door could read this node's certificate before it refused, so
    * the refusal is final and nothing more is sent: the B24 rule, one ask earlier. If it is
    * false, the refusal was decided without an answer (the B25/B26 window) and the asks go on
    * as before. Leaving it out is the reading of a node that cannot tell, which is the

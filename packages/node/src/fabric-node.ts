@@ -199,6 +199,7 @@ import {
   startCertificateRenewal,
   RELAY_MAX_RESERVATION_TTL_MS,
   PeerVerifier,
+  RecordsAsks,
   RelayReask,
   ADMITS_NO_PEER,
   FabricDhtGate,
@@ -3603,16 +3604,18 @@ export class FabricNode {
     // two-device defect found on hardware, one tier down. The LAN demo hid it,
     // because `SeedServer` reads `reservedPeerIds` in-process and never asks over
     // the wire.
-    // 47.2-GAPS G13: the relays whose `records` request this node's served handler took. A
-    // relay in it that then refuses the re-ask's first RESERVE could read the certificate, so
-    // `RelayReask` reads that refusal as final. Only the served handler reports, so a request
-    // that came before `serveAgent` (the B25/B26 window) is not counted.
-    const answeredRecords = new Set<string>()
+    // 47.2-GAPS G13: the relays whose `records` request this node's served handler took,
+    // exactly once ({@link RecordsAsks}). A relay in it that then refuses the re-ask's first
+    // RESERVE could read the certificate, so `RelayReask` reads that refusal as final. Only the
+    // served handler reports, so a request that came before `serveAgent` (the B25/B26 window) is
+    // not counted. 47.2-11: a relay that asked twice is not in it, because the gate asks again
+    // only while it holds no answer (G13 limit (1), narrowed).
+    const answeredRecords = new RecordsAsks()
     // The `kind` field only, not `parseRequest`: this runs on every inbound request, and a full
     // parse of an `exec` or `combine` body here would be paid twice.
     rpc.onRequest((from, body) => {
       if (typeof body !== 'object' || body === null || Array.isArray(body)) return
-      if ((body as { readonly kind?: unknown }).kind === 'records') answeredRecords.add(from)
+      if ((body as { readonly kind?: unknown }).kind === 'records') answeredRecords.took(from)
     })
     serveAgent({
       rpc,

@@ -110,6 +110,7 @@ import {
   O2_RECORD_NAMESPACE,
   PeerVerifier,
   FabricDhtGate,
+  RecordsAsks,
   RelayReask,
   SEED_BYTES,
   SeedLengthError,
@@ -3219,15 +3220,16 @@ export class BrowserNode {
       lifecycle,
       relayReask,
     })
-    // 47.2-GAPS G13: the relays whose `records` request this tab's served handler took, read by
-    // `RelayReask` to tell a refusal made on the certificate from one made before it could
-    // answer. Only the served handler reports. See `fabric-node.ts`, which does the same.
-    const answeredRecords = new Set<string>()
+    // 47.2-GAPS G13: the relays whose `records` request this tab's served handler took, exactly
+    // once ({@link RecordsAsks}), read by `RelayReask` to tell a refusal made on the certificate
+    // from one made before it could answer. Only the served handler reports. See
+    // `fabric-node.ts`, which does the same.
+    const answeredRecords = new RecordsAsks()
     // The `kind` field only, not `parseRequest`: this runs on every inbound request, and a full
     // parse of an `exec` or `combine` body here would be paid twice.
     rpc.onRequest((from, body) => {
       if (typeof body !== 'object' || body === null || Array.isArray(body)) return
-      if ((body as { readonly kind?: unknown }).kind === 'records') answeredRecords.add(from)
+      if ((body as { readonly kind?: unknown }).kind === 'records') answeredRecords.took(from)
     })
     serveAgent({
       rpc,
