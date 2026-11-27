@@ -140,7 +140,6 @@ import {
   UNREACHABLE_PROVIDER,
   authorizeCapability,
   enrolOverRpc,
-  parseRequest,
   // SCHED-03's refusal string, imported rather than composed a second time here: one
   // sentence a requestor reads, in one place, on `pausedRefusal`'s own discipline.
   pausedRefusal,
@@ -3224,8 +3223,11 @@ export class BrowserNode {
     // `RelayReask` to tell a refusal made on the certificate from one made before it could
     // answer. Only the served handler reports. See `fabric-node.ts`, which does the same.
     const answeredRecords = new Set<string>()
+    // The `kind` field only, not `parseRequest`: this runs on every inbound request, and a full
+    // parse of an `exec` or `combine` body here would be paid twice.
     rpc.onRequest((from, body) => {
-      if (parseRequest(body)?.kind === 'records') answeredRecords.add(from)
+      if (typeof body !== 'object' || body === null || Array.isArray(body)) return
+      if ((body as { readonly kind?: unknown }).kind === 'records') answeredRecords.add(from)
     })
     serveAgent({
       rpc,

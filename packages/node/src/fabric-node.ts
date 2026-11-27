@@ -163,7 +163,6 @@ import {
   UNREACHABLE_PROVIDER,
   authorizeCapability,
   encodeRequest,
-  parseRequest,
   enrolOverRpc,
   parseResponse,
   refusesWhileStopping,
@@ -3609,8 +3608,11 @@ export class FabricNode {
     // `RelayReask` reads that refusal as final. Only the served handler reports, so a request
     // that came before `serveAgent` (the B25/B26 window) is not counted.
     const answeredRecords = new Set<string>()
+    // The `kind` field only, not `parseRequest`: this runs on every inbound request, and a full
+    // parse of an `exec` or `combine` body here would be paid twice.
     rpc.onRequest((from, body) => {
-      if (parseRequest(body)?.kind === 'records') answeredRecords.add(from)
+      if (typeof body !== 'object' || body === null || Array.isArray(body)) return
+      if ((body as { readonly kind?: unknown }).kind === 'records') answeredRecords.add(from)
     })
     serveAgent({
       rpc,
