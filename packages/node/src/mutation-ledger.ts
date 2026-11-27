@@ -7455,6 +7455,22 @@ export const MUTATIONS: readonly Mutation[] = [
     signatureSource: 'test-title',
     project: 'node',
   },
+  // 47.2-GAPS G13 limit (1), narrowed in 47.2-11, 2026-11-26: a relay that asked this node for
+  // `records` twice is not read as answered. Observed by hand; restored by the surgical inverse,
+  // `cmp` 0.
+  {
+    id: 'TDG13e',
+    why:
+      '47.2-GAPS G13 limit (1), 47.2-11, 2026-11-26: RecordsAsks counts a relay as answered only while it has asked exactly once, because the admission gate asks again only while it holds no answer. Planted as "at least once" (HEAD at 47.2-10), a member whose answers reached the door after its deadline reads the out-of-budget refusal as final and is never asked again (the B21 symptom).',
+    file: 'packages/libp2p/src/relay-reask.ts',
+    find: '    if (this.#once.delete(relay)) this.#again.add(relay)\n',
+    replace: '    if (this.#once.has(relay)) this.#again.add(relay)\n',
+    caughtBy: ['packages/libp2p/src/relay-reask.test.ts'],
+    // Observed by hand 2026-11-26: EXIT=1, `Tests  2 failed | 16 passed (18)`, `expected [ { …(3) } ] to deeply equal [ { …(2) } ]` (the reask ended refused, not held) and `expected true to be false`. Restored by the surgical inverse; `cmp` 0.
+    signature: '[G13e] asks once more, and ends held, when the door asked this node twice before it refused',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
   // 47.2-GAPS G2, 47.2-10, 2026-11-26: a lift killed from outside removes its container.
   // Observed by hand 2026-11-26; restored by the surgical inverse, `cmp` 0.
   {
@@ -7467,6 +7483,21 @@ export const MUTATIONS: readonly Mutation[] = [
     caughtBy: ['tools/aot/cli.node.test.ts'],
     // Observed by hand 2026-11-26: `-t "G2"` EXIT=1, `Tests  2 failed | 35 skipped (37)`; stub case `expected [ …(2) ] to include 'rm --force o2-lift-…'`; real-docker case `expected 'o2-lift-… Up Less than a second' to be ''` (that container removed by hand by its name). Restored by the surgical inverse; `cmp` 0.
     signature: '[G2] removes the container it started when it is sent SIGTERM, and exits 143',
+    signatureSource: 'test-title',
+    project: 'aot',
+  },
+  // 47.2-GAPS G16, 47.2-11, 2026-11-26: an in-process lift whose process dies removes its
+  // container. Observed by hand; restored by the surgical inverse, `cmp` 0.
+  {
+    id: 'TDG16',
+    why:
+      '47.2-GAPS G16, 47.2-11, 2026-11-26: liftElf tracks the container of a caller that did not take its name, and removes it on SIGTERM, SIGINT, SIGHUP or exit. Without it an in-process lift killed by GNU timeout (which signals the whole process group) leaves its o2-lift-* container running: seen 14 and 2 minutes after lift.node.test.ts was killed in 47.2-10.',
+    file: 'tools/aot/lift.ts',
+    find: '    if (options.onContainer === undefined) trackContainer(containerName, docker)\n',
+    replace: '',
+    caughtBy: ['tools/aot/cli.node.test.ts'],
+    // Observed by hand 2026-11-26: `-t "G16|G2"` EXIT=1, `Tests  2 failed | 2 passed | 35 skipped (39)`; both [G16] cases red, `expected [] to have a length of 1` (no `rm --force o2-lift-…` invocation), the two G2 cases green. Restored by the surgical inverse; `cmp` 0.
+    signature: '[G16] removes the container when its process group is sent SIGTERM, as GNU timeout does',
     signatureSource: 'test-title',
     project: 'aot',
   },
