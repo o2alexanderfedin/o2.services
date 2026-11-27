@@ -656,6 +656,12 @@ export interface LiftOptions {
   /** Kept for inspection when a lift goes wrong. Default: removed. */
   readonly keepWorkDir?: boolean
   readonly onProgress?: (note: string) => void
+  /**
+   * Told the container's name just before `docker run` starts it, so a caller that is killed
+   * before this lift returns can remove it with {@link removeContainer} (47.2-GAPS G2).
+   * `liftElf` removes it on its own timeout; a killed caller never reaches that code.
+   */
+  readonly onContainer?: (name: string) => void
 }
 
 /**
@@ -1178,7 +1184,7 @@ export async function readUndecoded(
  * second problem, and letting it surface here would replace the timeout — the thing
  * the caller actually needs to know — with an error about cleanup.
  */
-async function removeContainer(docker: string, name: string): Promise<void> {
+export async function removeContainer(docker: string, name: string): Promise<void> {
   try {
     await run(docker, ['rm', '--force', name], CONTAINER_REMOVE_TIMEOUT_MS)
   } catch {
@@ -1233,6 +1239,8 @@ export async function liftElf(elfPath: string, options: LiftOptions = {}): Promi
     // and a container left behind by an earlier run whose temp directory has since
     // been reaped would collide and refuse to start.
     const containerName = `o2-lift-${randomUUID()}`
+    options.onContainer?.(containerName)
+    progress(`container ${containerName}`)
     const ran = await run(
       docker,
       [

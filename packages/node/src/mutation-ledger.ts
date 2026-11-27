@@ -7442,6 +7442,21 @@ export const MUTATIONS: readonly Mutation[] = [
     signatureSource: 'test-title',
     project: 'agents',
   },
+  // 47.2-GAPS G2, 47.2-10, 2026-11-26: a lift killed from outside removes its container.
+  // Observed by hand 2026-11-26; restored by the surgical inverse, `cmp` 0.
+  {
+    id: 'TDG2s',
+    why:
+      '47.2-GAPS G2, 47.2-10, 2026-11-26: cli.ts removes the container it started when it is sent SIGTERM, SIGINT or SIGHUP. Without it a lift killed by spawnSync timeout or a caller kill() leaves its o2-lift-* container running (10-24 min seen after aot-dispatch, loading the VM until docker image inspect stopped answering).',
+    file: 'tools/aot/cli.ts',
+    find: '    const removed = name === null ? Promise.resolve() : removeContainer(docker, name)\n',
+    replace: '    const removed = Promise.resolve(name)\n',
+    caughtBy: ['tools/aot/cli.node.test.ts'],
+    // Observed by hand 2026-11-26: `-t "G2"` EXIT=1, `Tests  2 failed | 35 skipped (37)`; stub case `expected [ …(2) ] to include 'rm --force o2-lift-…'`; real-docker case `expected 'o2-lift-… Up Less than a second' to be ''` (that container removed by hand by its name). Restored by the surgical inverse; `cmp` 0.
+    signature: '[G2] removes the container it started when it is sent SIGTERM, and exits 143',
+    signatureSource: 'test-title',
+    project: 'aot',
+  },
   {
     id: 'TDL1',
     why:
