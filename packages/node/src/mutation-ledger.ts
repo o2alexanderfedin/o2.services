@@ -7468,7 +7468,7 @@ export const MUTATIONS: readonly Mutation[] = [
     find: '      options.onUndecided?.(peerId)\n',
     replace: '',
     caughtBy: ['packages/node/src/enrolment-residual.node.test.ts'],
-    // Observed by hand 2026-11-27: `-t "G13f"` EXIT=1, `Tests  1 failed | 5 skipped (6)`, `timed out waiting for the held member to be reserved after the door said it did not decide; observed {"decisions":[{…"admitted":false,…"did not answer a records request within 700ms","attempts":5,"ms":4044}],…"failures":[{"kind":"refused","status":"PERMISSION_DENIED"}],"heldMs":3979,"reserved":[]}`. Restored by the surgical inverse; `cmp` 0.
+    // Observed by hand 2026-11-27, on the case as committed (hold released on a heard undecided answer): `-t "G13f"` EXIT=1, `timed out waiting for the held member to be reserved after the door said it did not decide; observed {"decisions":[{…"admitted":false,…"did not answer a records request within 700ms","attempts":5,"ms":4039}],…"failures":[{"kind":"refused","status":"PERMISSION_DENIED"}],"heldMs":null,"reserved":[]}`. Restored by the surgical inverse; `cmp` 0.
     signature: '[G13f] tells a member it did not hear in time that it did not decide, and the member asks again and is reserved',
     signatureSource: 'test-title',
     project: 'node',
@@ -7482,7 +7482,7 @@ export const MUTATIONS: readonly Mutation[] = [
     replace:
       "        if (first.message.includes(RELAY_UNDECIDED_STATUS)) return { relay, kind: 'refused', reason: first.message }\n        if (first.message.includes(DENIED) && answered(peerId)) return { relay, kind: 'refused', reason: first.message }\n",
     caughtBy: ['packages/libp2p/src/relay-reask.test.ts', 'packages/node/src/enrolment-residual.node.test.ts'],
-    // Observed by hand 2026-11-27: relay-reask.test.ts EXIT=1, `Tests  2 failed | 18 passed (20)`, `expected [ { …(3) } ] to deeply equal [ { …(2) } ]` and `expected 'refused' to be 'held-as-configured'`; enrolment-residual `-t "G13f"` EXIT=1, `timed out waiting for the held member to be reserved …"failures":[{"kind":"undecided","status":"RESOURCE_LIMIT_EXCEEDED"}],"heldMs":3933,"reserved":[]}`. Restored by the surgical inverse; `cmp` 0.
+    // Observed by hand 2026-11-27: relay-reask.test.ts EXIT=1, `Tests  2 failed | 18 passed (20)`, `expected [ { …(3) } ] to deeply equal [ { …(2) } ]` and `expected 'refused' to be 'held-as-configured'`; enrolment-residual `-t "G13f"` EXIT=1 (case as committed), `timed out waiting for the held member to be reserved …"failures":[{"kind":"undecided","status":"RESOURCE_LIMIT_EXCEEDED"}],"heldMs":3958,"reserved":[]}`. Restored by the surgical inverse; `cmp` 0.
     signature: '[G13f] asks again, and ends held, when the door said it did not decide, though it asked this node',
     signatureSource: 'test-title',
     project: 'node',

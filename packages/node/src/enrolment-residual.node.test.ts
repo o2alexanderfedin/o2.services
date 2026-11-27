@@ -614,10 +614,13 @@ describe('AUTH-04 — the enrolment cost this phase does not remove', () => {
    * ends reserved.
    *
    * Every inbound fabric rpc stream on the door is held, so the member's replies to the door's
-   * `records` asks reach the door late (the member takes the asks at once). The hold is released on
-   * the door's own decision: the first out-of-budget decision for the member made after the
-   * member's `start` resolved, so it answered a RESERVE that `RelayReask` sent or joined. The
-   * pinned provider is not the door, so the member's enrolment is not held.
+   * `records` asks reach the door late (the member takes the asks at once). The hold is released
+   * once the member has **heard** an undecided answer recorded after its `start` resolved, so it
+   * answered a RESERVE that `RelayReask` sent or joined. Not on the door's decision alone: in the
+   * node lane at `b599ea8d` (load 57-77) an out-of-budget decision released the hold for a RESERVE
+   * the member's client had already given up on at libp2p's 5 s ceiling, so the member heard
+   * nothing and the case read no wire answer. The pinned provider is not the door, so the
+   * member's enrolment is not held.
    */
   it('[G13f] tells a member it did not hear in time that it did not decide, and the member asks again and is reserved', async () => {
     const pinned = await start('pinned-provider', {
@@ -631,18 +634,19 @@ describe('AUTH-04 — the enrolment cost this phase does not remove', () => {
 
     let memberId: string | null = null
     let decisionsAtStart = 0
+    let failuresAtStart = 0
     let reservedAtRelease: boolean | null = null
+    const watcher = new ReservationWatcher()
     const decisionsFor = (): AdmissionDecision[] =>
       door.admissionDecisions.filter((decision) => decision.peerId === memberId)
     const outOfBudget = (decision: AdmissionDecision): boolean =>
       !decision.admitted && OUT_OF_BUDGET.some((pattern) => pattern.test(decision.reason))
     const hold = await holdingRpc(door, () => {
       if (memberId === null) return false
-      if (!decisionsFor().slice(decisionsAtStart).some(outOfBudget)) return false
+      if (!watcher.failures.slice(failuresAtStart).some((failure) => failure.kind === 'undecided')) return false
       reservedAtRelease ??= door.reservedPeerIds.includes(memberId)
       return true
     })
-    const watcher = new ReservationWatcher()
     try {
       const member = await start('held-member', {
         listen: [],
@@ -655,6 +659,7 @@ describe('AUTH-04 — the enrolment cost this phase does not remove', () => {
       })
       expect(member.certificate?.issuer).toBe(pinnedIssuer)
       decisionsAtStart = door.admissionDecisions.filter((decision) => decision.peerId === member.peerId).length
+      failuresAtStart = watcher.failures.length
       memberId = member.peerId
 
       await until(
@@ -664,6 +669,7 @@ describe('AUTH-04 — the enrolment cost this phase does not remove', () => {
         () => ({
           decisions: decisionsFor(),
           decisionsAtStart,
+          failuresAtStart,
           failures: watcher.failures,
           heldMs: hold.heldMs(),
           reserved: door.reservedPeerIds,
@@ -673,11 +679,11 @@ describe('AUTH-04 — the enrolment cost this phase does not remove', () => {
       // The premise, read: the door held the member's answers and decided nothing on a RESERVE
       // made after the member served, and the member was not reserved when that answer went out.
       expect(hold.heldMs()).not.toBeNull()
-      expect(decisionsFor().slice(decisionsAtStart).some(outOfBudget), JSON.stringify(decisionsFor())).toBe(true)
+      expect(decisionsFor().some(outOfBudget), JSON.stringify(decisionsFor())).toBe(true)
       expect(reservedAtRelease).toBe(false)
 
       // The wire: every refusal the member heard was the undecided one, never PERMISSION_DENIED.
-      expect(watcher.failures.some((failure) => failure.kind === 'undecided'), JSON.stringify(watcher.failures)).toBe(true)
+      expect(watcher.failures.slice(failuresAtStart).some((failure) => failure.kind === 'undecided'), JSON.stringify(watcher.failures)).toBe(true)
       expect(watcher.failures.filter((failure) => failure.kind === 'refused'), JSON.stringify(watcher.failures)).toEqual([])
       expect(decisionsFor().at(-1)?.admitted, JSON.stringify(decisionsFor())).toBe(true)
     } finally {
