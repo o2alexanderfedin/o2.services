@@ -1073,9 +1073,16 @@ describe('a lift killed from outside removes its container (47.2-GAPS G2)', () =
       const killed = await killAfterContainer([elf, '--out', join(dir, 'hello.wasm')], (name) =>
         running(name).includes('Up'),
       )
-      expect(killed.code, killed.stderr).toBe(143)
-      // Read right after the exit: the CLI exits only once `docker rm --force` returned.
-      expect(running(killed.container)).toBe('')
+      try {
+        expect(killed.code, killed.stderr).toBe(143)
+        // Read right after the exit: the CLI exits only once `docker rm --force` returned.
+        expect(running(killed.container)).toBe('')
+      } finally {
+        // Read first, then cleaned: a red run (TDG2s planted) must not leave its own container.
+        if (running(killed.container) !== '') {
+          execFileSync('docker', ['rm', '--force', killed.container], { stdio: 'ignore' })
+        }
+      }
     },
     4 * WITHIN_MS + 300_000,
   )
