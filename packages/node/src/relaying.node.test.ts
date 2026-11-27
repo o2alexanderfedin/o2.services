@@ -208,6 +208,11 @@ describe('NET-05 — exhaustion is reported by name', () => {
       kind: 'refused',
       status: 'PERMISSION_DENIED',
     })
+    // 47.2-GAPS G13 (1'), owner ruling 2026-11-27: a gated relay's door that ran out of time.
+    expect(classifyReservationFailure('reservation failed with status RESOURCE_LIMIT_EXCEEDED')).toEqual({
+      kind: 'undecided',
+      status: 'RESOURCE_LIMIT_EXCEEDED',
+    })
     expect(classifyReservationFailure('reservation failed with status MALFORMED_MESSAGE')).toEqual({
       kind: 'protocol-error',
       status: 'MALFORMED_MESSAGE',

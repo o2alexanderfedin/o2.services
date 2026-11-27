@@ -86,11 +86,27 @@ import type { PeerId } from '@libp2p/interface'
  * a `records` request from that relay. If it did when the first ask is refused, the door could
  * read the certificate, the refusal is final, and no second ask is sent.
  *
- * **A stated limit:** taking a request is not the door receiving the answer in its budget. A reply
- * that lands after the door's deadline reads as answered, so that node is not asked again. Any
- * `records` request from the relay counts, not only the admission gate's. **Narrowed in 47.2-11**
- * ({@link RecordsAsks}): a relay that asked twice is not read as answered, because the gate asks
- * again only while it holds no answer. A single ask answered late is still read as answered.
+ * **A stated limit, closed for a door built from this tree:** taking a request is not the door
+ * receiving the answer in its budget. 47.2-11 narrowed it on this side (a relay that asked twice
+ * was not read as answered); that was backed out in 47.2-12, because the door now says so itself.
+ *
+ * ## The door says "undecided" (47.2-GAPS G13 (1'), owner ruling 2026-11-27)
+ *
+ * The owner's ruling, answered to the orchestrator on 2026-11-27, *"Door says 'undecided'"*: a
+ * gated relay whose admission budget ran out before it decided answers
+ * {@link RELAY_UNDECIDED_STATUS} (`RESOURCE_LIMIT_EXCEEDED`), not `PERMISSION_DENIED`, and this
+ * class asks again on it. A door that decided (an unpinned issuer, no certificate) still answers
+ * `PERMISSION_DENIED`, so those two peers stay indistinguishable. The answer says only that the
+ * door did not hear this node in time. An undecided first ask goes to the second ask whatever
+ * `answered` says; an undecided second ask goes to `'configured'`, as a bound does. The cap of
+ * three asks is unchanged, and an undecided `'configured'` ask ends `refused`.
+ *
+ * So `answered` now decides only a `PERMISSION_DENIED` that a door sent without asking for
+ * `records` (a door built before this ruling, which answers out-of-budget with
+ * `PERMISSION_DENIED`, or a gate that refuses without asking): a relay that asked at least once is
+ * read as answered ({@link RecordsAsks}). **A stated limit:** against a door built before this
+ * ruling, a member that took the door's asks and answered them late still reads the
+ * out-of-budget `PERMISSION_DENIED` as final.
  *
  * ## Stopping (47-GAPS B30)
  *
@@ -149,6 +165,19 @@ const DROPPED = 'ReaskDroppedError'
 
 /** The status a door refuses this node with by name (libp2p's message carries it). */
 const DENIED = 'PERMISSION_DENIED'
+
+/**
+ * The hop status a gated relay answers a RESERVE with when its admission budget ran out before it
+ * decided (47.2-GAPS G13 (1'), owner ruling 2026-11-27). Not a decision: ask again.
+ *
+ * Chosen from `@libp2p/circuit-relay-v2`'s own `Status` enum (no new wire code). The installed
+ * relay server writes it on no reservation path: `handleReserve` writes `PERMISSION_DENIED` for a
+ * gater refusal or a relayed connection, and the server's store answers only `OK` or
+ * `RESERVATION_REFUSED`, which is the capacity answer (`at-capacity`), so neither of those could
+ * carry it without recreating the NET-05 ambiguity between "how many" and "who". The client reads
+ * any status but `OK` as `reservation failed with status <name>` and treats none specially.
+ */
+export const RELAY_UNDECIDED_STATUS = 'RESOURCE_LIMIT_EXCEEDED'
 
 /** What an ask settles to when {@link REASK_BOUND_MS} ran out. No door answer either. */
 const BOUND = 'ReaskBoundError'
@@ -231,44 +260,35 @@ async function ask(
 }
 
 /**
- * The relays that asked this node for `records` **exactly once** since it began serving: what a
- * tier passes to {@link RelayReask.reask} as `answered` (47.2-GAPS G13).
+ * The relays that asked this node for `records` since it began serving: what a tier passes to
+ * {@link RelayReask.reask} as `answered` (47.2-GAPS G13).
  *
- * A tier calls {@link took} for each `records` request its served handler takes. A second
- * request from the same relay takes that relay out for good, because the admission gate
- * (`relayAdmissionGate` in `fabric-node.ts`) asks again only while it holds no answer: a second
- * ask says the door did not hold this node's first answer within its attempt window, so a
- * refusal after it may have been made for want of an answer, and the re-ask goes on.
+ * A tier calls {@link took} for each `records` request its served handler takes.
  *
- * Measured in 47.2-11 with a temporary trace: a member whose answers were held at the door took
- * 2 to 5 asks before the door's out-of-budget refusal; the wrong-issuer outsider of
- * `admission-agents.node.test.ts:1062` took 1 before its refusal in 8 of 8 traced runs. A
- * reply's send settling does not tell the two apart: `close` settles on this side whether or not
- * the door has read the frame (traced: four replies settled while the door held them).
- *
- * **A stated limit:** a member that takes only one ask and answers it after the door's deadline
- * still reads as answered, and is not asked again. So is one whose second ask came from another
- * asker on the relay (its DHT gate's verifier) only after the refusal.
+ * **At least once, again (47.2-12).** 47.2-11 counted a relay only while it had asked exactly
+ * once, because a door that refused for want of an answer said `PERMISSION_DENIED` too. A door
+ * built from this tree says {@link RELAY_UNDECIDED_STATUS} then, so its `PERMISSION_DENIED` is a
+ * decision however many asks it took. Counted exactly once, a door that asked twice and then
+ * decided on the certificate was asked again and refused a second time: the wrong-issuer outsider
+ * of `admission-agents.node.test.ts:1062` would print two refusal lines against the stranger's
+ * one. See the module docblock for the limit against a door built before the ruling.
  */
 export class RecordsAsks {
-  readonly #once = new Set<string>()
-  readonly #again = new Set<string>()
+  readonly #asked = new Set<string>()
 
   /** Note a `records` request this node's served handler took from `relay`. */
   took(relay: string): void {
-    if (this.#again.has(relay)) return
-    if (this.#once.delete(relay)) this.#again.add(relay)
-    else this.#once.add(relay)
+    this.#asked.add(relay)
   }
 
-  /** Whether `relay` asked exactly once. */
+  /** Whether `relay` asked at least once. */
   has(relay: string): boolean {
-    return this.#once.has(relay)
+    return this.#asked.has(relay)
   }
 
-  /** How many relays asked exactly once. */
+  /** How many relays asked. */
   get size(): number {
-    return this.#once.size
+    return this.#asked.size
   }
 }
 
@@ -301,7 +321,7 @@ export class RelayReask {
    * Never rejects. Call it after `serveAgent` and only on a node that holds a certificate.
    *
    * `answered(relay)` says whether this node's served endpoint took a `records` request from
-   * that relay, and exactly one ({@link RecordsAsks}, 47.2-GAPS G13). It is read once, when the
+   * that relay ({@link RecordsAsks}, 47.2-GAPS G13). It is read once, when the
    * first ask ends with the door's own refusal. If it is true, the door could read this node's certificate before it refused, so
    * the refusal is final and nothing more is sent: the B24 rule, one ask earlier. If it is
    * false, the refusal was decided without an answer (the B25/B26 window) and the asks go on
@@ -333,6 +353,7 @@ export class RelayReask {
         if (first.name === HAD_ENOUGH) return configured()
         if (first.name === DROPPED) return configured()
         // 47.2-GAPS G13: a door that read this node's certificate and refused it refused by name.
+        // An undecided answer (RELAY_UNDECIDED_STATUS) is not a refusal and goes on to the second ask.
         if (first.message.includes(DENIED) && answered(peerId)) return { relay, kind: 'refused', reason: first.message }
         const second = await ask(asker, peerId, 'discovered', boundMs, stop)
         if (second.ok) return { relay, kind: 'held-on-second-ask' }
@@ -340,6 +361,7 @@ export class RelayReask {
         if (second.name === HAD_ENOUGH) return configured()
         if (second.name === DROPPED) return configured()
         if (second.name === BOUND) return configured()
+        if (second.message.includes(RELAY_UNDECIDED_STATUS)) return configured()
         return { relay, kind: 'refused', reason: second.message }
       }),
     )

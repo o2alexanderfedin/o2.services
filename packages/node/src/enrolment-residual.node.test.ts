@@ -608,6 +608,84 @@ describe('AUTH-04 — the enrolment cost this phase does not remove', () => {
   }, 180_000)
 
   /**
+   * **47.2-GAPS G13 (1'), owner ruling 2026-11-27, "Door says 'undecided'".** A member whose
+   * `records` answers are held past the door's budget is told the door did not decide
+   * (`RESOURCE_LIMIT_EXCEEDED`, read as `undecided`), not `PERMISSION_DENIED`; it asks again, and
+   * ends reserved.
+   *
+   * Every inbound fabric rpc stream on the door is held, so the member's replies to the door's
+   * `records` asks reach the door late (the member takes the asks at once). The hold is released on
+   * the door's own decision: the first out-of-budget decision for the member made after the
+   * member's `start` resolved, so it answered a RESERVE that `RelayReask` sent or joined. The
+   * pinned provider is not the door, so the member's enrolment is not held.
+   */
+  it('[G13f] tells a member it did not hear in time that it did not decide, and the member asks again and is reserved', async () => {
+    const pinned = await start('pinned-provider', {
+      issuesCertificates: 'issues-without-an-aggregate-budget',
+    })
+    const pinnedIssuer = pinned.issuerKey
+    expect(pinnedIssuer).not.toBeNull()
+    const door = await start('door', {
+      relayAdmission: new Set<PublicKeyHex>([pinnedIssuer as PublicKeyHex]),
+    })
+
+    let memberId: string | null = null
+    let decisionsAtStart = 0
+    let reservedAtRelease: boolean | null = null
+    const decisionsFor = (): AdmissionDecision[] =>
+      door.admissionDecisions.filter((decision) => decision.peerId === memberId)
+    const outOfBudget = (decision: AdmissionDecision): boolean =>
+      !decision.admitted && OUT_OF_BUDGET.some((pattern) => pattern.test(decision.reason))
+    const hold = await holdingRpc(door, () => {
+      if (memberId === null) return false
+      if (!decisionsFor().slice(decisionsAtStart).some(outOfBudget)) return false
+      reservedAtRelease ??= door.reservedPeerIds.includes(memberId)
+      return true
+    })
+    const watcher = new ReservationWatcher()
+    try {
+      const member = await start('held-member', {
+        listen: [],
+        relayAddrs: [wsAddrOf(door)],
+        reservationWatcher: watcher,
+        enrollment: {
+          userPrivateKey: new Uint8Array(32).fill(0x77),
+          providerAddr: wsAddrOf(pinned),
+        },
+      })
+      expect(member.certificate?.issuer).toBe(pinnedIssuer)
+      decisionsAtStart = door.admissionDecisions.filter((decision) => decision.peerId === member.peerId).length
+      memberId = member.peerId
+
+      await until(
+        () => door.reservedPeerIds.includes(member.peerId),
+        VERDICT_BUDGET_MS,
+        'the held member to be reserved after the door said it did not decide',
+        () => ({
+          decisions: decisionsFor(),
+          decisionsAtStart,
+          failures: watcher.failures,
+          heldMs: hold.heldMs(),
+          reserved: door.reservedPeerIds,
+        }),
+      )
+
+      // The premise, read: the door held the member's answers and decided nothing on a RESERVE
+      // made after the member served, and the member was not reserved when that answer went out.
+      expect(hold.heldMs()).not.toBeNull()
+      expect(decisionsFor().slice(decisionsAtStart).some(outOfBudget), JSON.stringify(decisionsFor())).toBe(true)
+      expect(reservedAtRelease).toBe(false)
+
+      // The wire: every refusal the member heard was the undecided one, never PERMISSION_DENIED.
+      expect(watcher.failures.some((failure) => failure.kind === 'undecided'), JSON.stringify(watcher.failures)).toBe(true)
+      expect(watcher.failures.filter((failure) => failure.kind === 'refused'), JSON.stringify(watcher.failures)).toEqual([])
+      expect(decisionsFor().at(-1)?.admitted, JSON.stringify(decisionsFor())).toBe(true)
+    } finally {
+      hold.close()
+    }
+  }, 180_000)
+
+  /**
    * **The gate is never on the enrolment path, and that is why the residual is unchanged.**
    *
    * `denyInboundRelayReservation` fires on the reservation and on nothing else, so the peers

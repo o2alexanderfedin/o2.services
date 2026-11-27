@@ -3220,8 +3220,8 @@ export class BrowserNode {
       lifecycle,
       relayReask,
     })
-    // 47.2-GAPS G13: the relays whose `records` request this tab's served handler took, exactly
-    // once ({@link RecordsAsks}), read by `RelayReask` to tell a refusal made on the certificate
+    // 47.2-GAPS G13: the relays whose `records` request this tab's served handler took
+    // ({@link RecordsAsks}), read by `RelayReask` to tell a refusal made on the certificate
     // from one made before it could answer. Only the served handler reports. See
     // `fabric-node.ts`, which does the same.
     const answeredRecords = new RecordsAsks()

@@ -7455,19 +7455,48 @@ export const MUTATIONS: readonly Mutation[] = [
     signatureSource: 'test-title',
     project: 'node',
   },
-  // 47.2-GAPS G13 limit (1), narrowed in 47.2-11, 2026-11-26: a relay that asked this node for
-  // `records` twice is not read as answered. Observed by hand; restored by the surgical inverse,
-  // `cmp` 0.
+  // 47.2-GAPS G13 (1'), 47.2-12, owner ruling 2026-11-27 ("Door says 'undecided'"): a door whose
+  // budget ran out before it decided answers RESOURCE_LIMIT_EXCEEDED, and the member asks again.
+  // TDG13e (47.2-11's "exactly once" key) is retired: RecordsAsks counts "at least once" again,
+  // so its anchor line no longer exists. Each plant observed by hand 2026-11-27; restored by the
+  // surgical inverse, `cmp` 0.
   {
-    id: 'TDG13e',
+    id: 'TDG13f',
     why:
-      '47.2-GAPS G13 limit (1), 47.2-11, 2026-11-26: RecordsAsks counts a relay as answered only while it has asked exactly once, because the admission gate asks again only while it holds no answer. Planted as "at least once" (HEAD at 47.2-10), a member whose answers reached the door after its deadline reads the out-of-budget refusal as final and is never asked again (the B21 symptom).',
+      "47.2-GAPS G13 (1'), 47.2-12, owner ruling 2026-11-27: the gate marks an out-of-budget refusal so the relay answers RESOURCE_LIMIT_EXCEEDED. Without the mark the door answers PERMISSION_DENIED on the undecided path, a member that took the door's records asks reads it as final, and it is never reserved (the B21 symptom).",
+    file: 'packages/node/src/fabric-node.ts',
+    find: '      options.onUndecided?.(peerId)\n',
+    replace: '',
+    caughtBy: ['packages/node/src/enrolment-residual.node.test.ts'],
+    // Observed by hand 2026-11-27: `-t "G13f"` EXIT=1, `Tests  1 failed | 5 skipped (6)`, `timed out waiting for the held member to be reserved after the door said it did not decide; observed {"decisions":[{…"admitted":false,…"did not answer a records request within 700ms","attempts":5,"ms":4044}],…"failures":[{"kind":"refused","status":"PERMISSION_DENIED"}],"heldMs":3979,"reserved":[]}`. Restored by the surgical inverse; `cmp` 0.
+    signature: '[G13f] tells a member it did not hear in time that it did not decide, and the member asks again and is reserved',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
+  {
+    id: 'TDG13g',
+    why:
+      "47.2-GAPS G13 (1'), 47.2-12, owner ruling 2026-11-27: an undecided first ask is not a refusal and goes on to the second ask. Planted as final, a member whose answers reached the door late is never asked again.",
     file: 'packages/libp2p/src/relay-reask.ts',
-    find: '    if (this.#once.delete(relay)) this.#again.add(relay)\n',
-    replace: '    if (this.#once.has(relay)) this.#again.add(relay)\n',
+    find: "        if (first.message.includes(DENIED) && answered(peerId)) return { relay, kind: 'refused', reason: first.message }\n",
+    replace:
+      "        if (first.message.includes(RELAY_UNDECIDED_STATUS)) return { relay, kind: 'refused', reason: first.message }\n        if (first.message.includes(DENIED) && answered(peerId)) return { relay, kind: 'refused', reason: first.message }\n",
+    caughtBy: ['packages/libp2p/src/relay-reask.test.ts', 'packages/node/src/enrolment-residual.node.test.ts'],
+    // Observed by hand 2026-11-27: relay-reask.test.ts EXIT=1, `Tests  2 failed | 18 passed (20)`, `expected [ { …(3) } ] to deeply equal [ { …(2) } ]` and `expected 'refused' to be 'held-as-configured'`; enrolment-residual `-t "G13f"` EXIT=1, `timed out waiting for the held member to be reserved …"failures":[{"kind":"undecided","status":"RESOURCE_LIMIT_EXCEEDED"}],"heldMs":3933,"reserved":[]}`. Restored by the surgical inverse; `cmp` 0.
+    signature: '[G13f] asks again, and ends held, when the door said it did not decide, though it asked this node',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
+  {
+    id: 'TDG13h',
+    why:
+      "47.2-GAPS G13 (1'), 47.2-12, owner ruling 2026-11-27: an undecided second ask goes to `configured`, as a bound does. Without it the second undecided answer reads as a refusal and the third ask is never sent.",
+    file: 'packages/libp2p/src/relay-reask.ts',
+    find: '        if (second.message.includes(RELAY_UNDECIDED_STATUS)) return configured()\n',
+    replace: '',
     caughtBy: ['packages/libp2p/src/relay-reask.test.ts'],
-    // Observed by hand 2026-11-26: EXIT=1, `Tests  2 failed | 16 passed (18)`, `expected [ { …(3) } ] to deeply equal [ { …(2) } ]` (the reask ended refused, not held) and `expected true to be false`. Restored by the surgical inverse; `cmp` 0.
-    signature: '[G13e] asks once more, and ends held, when the door asked this node twice before it refused',
+    // Observed by hand 2026-11-27: EXIT=1, `Tests  1 failed | 19 passed (20)`, `expected 'refused' to be 'held-as-configured'`. Restored by the surgical inverse; `cmp` 0.
+    signature: '[G13f] asks as configured when the second ask is undecided too, and stops at three asks',
     signatureSource: 'test-title',
     project: 'node',
   },

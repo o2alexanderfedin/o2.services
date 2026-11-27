@@ -137,7 +137,7 @@ export type {
 // cannot answer `{kind:'reservations'}` differently.
 export { holdsReservations, reservedPeerIds } from './relay-reservations.ts'
 export type { ReservationHolder, ReservationStore } from './relay-reservations.ts'
-export { RecordsAsks, RelayReask } from './relay-reask.ts'
+export { RELAY_UNDECIDED_STATUS, RecordsAsks, RelayReask } from './relay-reask.ts'
 export type { ReaskOutcome, ReservationAsker } from './relay-reask.ts'
 
 // The storage half of the expiry ruling — the read path already refuses an expired record,

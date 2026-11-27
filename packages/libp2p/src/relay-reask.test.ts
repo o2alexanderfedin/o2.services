@@ -19,7 +19,7 @@ const RELAY = peerIdFromString('12D3KooWDV6SN9CaqTXKMosNbzWq77KjWmZNaJ9wVMN8rMG4
  * never settles) and then dispatches `relay:found-enough-relays`. `own-fill` is this node's own
  * job filling the slot: the reservation is held before the event, as in the real store.
  */
-type Answer = 'ok' | 'refused' | 'had-enough' | 'never' | 'cleared' | 'own-fill'
+type Answer = 'ok' | 'refused' | 'undecided' | 'had-enough' | 'never' | 'cleared' | 'own-fill'
 
 function named(name: string, message: string): Error {
   const error = new Error(message)
@@ -68,6 +68,7 @@ function scripted(answers: readonly Answer[], held = false, boundMs = 50): {
         return {}
       }
       if (answer === 'had-enough') throw named('HadEnoughRelaysError', 'do not need any more relays')
+      if (answer === 'undecided') throw new Error('reservation failed with status RESOURCE_LIMIT_EXCEEDED')
       throw new Error('reservation failed with status PERMISSION_DENIED')
     },
   }
@@ -171,38 +172,51 @@ describe('RelayReask', () => {
     expect(asks).toEqual(['discovered', 'discovered', 'configured'])
   })
 
-  // 47.2-GAPS G13 limit (1), narrowed in 47.2-11. The ordering measured on a member whose answers
-  // were held at the door: it took several of the door's `records` asks, the door refused for
-  // want of an answer, and the refusal was read as one made on the certificate, so the member was
-  // never asked again. The gate asks again only while it holds no answer, so a relay that asked
-  // twice is not read as answered, and the re-ask goes on to a reservation.
-  it('[G13e] asks once more, and ends held, when the door asked this node twice before it refused', async () => {
+  // 47.2-GAPS G13 (1'), owner ruling 2026-11-27, "Door says 'undecided'": a door whose budget
+  // ran out before it decided answers RESOURCE_LIMIT_EXCEEDED, and that is not a refusal. The
+  // ordering 47.2-11 measured on a member whose answers were held at the door: it took the door's
+  // `records` asks (so `answered` is true) and the door refused for want of an answer.
+  it('[G13f] asks again, and ends held, when the door said it did not decide, though it asked this node', async () => {
+    const { reask, asks } = scripted(['undecided', 'ok'])
+    expect(await reask.reask([RELAY], () => true)).toEqual([{ relay: RELAY.toString(), kind: 'held-on-second-ask' }])
+    expect(asks).toEqual(['discovered', 'discovered'])
+  })
+
+  it('[G13f] asks as configured when the second ask is undecided too, and stops at three asks', async () => {
+    const held = scripted(['undecided', 'undecided', 'ok'])
+    expect((await held.reask.reask([RELAY], () => true))[0]?.kind).toBe('held-as-configured')
+    expect(held.asks).toEqual(['discovered', 'discovered', 'configured'])
+    const never = scripted(['undecided', 'undecided', 'undecided', 'ok'])
+    expect(await never.reask.reask([RELAY], () => true)).toEqual([
+      { relay: RELAY.toString(), kind: 'refused', reason: 'reservation failed with status RESOURCE_LIMIT_EXCEEDED' },
+    ])
+    expect(never.asks).toEqual(['discovered', 'discovered', 'configured'])
+  })
+
+  // 47.2-12: back to "at least once". A door built from this tree says "undecided" when it did not
+  // hear this node, so its PERMISSION_DENIED is a decision however many asks it took.
+  it('[G13f] counts a relay that asked at least once', () => {
+    const asked = new RecordsAsks()
+    const relay = RELAY.toString()
+    const other = '12D3KooWQYhTNQdmr3ArTeUHRYzFg94BKyTkoWBDWez9kSCVe2Xo'
+    expect(asked.has(relay)).toBe(false)
+    expect(asked.size).toBe(0)
+    asked.took(relay)
+    asked.took(relay)
+    expect(asked.has(relay)).toBe(true)
+    expect(asked.has(other)).toBe(false)
+    expect(asked.size).toBe(1)
+  })
+
+  it('[G13f] sends nothing more when the door refused by name after it asked this node twice', async () => {
     const asked = new RecordsAsks()
     asked.took(RELAY.toString())
     asked.took(RELAY.toString())
     const { reask, asks } = scripted(['refused', 'ok'])
     expect(await reask.reask([RELAY], (relay) => asked.has(relay.toString()))).toEqual([
-      { relay: RELAY.toString(), kind: 'held-on-second-ask' },
+      { relay: RELAY.toString(), kind: 'refused', reason: 'reservation failed with status PERMISSION_DENIED' },
     ])
-    expect(asks).toEqual(['discovered', 'discovered'])
-  })
-
-  it('[G13e] counts a relay that asked exactly once, and never again once it asked twice', () => {
-    const asked = new RecordsAsks()
-    const relay = RELAY.toString()
-    const other = '12D3KooWQYhTNQdmr3ArTeUHRYzFg94BKyTkoWBDWez9kSCVe2Xo'
-    expect(asked.has(relay)).toBe(false)
-    asked.took(relay)
-    expect(asked.has(relay)).toBe(true)
-    expect(asked.size).toBe(1)
-    asked.took(relay)
-    expect(asked.has(relay)).toBe(false)
-    asked.took(relay)
-    expect(asked.has(relay)).toBe(false)
-    expect(asked.size).toBe(0)
-    asked.took(other)
-    expect(asked.has(other)).toBe(true)
-    expect(asked.size).toBe(1)
+    expect(asks).toEqual(['discovered'])
   })
 
   it('says so when no transport was wrapped, or the one wrapped has no reservation store', async () => {

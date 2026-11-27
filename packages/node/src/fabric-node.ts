@@ -201,6 +201,7 @@ import {
   PeerVerifier,
   RecordsAsks,
   RelayReask,
+  RELAY_UNDECIDED_STATUS,
   ADMITS_NO_PEER,
   FabricDhtGate,
   admitsAnyPeer,
@@ -1079,6 +1080,13 @@ export interface RelayAdmissionGateOptions {
   readonly deadlineMs?: number
   readonly attemptMs?: number
   readonly retryGapMs?: number
+  /**
+   * Called with a peer's id when this gate refuses it **out of budget**: no `records` answer was
+   * read before the deadline, so nothing was decided (47.2-GAPS G13 (1'), owner ruling
+   * 2026-11-27). {@link UndecidedReservations.mark} is what a relay passes, so the refusal
+   * reaches the wire as `RESOURCE_LIMIT_EXCEEDED`. Never called on a decided refusal.
+   */
+  readonly onUndecided?: (peerId: string) => void
   /** Observes every decision, admitted and refused alike. */
   readonly onDecision?: (decision: AdmissionDecision) => void
 }
@@ -1087,6 +1095,100 @@ export interface RelayAdmissionGateOptions {
 function sameIssuers(a: ReadonlySet<PublicKeyHex>, b: readonly PublicKeyHex[]): boolean {
   const other = new Set(b)
   return a.size === other.size && [...a].every((issuer) => other.has(issuer))
+}
+
+/**
+ * The relay side of 47.2-GAPS G13 (1'): a reservation the admission gate refused **out of
+ * budget** is answered `RESOURCE_LIMIT_EXCEEDED` ({@link RELAY_UNDECIDED_STATUS}), not
+ * `PERMISSION_DENIED`.
+ *
+ * The owner's ruling, answered to the orchestrator on 2026-11-27, *"Door says 'undecided'"*:
+ * when a gated relay's door runs out of its time budget before it has decided on a peer, it does
+ * not answer `PERMISSION_DENIED`; it answers a distinct, non-final refusal, and the member's
+ * `RelayReask` asks again on it. A door that decided (an unpinned issuer, no certificate) still
+ * answers `PERMISSION_DENIED`, so those two peers stay indistinguishable. The new answer says only
+ * that the door did not hear the peer in time.
+ *
+ * ## How the status reaches the wire, and why it stays fail-closed
+ *
+ * The gater hook is a boolean, and `@libp2p/circuit-relay-v2`'s `handleReserve` writes
+ * `PERMISSION_DENIED` itself when the hook returns `true`. So the gate still returns `true` on
+ * the undecided path, and calls {@link mark} first. {@link wrap} wraps the server instance's
+ * `handleReserve` (public on the installed declaration) and hands it a stream whose writer turns
+ * that one `PERMISSION_DENIED` into `RESOURCE_LIMIT_EXCEEDED`, through the library's own codec
+ * (the enum's string name). It rewrites no other status, and never to `OK`. If the method is
+ * absent the server is returned unwrapped and the undecided refusal is `PERMISSION_DENIED`, as
+ * before the ruling: never a grant.
+ *
+ * The gate is still evaluated once per RESERVE, inside `handleReserve`, so the ask count and the
+ * 3.5 s budget are unchanged. A relayed connection is refused by the library before the gate
+ * runs, with no mark, so it stays `PERMISSION_DENIED`.
+ *
+ * **A stated limit:** the mark is per peer, not per RESERVE. Two RESERVEs from one peer decided
+ * at the same time (one out of budget, one decided) could swap their statuses, or the mark could be
+ * cleared first and the undecided one go out as `PERMISSION_DENIED`. Neither direction grants
+ * anything. The joining side sends one RESERVE at a time to a relay.
+ *
+ * Not armed (the open posture, which supplies no gate): {@link wrap} returns the factory as given.
+ */
+export class UndecidedReservations {
+  readonly #armed: boolean
+  readonly #peers = new Set<string>()
+
+  constructor(armed: boolean) {
+    this.#armed = armed
+  }
+
+  /** The gate refused `peerId` out of budget, in the RESERVE now being handled. */
+  mark(peerId: string): void {
+    this.#peers.add(peerId)
+  }
+
+  /** Wrap `circuitRelayServer()`'s factory so the instance libp2p builds answers as above. */
+  wrap<C, T>(factory: (components: C) => T): (components: C) => T {
+    if (!this.#armed) return factory
+    return (components: C): T => {
+      const server = factory(components)
+      const handleReserve = (server as { handleReserve?: unknown }).handleReserve
+      if (typeof handleReserve !== 'function') return server
+      ;(server as { handleReserve: unknown }).handleReserve = async (hop: ReserveHop, options: unknown): Promise<void> => {
+        const peer = hop.connection.remotePeer.toString()
+        try {
+          await handleReserve.call(server, { ...hop, stream: this.#relabelling(peer, hop.stream) }, options)
+        } finally {
+          this.#peers.delete(peer)
+        }
+      }
+      return server
+    }
+  }
+
+  #relabelling(peer: string, stream: ReserveHop['stream']): ReserveHop['stream'] {
+    return {
+      ...stream,
+      pb: (proto: unknown) => {
+        const inner = stream.pb(proto)
+        return {
+          ...inner,
+          write: async (message: unknown, options?: unknown) => {
+            const status = (message as { readonly status?: unknown } | null)?.status
+            if (status === 'PERMISSION_DENIED' && this.#peers.delete(peer)) {
+              return inner.write({ ...(message as object), status: RELAY_UNDECIDED_STATUS }, options)
+            }
+            return inner.write(message, options)
+          },
+        }
+      },
+    }
+  }
+}
+
+/** The part of `@libp2p/circuit-relay-v2`'s `HopProtocolOptions` that {@link UndecidedReservations} reads. */
+interface ReserveHop {
+  readonly connection: { readonly remotePeer: { toString(): string } }
+  readonly stream: {
+    readonly pb: (proto: unknown) => { readonly write: (message: unknown, options?: unknown) => Promise<void> }
+  }
 }
 
 /**
@@ -1258,6 +1360,8 @@ export function relayAdmissionGate(
     const body = answer.body
     if (body === undefined) {
       // Out of budget. **Refuse.** This is the branch that must never become "allow".
+      // It is the one undecided exit: no answer was read, so the door says so on the wire.
+      options.onUndecided?.(peerId)
       return decide(false, lastReason)
     }
 
@@ -2425,6 +2529,9 @@ export class FabricNode {
     const gate = relayAdmissionGate({
       admission: options.relayAdmission,
       rpc: () => serving,
+      onUndecided: (peerId) => {
+        undecided.mark(peerId)
+      },
       onDecision: (decision) => {
         // Bounded, because this is a per-reservation event on a long-lived process and an
         // unbounded array is a leak with a good reason attached. The newest are what an
@@ -2433,6 +2540,9 @@ export class FabricNode {
         if (admissionLog.length > ADMISSION_LOG_LIMIT) admissionLog.splice(0, admissionLog.length - ADMISSION_LOG_LIMIT)
       },
     })
+    // 47.2-GAPS G13 (1'), owner ruling 2026-11-27: an out-of-budget refusal goes out as
+    // `RESOURCE_LIMIT_EXCEEDED`. Armed only where there is a gate; see the class.
+    const undecided = new UndecidedReservations(gate !== undefined)
 
     // DATA-08 — **what survives a restart**, and it now does by default.
     //
@@ -2691,14 +2801,16 @@ export class FabricNode {
             }),
         ...(canRelay
           ? {
-              relay: circuitRelayServer({
-                reservations: {
-                  maxReservations: limit,
-                  reservationTtl: options.reservationTtlMs ?? RELAY_MAX_RESERVATION_TTL_MS,
-                  defaultDurationLimit: options.durationLimitMs ?? RELAY_DURATION_LIMIT_MS,
-                  defaultDataLimit: options.dataLimitBytes ?? RELAY_DATA_LIMIT_BYTES,
-                },
-              }),
+              relay: undecided.wrap(
+                circuitRelayServer({
+                  reservations: {
+                    maxReservations: limit,
+                    reservationTtl: options.reservationTtlMs ?? RELAY_MAX_RESERVATION_TTL_MS,
+                    defaultDurationLimit: options.durationLimitMs ?? RELAY_DURATION_LIMIT_MS,
+                    defaultDataLimit: options.dataLimitBytes ?? RELAY_DATA_LIMIT_BYTES,
+                  },
+                }),
+              ),
             }
           : {}),
       },
@@ -3604,8 +3716,9 @@ export class FabricNode {
     // two-device defect found on hardware, one tier down. The LAN demo hid it,
     // because `SeedServer` reads `reservedPeerIds` in-process and never asks over
     // the wire.
-    // 47.2-GAPS G13: the relays whose `records` request this node's served handler took,
-    // exactly once ({@link RecordsAsks}). A relay in it that then refuses the re-ask's first
+    // 47.2-GAPS G13: the relays whose `records` request this node's served handler took
+    // ({@link RecordsAsks}; at least once again since 47.2-12, because a door that did not decide
+    // now says so with `RESOURCE_LIMIT_EXCEEDED`). A relay in it that then refuses the re-ask's first
     // RESERVE could read the certificate, so `RelayReask` reads that refusal as final. Only the
     // served handler reports, so a request that came before `serveAgent` (the B25/B26 window) is
     // not counted. 47.2-11: a relay that asked twice is not in it, because the gate asks again
