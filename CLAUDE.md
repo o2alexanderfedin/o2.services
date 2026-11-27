@@ -114,6 +114,27 @@ manifest and coverage report, not by a quorum.
 | Node.js | `24.x` LTS ("Krypton", currently `24.18.0`) | Server/backbone runtime | Active LTS. Node 26.5.0 is Current but not yet LTS (promotes Oct 2026). Node 24 has stable `WebAssembly`, `node:test`, and full Web Crypto — enough that no polyfills are needed for parity with the browser. |
 ### libp2p modules — the exact browser + Node set
 
+> **BUMPED AGAIN ON 2026-11-26, PHASE 47.2, AND HELD.** The manifests now pin `libp2p` 3.5.2,
+> `circuit-relay-v2` 4.2.18, `identify` 4.1.19, `kad-dht` 16.4.10, `ping` 3.1.18, `tcp` 11.0.33,
+> `utils` 7.4.6, `webrtc` 7.0.3 and `websockets` 10.1.26, moved as one commit (`94f21d5a`; the
+> pre-bump commit is `4d9c65ae`). `@libp2p/interface` 3.4.0, `@libp2p/crypto` 5.2.0, `keychain`
+> 6.1.10, `logger` 6.2.16, `peer-id` 6.0.18, `record` 4.0.15, `http` 2.0.6 and the
+> `@chainsafe`, `@ipshipyard` and `@multiformats` pins did not move (no newer release). The lock
+> also moved four transitive family members (`peer-store`, `peer-collections`,
+> `interface-internal`, `multistream-select`) and `@libp2p/noise` 17.0.8, added
+> `@libp2p/webrtc/node_modules/p-timeout` 8.1.0 and dropped `netmask`; the owner approved the
+> fourteen moving members by name after a registry and provenance check (47.2-08). `npm ls
+> --all` reads one `@libp2p/interface` (3.4.0, 30 references), one `@libp2p/crypto` (5.2.0, 14)
+> and one `@libp2p/utils` (7.4.6, 17), and `tsc` exits 0. **The gate:** the whole
+> `transport-bounds.node.test.ts` file, 5 runs of 5 at `EXIT=0`, `39 passed (39)` and 0 skipped
+> in each, so the heap case ran every time; one-minute load 11.34 -> 10.10 across them (32
+> cores), `real` 19.22-19.59 s. The 22 ledger entries on `libp2p-transport.ts` and TDL1 (a
+> second `@libp2p/utils` planted in the lock) were 23 of 23 caught. At the phase gate
+> (47.2-09, `f05e7661`) the node, browser and e2e lanes read `EXIT=0` on their first runs and
+> the mutation ledger 172 of 172 caught. The agents lane's one new red reads the same on the
+> pre-bump tree, so it is not the bump's (47.2-GAPS G13). **The Phase 47.1 note's list of what
+> "the manifests now pin" is superseded by this one**; that note is kept as its history.
+>
 > **BUMPED AGAIN ON 2026-11-21, PHASE 47.1, AND HELD.** The manifests now pin `libp2p` 3.5.1,
 > `@libp2p/interface` 3.4.0, `@libp2p/crypto` 5.2.0, `@libp2p/utils` 7.4.5, `circuit-relay-v2`
 > 4.2.17, `identify` 4.1.18, `kad-dht` 16.4.9, `keychain` 6.1.10, `logger` 6.2.16, `peer-id`
@@ -421,7 +442,7 @@ manifest and coverage report, not by a quorum.
 ## Version Compatibility
 | Package A | Compatible With | Notes |
 |-----------|-----------------|-------|
-| `libp2p@3.3.6` | `@libp2p/interface@^3.2.5` | Every `@libp2p/*` module must resolve to interface v3. A v2 module (e.g. `@chainsafe/libp2p-gossipsub@14`) will type-check-fail or fail at runtime with confusing symbol errors. **AMENDED 2026-11-21 (Phase 47.1)** — superseded by `libp2p@3.5.1` with one `@libp2p/interface@3.4.0` across the whole install, measured by `npm ls @libp2p/interface --all` (30 references, one version). |
+| `libp2p@3.3.6` | `@libp2p/interface@^3.2.5` | Every `@libp2p/*` module must resolve to interface v3. A v2 module (e.g. `@chainsafe/libp2p-gossipsub@14`) will type-check-fail or fail at runtime with confusing symbol errors. **AMENDED 2026-11-21 (Phase 47.1)** — superseded by `libp2p@3.5.1` with one `@libp2p/interface@3.4.0` across the whole install, measured by `npm ls @libp2p/interface --all` (30 references, one version). **AMENDED 2026-11-26 (Phase 47.2)** — `libp2p@3.5.2` is in force, and `npm ls --all` still reads one `@libp2p/interface` (3.4.0, 30 references), one `@libp2p/crypto` (5.2.0) and one `@libp2p/utils` (7.4.6). |
 | `libp2p@3.x` | `@multiformats/multiaddr@13.x` | Stated explicitly in the migration guide. Not optional. |
 | `libp2p@3.x` | `multiformats@^14.0.0` | Add an npm `overrides` pin to prevent a v13 from sneaking in transitively. |
 | `libp2p@3.x` | `uint8arrays@^6.1.1`, `uint8arraylist@^3.0.2` | v5/v2 respectively will produce type mismatches at stream boundaries. |
@@ -532,6 +553,11 @@ it looks like ceremony.
   `(user+sys)/real` **5.37**, `aot` alone is 1181.61 s at **0.090** — one computes, the other
   waits on a container. Run together they take **2872.08 s** and six load-sensitive node specs
   fall over. Separate lanes are both faster and greener than the combination.
+  **AMENDED 2026-11-26 (Phase 47.2)** — the 11/11 reading was taken on the arm64 Apple laptop
+  that `21-VERIFICATION.md:38-39` names (model `MacBookPro18,3`, Docker 29.4.0). On the x86_64
+  OrbStack host of Phase 47.2 the arm64 image runs emulated, and one lift run alone takes
+  1886-2099 s against `LIFT_TIMEOUT_MS` (600 s) and the 900 s hooks, so the lane reads `EXIT=1`
+  there (47.2-01, measured; not killed, not out of memory when run alone).
   **`agents` is new as of 2026-11-22 and it is a LANE too; run it on its own, like `aot`.** It
   holds every `packages/**` `.node.test.ts` that starts an agent process (`AGENT_SPECS` in
   `vitest.config.ts`: resolves `./bin/agent.ts` and calls `spawn(`, or imports
