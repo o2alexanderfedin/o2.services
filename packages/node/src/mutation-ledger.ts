@@ -7442,6 +7442,19 @@ export const MUTATIONS: readonly Mutation[] = [
     signatureSource: 'test-title',
     project: 'agents',
   },
+  {
+    id: 'TDG13d',
+    why:
+      '47.2-GAPS G13, 47.2-10, 2026-11-26: the other direction of TDG13c. A refusal the door made without this node having answered its records request must still be asked again (B25/B26, and B21 rides on it). A predicate that is always true makes every first refusal final, and the joiner whose enrolment outlasted the gate is never asked again.',
+    file: 'packages/node/src/fabric-node.ts',
+    find: '        (relay) => answeredRecords.has(relay.toString()),\n',
+    replace: '        () => answeredRecords.size >= 0,\n',
+    caughtBy: ['packages/node/src/enrol-through-a-closed-door.node.test.ts'],
+    // Observed by hand 2026-11-26 with enrolment-residual beside it: EXIT=1, `Tests  1 failed | 13 passed (14)`, `timed out waiting for the node’s own two re-asks after enrolment, both refused; observed {"failures":[{"kind":"refused","status":"PERMISSION_DENIED"},{"kind":"refused","status":"PERMISSION_DENIED"}]…` (enrolment-residual stayed green, so it does not carry this direction). Restored by the surgical inverse; `cmp` 0.
+    signature: 'does not retry a refused reservation on its own, and reconnecting is what gets the peer in',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
   // 47.2-GAPS G2, 47.2-10, 2026-11-26: a lift killed from outside removes its container.
   // Observed by hand 2026-11-26; restored by the surgical inverse, `cmp` 0.
   {
