@@ -1425,7 +1425,12 @@ const NODE_MEASUREMENT = {
    * against 59 506, 60 141 and 60 480 with G13's wiring disabled, so G13 does not move it. Its
    * row (104 662, a lane reading) was not retaken here.
    */
-  sumOfFileSpansMs: 2_602_517,
+  /**
+   * **2 602 517 -> 2 634 702 on 2026-11-26 (47.2-10, G2).** `tools/aot/cli.node.test.ts` retaken,
+   * 6 385 -> 38 570 (+32 185), the median of three solo runs by the module-lifecycle instrument;
+   * see its row. The listed total and this field move by the same amount.
+   */
+  sumOfFileSpansMs: 2_634_702,
   /**
    * What `--reporter=json` alone said the same two runs summed to: 979 703 ms for the
    * `node` project plus **343 313** ms for the eleven `aot` files as the `aot` run's own
@@ -2501,6 +2506,13 @@ const MEASURED_NODE_SPANS: readonly (readonly [string, number])[] = [
   ['packages/node/src/quorum-agents.node.test.ts', 41_792],
   ['packages/node/src/closed-fabric-agents.node.test.ts', 41_559],
   ['packages/node/src/auto-tls.node.test.ts', 40_146],
+  // Retaken 2026-11-26 (47.2-10, 47.2-GAPS G2): 6 385 -> 38 570 ms. G2 added two cases, one of
+  // which builds a static hello ELF in the elfconv image and lifts it until `docker ps` shows its
+  // container. Module-lifecycle instrument, three solo runs back to back in `--project aot` at
+  // `1545e90f`, recorded at the median; 47 002, 28 561 and 38 570 ms. 1-minute load 23.6 to 33.9
+  // on 32 cores (other projects' jobs), `real` 50.06, 30.57 and 40.66 s at `(user+sys)/real` 0.29,
+  // 0.54 and 0.43: mostly waiting on the container build. Wide, and docker-dependent.
+  ['tools/aot/cli.node.test.ts', 38_570],
   ['packages/node/src/relay-admission.node.test.ts', 37_531],
   // Added 2026-11-20 (Phase 47, plan 03, APP-01). Module-lifecycle instrument
   // (`prepare + collect + setup + duration` off `TestModule.diagnostic()`), three solo runs on
@@ -2637,7 +2649,6 @@ const MEASURED_NODE_SPANS: readonly (readonly [string, number])[] = [
   ['packages/node/src/aot-dispatch.node.test.ts', 8_873],
   ['packages/node/src/reservation-exhaustion.node.test.ts', 7_459],
   ['packages/node/src/sovereign-aggregation.node.test.ts', 7_231],
-  ['tools/aot/cli.node.test.ts', 6_385],
   ['packages/node/src/duty-cycle.node.test.ts', 6_327],
   ['packages/node/src/bench-fabric.node.test.ts', 5_931],
   // Added 2026-11-22 (Phase 47, plan 14, APP-02). Module-lifecycle instrument (`prepare + collect
