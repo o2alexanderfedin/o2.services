@@ -119,11 +119,11 @@ manifest and coverage report, not by a quorum.
 > `utils` 7.4.6, `webrtc` 7.0.3 and `websockets` 10.1.26, moved as one commit (`94f21d5a`; the
 > pre-bump commit is `4d9c65ae`). `@libp2p/interface` 3.4.0, `@libp2p/crypto` 5.2.0, `keychain`
 > 6.1.10, `logger` 6.2.16, `peer-id` 6.0.18, `record` 4.0.15, `http` 2.0.6 and the
-> `@chainsafe`, `@ipshipyard` and `@multiformats` pins did not move (no newer release). The lock
+> `@chainsafe`, `@ipshipyard` and `@multiformats` pins did not move (latest equals the pin, 47.2-RESEARCH § "Pins versus latest"). The lock
 > also moved four transitive family members (`peer-store`, `peer-collections`,
 > `interface-internal`, `multistream-select`) and `@libp2p/noise` 17.0.8, added
 > `@libp2p/webrtc/node_modules/p-timeout` 8.1.0 and dropped `netmask`; the owner approved the
-> fourteen moving members by name after a registry and provenance check (47.2-08). `npm ls
+> fourteen moving members ("Approve all 14") after a registry and provenance check (47.2-08). `npm ls
 > --all` reads one `@libp2p/interface` (3.4.0, 30 references), one `@libp2p/crypto` (5.2.0, 14)
 > and one `@libp2p/utils` (7.4.6, 17), and `tsc` exits 0. **The gate:** the whole
 > `transport-bounds.node.test.ts` file, 5 runs of 5 at `EXIT=0`, `39 passed (39)` and 0 skipped
