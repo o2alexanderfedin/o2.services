@@ -85,6 +85,7 @@ import { join } from 'node:path'
 import type { Readable, Writable } from 'node:stream'
 import { fileURLToPath } from 'node:url'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { stopChild as stopSpawned } from './child-teardown.ts'
 
 const AGENT = fileURLToPath(new URL('./bin/agent.ts', import.meta.url))
 const SEED = fileURLToPath(new URL('./bin/seed.ts', import.meta.url))
@@ -232,18 +233,7 @@ afterEach(async () => {
   await Promise.all(
     children.splice(0).map(
       (child) =>
-        new Promise<void>((resolve) => {
-          if (child.exitCode !== null || child.signalCode !== null) return resolve()
-          const timer = setTimeout(() => {
-            child.kill('SIGKILL')
-            resolve()
-          }, 10_000)
-          child.on('exit', () => {
-            clearTimeout(timer)
-            resolve()
-          })
-          child.kill('SIGTERM')
-        }),
+        stopSpawned(child),
     ),
   )
   await rm(workdir, { recursive: true, force: true })

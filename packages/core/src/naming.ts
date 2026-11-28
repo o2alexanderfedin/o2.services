@@ -18,9 +18,11 @@
 import { ed25519 } from '@noble/curves/ed25519.js'
 import { CID } from 'multiformats/cid'
 import { NotEncodableError, encodeCanonical } from './canonical/encode.ts'
-import type { CanonicalValue } from './canonical/encode.ts'
+import type { CanonicalValue, EncodeError, EncodeResult } from './canonical/encode.ts'
 import { fromHex, toHex } from './capability.ts'
 import type { PublicKeyHex } from './capability.ts'
+import { canonicalHostPatterns, describeHostListRefusal, isCanonicalHostList } from './reach-hosts.ts'
+import type { HostListRefusal } from './reach-hosts.ts'
 
 /**
  * A signed statement that {@link NameDelegation.root} authorises {@link NameDelegation.delegate}
@@ -78,14 +80,22 @@ export interface NameDelegation {
  * replayed as the other. The two payloads share no field ordering and no key set.
  */
 function delegationPayloadOf(delegation: Omit<NameDelegation, 'signature'>): Uint8Array<ArrayBuffer> {
+  const encoded = encodedDelegationPayload(delegation)
+  if (!encoded.ok) throw new NotEncodableError('delegation', encoded.error)
+  return encoded.bytes
+}
+
+/**
+ * {@link delegationPayloadOf}'s bytes, or the encoder's refusal, never a throw. The verifier's
+ * half (47-GAPS B4): a delegation offered to `accept` that will not encode is refused by name.
+ */
+function encodedDelegationPayload(delegation: Omit<NameDelegation, 'signature'>): EncodeResult {
   const value: CanonicalValue = {
     root: delegation.root,
     delegate: delegation.delegate,
     expiresAt: delegation.expiresAt,
   }
-  const encoded = encodeCanonical(value)
-  if (!encoded.ok) throw new NotEncodableError('delegation', encoded.error)
-  return encoded.bytes
+  return encodeCanonical(value)
 }
 
 /** Sign a delegation with the root's private half. */
@@ -175,9 +185,74 @@ export interface NameRecord {
    * an explicit `false`, because the absent state already carries "does not declare".
    */
   readonly wantsNetworkReach?: true
+  /**
+   * CAP-03 — the HTTPS hosts this module wants to reach, in `reach-hosts.ts`'s canonical form.
+   *
+   * **Inside the signature, for the same reason `wantsNetworkReach` is.** The effective reach of
+   * a request is the declared hosts matched together with an operator's granted hosts, so the
+   * declared half must be a fact the publisher signed: a host cannot be added to, removed from,
+   * or swapped on a record after the fact without the record failing as `bad-signature`.
+   *
+   * **Optional, and the optionality is load-bearing.** Every record signed before this field
+   * existed omits it, {@link payloadOf} omits it from the encoded value when absent, and those
+   * signatures therefore verify against byte-identical payloads. Absent means the module declares
+   * no host, so every request it makes is outside the declared set. Present-and-empty is not a
+   * second spelling of absent; it is refused.
+   *
+   * **It names a wish, never a permission.** Nothing reads this list as a grant. A grant is an
+   * operator's, and a request needs both.
+   *
+   * **Valid only beside `wantsNetworkReach: true`.** {@link signName} throws
+   * {@link HostListError} otherwise, and both decoders refuse the whole record.
+   *
+   * **Sorted and de-duplicated inside the payload**, as `abilities` is in `capability.ts`, so two
+   * publishers listing the same hosts in a different order sign the same bytes. {@link signName}
+   * also stores the canonical list on the record it returns, so the field and the payload agree.
+   */
+  readonly wantedHosts?: readonly string[]
+}
+
+/**
+ * Why {@link signName} refused a declared host list: the list is not in canonical form, or it was
+ * declared on a record that does not declare `wantsNetworkReach: true`.
+ *
+ * Not an arm of `HostListRefusal`, because that union describes a list on its own and
+ * `canonicalHostPatterns` must be able to produce every arm of it. Whether a list may appear at
+ * all is a question about the record.
+ */
+export type HostListSigningRefusal = HostListRefusal | { readonly kind: 'without-network-reach' }
+
+/** Thrown by {@link signName} for a host list no verifier could accept. Carries the reason. */
+export class HostListError extends Error {
+  readonly reason: HostListSigningRefusal
+  constructor(reason: HostListSigningRefusal) {
+    super(
+      reason.kind === 'without-network-reach'
+        ? 'a name record declares wantedHosts without wantsNetworkReach: true'
+        : `a name record's wantedHosts is not canonical: ${describeHostListRefusal(reason)}`,
+    )
+    this.name = 'HostListError'
+    this.reason = reason
+  }
+}
+
+/** An array whose every element is a string. What `payloadOf` can hash without throwing. */
+function isListOfStrings(value: unknown): value is readonly string[] {
+  return Array.isArray(value) && value.every((entry) => typeof entry === 'string')
 }
 
 function payloadOf(record: Omit<NameRecord, 'signature'>): Uint8Array<ArrayBuffer> {
+  const encoded = encodedPayload(record)
+  if (!encoded.ok) throw new NotEncodableError('name record', encoded.error)
+  return encoded.bytes
+}
+
+/**
+ * {@link payloadOf}'s bytes, or the encoder's refusal, never a throw. Signing throws on a record
+ * it cannot encode, because that record was built by the caller; `accept` refuses one by name,
+ * because it arrived from somebody else (47-GAPS B4). One value builder, so the two cannot drift.
+ */
+function encodedPayload(record: Omit<NameRecord, 'signature'>): EncodeResult {
   const value: CanonicalValue = {
     name: record.name,
     cid: record.cid,
@@ -206,10 +281,15 @@ function payloadOf(record: Omit<NameRecord, 'signature'>): Uint8Array<ArrayBuffe
     // Same spread-omit discipline again: a record that never declares a wish for network
     // reach must hash exactly as it did before this field existed.
     ...(record.wantsNetworkReach === undefined ? {} : { wantsNetworkReach: record.wantsNetworkReach }),
+    // CAP-03. Same spread-omit discipline, keyed on `=== undefined` only so a present-and-empty
+    // list is encoded rather than mistaken for an absent one. Sorted and de-duplicated here, as
+    // `abilities` is in `capability.ts`, and deliberately NOT validated here: `accept` calls this
+    // function on unverified records above its `try`, so it must not throw on list content.
+    // Canonical form is enforced by `signName`, by both decoders, and by `accept` after the
+    // signature verifies (47-GAPS A3).
+    ...(record.wantedHosts === undefined ? {} : { wantedHosts: [...new Set(record.wantedHosts)].sort() }),
   }
-  const encoded = encodeCanonical(value)
-  if (!encoded.ok) throw new NotEncodableError('name record', encoded.error)
-  return encoded.bytes
+  return encodeCanonical(value)
 }
 
 /** Sign a name → CID mapping. */
@@ -218,8 +298,23 @@ export function signName(
   fields: Omit<NameRecord, 'signature' | 'signer'>,
 ): NameRecord {
   const signer = toHex(ed25519.getPublicKey(privateKey))
-  const unsigned = { ...fields, signer }
+  const unsigned = { ...fields, signer, ...canonicalWantedHosts(fields) }
   return { ...unsigned, signature: toHex(ed25519.sign(payloadOf(unsigned), privateKey)) }
+}
+
+/**
+ * The declared host list as it will be signed: absent stays absent, and a present list is
+ * replaced by its canonical form. Throws {@link HostListError} rather than signing a list that
+ * no decoder would accept, which would publish a record nobody can receive.
+ */
+function canonicalWantedHosts(
+  fields: Omit<NameRecord, 'signature' | 'signer'>,
+): { readonly wantedHosts?: readonly string[] } {
+  if (fields.wantedHosts === undefined) return {}
+  if (fields.wantsNetworkReach !== true) throw new HostListError({ kind: 'without-network-reach' })
+  const canonical = canonicalHostPatterns(fields.wantedHosts)
+  if (!canonical.ok) throw new HostListError(canonical.refusal)
+  return { wantedHosts: canonical.patterns }
 }
 
 /**
@@ -269,6 +364,10 @@ export function encodeNameRecord(record: NameRecord): string {
       // Emitted only when present, matching `payloadOf`. A `"wantsNetworkReach": false` in
       // the file would decode to a record that is not the one that was signed.
       ...(record.wantsNetworkReach === undefined ? {} : { wantsNetworkReach: record.wantsNetworkReach }),
+      // CAP-03. Emitted only when present, matching `payloadOf`, and as the list the record
+      // carries: `signName` stored it in canonical form, and re-sorting it here would hide a
+      // record whose field and payload disagree.
+      ...(record.wantedHosts === undefined ? {} : { wantedHosts: [...record.wantedHosts] }),
       signature: record.signature,
     },
     null,
@@ -386,6 +485,19 @@ export function decodeNameRecord(text: string): NameRecord | null {
     wantsNetworkReach = true
   }
 
+  // CAP-03, on the same rule. Absent means the module declares no host and decodes fine.
+  // Present without `wantsNetworkReach: true`, or present and not an already-canonical list —
+  // empty, unsorted, duplicated, upper-case, a wildcard over one label, an IP literal, not an
+  // array of strings — refuses the whole record. Never repaired: sorting, de-duplicating or
+  // lower-casing a received list would hand the resolver a payload the publisher never signed.
+  const wantedHostsValue = value['wantedHosts']
+  let wantedHosts: readonly string[] | undefined
+  if (wantedHostsValue !== undefined) {
+    if (wantsNetworkReach !== true) return null
+    if (!isCanonicalHostList(wantedHostsValue)) return null
+    wantedHosts = [...wantedHostsValue]
+  }
+
   return {
     name,
     cid,
@@ -396,6 +508,7 @@ export function decodeNameRecord(text: string): NameRecord | null {
     ...(translationKeyCid === undefined ? {} : { translationKeyCid }),
     ...(delegation === undefined ? {} : { delegation }),
     ...(wantsNetworkReach === undefined ? {} : { wantsNetworkReach }),
+    ...(wantedHosts === undefined ? {} : { wantedHosts }),
   }
 }
 
@@ -405,6 +518,35 @@ export type ResolveFailure =
   | { readonly kind: 'bad-signature'; readonly name: string; readonly signer: PublicKeyHex }
   | { readonly kind: 'expired'; readonly name: string; readonly expiresAt: number; readonly now: number }
   | { readonly kind: 'rollback'; readonly name: string; readonly have: number; readonly offered: number }
+  /**
+   * 47-GAPS A3. A record whose `wantedHosts` no decoder would have produced. `not-a-list` is
+   * refused before the signature is checked, because it cannot be hashed; `not-canonical` and
+   * `without-network-reach` are refused after the signature verifies, so a host altered after
+   * signing still reads as `bad-signature` and not as a format fault.
+   */
+  /**
+   * 47-GAPS A19. A record that is not an object, or whose `delegation` is present and is not
+   * one. Either used to throw a `TypeError` out of `accept`, reading `signer` or `delegate`.
+   * Refused before any other check, because every other check reads a field.
+   */
+  | { readonly kind: 'malformed-record'; readonly field: 'record' | 'delegation' }
+  /**
+   * 47-GAPS B4. A record, or its delegation, that the canonical encoder refuses: a non-finite
+   * `expiresAt` or `version`, or a field that is `undefined`. Its signature cannot be checked,
+   * because there are no bytes to check it over. Refused before the signature and by name,
+   * carrying the encoder's own reason, so it is never read as a forgery by the signer.
+   */
+  | {
+      readonly kind: 'not-encodable'
+      readonly name: string
+      readonly part: 'record' | 'delegation'
+      readonly error: EncodeError
+    }
+  | {
+      readonly kind: 'bad-host-list'
+      readonly name: string
+      readonly problem: 'not-a-list' | 'not-canonical' | 'without-network-reach'
+    }
   /**
    * A record for a name this resolver already holds, offered under a **different pinned
    * authority**. RFC-0003 Response 01 §1.8 recommendation 5: replace across channels,
@@ -467,6 +609,22 @@ export function describeResolveFailure(failure: ResolveFailure): string {
       return `"${failure.name}" expired at ${failure.expiresAt}, now ${failure.now}`
     case 'rollback':
       return `"${failure.name}" offered version ${failure.offered}, but ${failure.have} is already known`
+    case 'malformed-record':
+      return failure.field === 'record'
+        ? 'a name record that is not an object was offered'
+        : 'a name record carries a delegation that is not an object'
+    case 'not-encodable':
+      return (
+        `"${failure.name}" carries a ${failure.part === 'record' ? 'record' : 'delegation'} the canonical ` +
+        `encoder refuses (${describeEncodeError(failure.error)}), so its signature cannot be checked; ` +
+        'this names the record, not its signer'
+      )
+    case 'bad-host-list':
+      return failure.problem === 'not-a-list'
+        ? `"${failure.name}" has a wantedHosts that is not a list of strings`
+        : failure.problem === 'not-canonical'
+          ? `"${failure.name}" has a wantedHosts that is not in canonical form (lower-case ASCII names, sorted, de-duplicated, non-empty); a decoder refuses it, and so does this resolver`
+          : `"${failure.name}" declares wantedHosts without wantsNetworkReach: true`
     case 'authority-changed':
       return (
         `"${failure.name}" is already held under ${failure.have} and was offered under ` +
@@ -499,6 +657,13 @@ export function describeResolveFailure(failure: ResolveFailure): string {
         `that authorised it, which lapses at ${failure.delegationExpiresAt}`
       )
   }
+}
+
+/** The encoder's refusal in words: the field's path for a non-finite number, else its detail. */
+function describeEncodeError(error: EncodeError): string {
+  return error.kind === 'non-finite-float'
+    ? `non-finite-float at ${error.path}: ${error.value}`
+    : `codec-rejected: ${error.detail}`
 }
 
 export type ResolveResult =
@@ -539,24 +704,60 @@ export class SignedNameResolver {
 
   /** Offer a record. Accepted only if it verifies against a pinned anchor. */
   accept(record: NameRecord, now: number): ResolveResult {
+    // 47-GAPS A19. Before any field is read, for a record cast from JSON.
+    const offered: unknown = record
+    if (typeof offered !== 'object' || offered === null || Array.isArray(offered)) {
+      return this.#refuse({ kind: 'malformed-record', field: 'record' })
+    }
+    const delegation: unknown = record.delegation
+    if (delegation !== undefined && (typeof delegation !== 'object' || delegation === null || Array.isArray(delegation))) {
+      return this.#refuse({ kind: 'malformed-record', field: 'delegation' })
+    }
+
     // Who is allowed to have signed this — either the signer IS a pinned anchor, or it holds a
     // delegation from one. Kept as its own method so the record-integrity checks below read as
     // one sequence rather than being split around an authority branch.
     const unauthorised = this.#authorise(record, now)
     if (unauthorised !== null) return this.#refuse(unauthorised)
 
-    // Above the `try` — `payloadOf` throws `NotEncodableError` by design, and a
-    // record this package cannot encode is not a record whose signature was forged.
-    const payload = payloadOf(record)
+    // 47-GAPS A3, first half. Before `payloadOf`, because `payloadOf` spreads the list into a
+    // `Set`, and a record cast from JSON whose `wantedHosts` is a number would throw there.
+    // Only the type is checked here; the canonical rule waits for the signature, below.
+    if (record.wantedHosts !== undefined && !isListOfStrings(record.wantedHosts)) {
+      return this.#refuse({ kind: 'bad-host-list', name: record.name, problem: 'not-a-list' })
+    }
+
+    // 47-GAPS B4. Above the `try`, and refused rather than thrown: a record this package cannot
+    // encode is not a record whose signature was forged, and a verifier does not throw on input
+    // somebody else sent. A type check, so before the signature, as A19 orders them.
+    const payload = encodedPayload(record)
+    if (!payload.ok) {
+      return this.#refuse({ kind: 'not-encodable', name: record.name, part: 'record', error: payload.error })
+    }
 
     let valid = false
     try {
-      valid = ed25519.verify(fromHex(record.signature), payload, fromHex(record.signer))
+      valid = ed25519.verify(fromHex(record.signature), payload.bytes, fromHex(record.signer))
     } catch {
       valid = false
     }
     if (!valid) {
       return this.#refuse({ kind: 'bad-signature', name: record.name, signer: record.signer })
+    }
+
+    // 47-GAPS A3, second half: the rule both decoders apply, applied here too, so a record built
+    // in memory is held to it as well. After the signature and not before it, for two reasons.
+    // A host altered after signing must still read as `bad-signature`. And `payloadOf` sorts and
+    // de-duplicates, so a reordered list verifies; refusing it here, rather than before the
+    // signature, keeps that sort observable as the difference between this refusal and
+    // `bad-signature`.
+    if (record.wantedHosts !== undefined) {
+      if (record.wantsNetworkReach !== true) {
+        return this.#refuse({ kind: 'bad-host-list', name: record.name, problem: 'without-network-reach' })
+      }
+      if (!isCanonicalHostList(record.wantedHosts)) {
+        return this.#refuse({ kind: 'bad-host-list', name: record.name, problem: 'not-canonical' })
+      }
     }
 
     if (record.expiresAt <= now) {
@@ -646,11 +847,18 @@ export class SignedNameResolver {
       return { kind: 'untrusted-root', name: record.name, root: delegation.root }
     }
 
+    // 47-GAPS B4. Encoded above the `try`. Inside it, a delegation the encoder refuses read as
+    // `bad-delegation-signature`, accusing the root of a signature nobody could check.
+    const delegationPayload = encodedDelegationPayload(delegation)
+    if (!delegationPayload.ok) {
+      return { kind: 'not-encodable', name: record.name, part: 'delegation', error: delegationPayload.error }
+    }
+
     let valid = false
     try {
       valid = ed25519.verify(
         fromHex(delegation.signature),
-        delegationPayloadOf(delegation),
+        delegationPayload.bytes,
         fromHex(delegation.root),
       )
     } catch {

@@ -46,11 +46,13 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { ed25519 } from '@noble/curves/ed25519.js'
+import type { StreamHandler, StreamHandlerOptions } from '@libp2p/interface'
+import { O2_RPC_PROTOCOL, O2_RPC_PROTOCOL_V1 } from '@o2/libp2p'
 import { EnrollmentAuthority, requestEnrollment } from '@o2/core'
 import type { EnrollmentRequest, PublicKeyHex } from '@o2/core'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { FabricNode } from './fabric-node.ts'
-import type { FabricNodeOptions } from './fabric-node.ts'
+import { FabricNode, RELAY_ADMISSION_DEADLINE_MS } from './fabric-node.ts'
+import type { AdmissionDecision, FabricNodeOptions } from './fabric-node.ts'
 import { ReservationWatcher } from './reservation-watch.ts'
 
 // ---------------------------------------------------------------------------------------
@@ -184,6 +186,80 @@ async function until(
   }
   const tail = observed === undefined ? '' : `; observed ${JSON.stringify(observed())}`
   throw new Error(`timed out waiting for ${what}${tail}`)
+}
+
+/**
+ * The door's out-of-budget reasons: the gate's `lastReason` texts (`fabric-node.ts`), returned
+ * when no `records` answer came before `RELAY_ADMISSION_DEADLINE_MS`. In none of them did the
+ * door read a certificate.
+ */
+const OUT_OF_BUDGET: readonly RegExp[] = [
+  /did not answer a records request within/,
+  /was not asked for a certificate within/,
+  /was not yet serving when/,
+]
+
+/**
+ * Whether `decision` is one in which the door read what the peer holds — 47.2-GAPS G7.
+ *
+ * A peer that dials the door before it serves `records` gets an out-of-budget refusal first,
+ * and a certified peer is asked again after `serveAgent` (`RelayReask`), so its *later*
+ * decision is the one that read its certificate. A wait that returns on the first decision
+ * reads the out-of-budget one, which is the red seen in 47.2-06's lane at `16e1d898`.
+ */
+function readWhatItHolds(decision: AdmissionDecision | undefined): boolean {
+  return decision !== undefined && !OUT_OF_BUDGET.some((pattern) => pattern.test(decision.reason))
+}
+
+/**
+ * Hold every inbound fabric rpc stream on `node` until `released()`, then hand it to the
+ * handler `FabricNode` registered.
+ *
+ * Copied from `enrol-through-a-closed-door.node.test.ts` (B26) rather than imported, because
+ * importing from another `.test.ts` re-registers that file's suite. It makes a joiner's
+ * enrolment outlast the door's admission decision with no change to the node, and runs no dial
+ * clock, for the reason that file's 47.2-GAPS G8 paragraph gives.
+ */
+async function holdingRpc(node: FabricNode, released: () => boolean): Promise<{
+  readonly heldMs: () => number | null
+  readonly close: () => void
+}> {
+  const registrar = (node.libp2p as unknown as {
+    readonly components?: { readonly registrar?: { getHandler(protocol: string): { handler: StreamHandler; options: StreamHandlerOptions } } }
+  }).components?.registrar
+  if (registrar === undefined) throw new Error('libp2p no longer exposes components.registrar')
+  let open = false
+  let heldFrom: number | null = null
+  let heldMs: number | null = null
+  const waiting: (() => void)[] = []
+  const poll = setInterval(() => {
+    if (!released()) return
+    clearInterval(poll)
+    open = true
+    if (heldFrom !== null) heldMs = Date.now() - heldFrom
+    for (const go of waiting.splice(0)) go()
+  }, 20)
+  for (const protocol of [O2_RPC_PROTOCOL, O2_RPC_PROTOCOL_V1]) {
+    const { handler, options } = registrar.getHandler(protocol)
+    await node.libp2p.handle(
+      protocol,
+      async (stream, connection) => {
+        if (!open) {
+          heldFrom ??= Date.now()
+          await new Promise<void>((resolve) => waiting.push(resolve))
+        }
+        await handler(stream, connection)
+      },
+      { ...options, force: true },
+    )
+  }
+  return {
+    heldMs: () => heldMs,
+    close: () => {
+      clearInterval(poll)
+      for (const go of waiting.splice(0)) go()
+    },
+  }
 }
 
 async function stays(
@@ -430,7 +506,9 @@ describe('AUTH-04 — the enrolment cost this phase does not remove', () => {
       [...door.admissionDecisions].reverse().find((decision) => decision.peerId === peerId)
 
     await until(
-      () => decisionFor(stranger.peerId) !== undefined && decisionFor(outsider.peerId) !== undefined,
+      // 47.2-GAPS G7: the outsider's decision must be one that read its certificate. Its
+      // first can be the out-of-budget one, from before it served `records`.
+      () => decisionFor(stranger.peerId) !== undefined && readWhatItHolds(decisionFor(outsider.peerId)),
       VERDICT_BUDGET_MS,
       'the door to have judged both refused arms',
       () => ({ decisions: door.admissionDecisions }),
@@ -460,6 +538,157 @@ describe('AUTH-04 — the enrolment cost this phase does not remove', () => {
     // on the wire.
     expect(noCertificate?.reason).not.toBe(wrongIssuer?.reason)
     expect(admitted?.reason).toContain('holds a certificate from a pinned issuer')
+  }, 180_000)
+
+  /**
+   * **47.2-GAPS G7 — the wrong-issuer reason is read from the decision that read the
+   * certificate, not from the first one.** The ordering the lane met once at `16e1d898`,
+   * forced: the outsider enrols through a third, unpinned provider whose rpc handler holds
+   * every request until the door has decided, so the door's first decision for it is out of
+   * budget. After `serveAgent` the outsider asks again
+   * (`RelayReask`), and that decision reads the certificate and names its issuer.
+   *
+   * The door is not the provider here: holding the door's inbound rpc would also hold the
+   * outsider's answers to the gate's later asks, hence the third provider.
+   */
+  it('reads the wrong-issuer reason from the decision that read the certificate, when the first one was out of budget', async () => {
+    const pinned = await start('pinned-provider', {
+      issuesCertificates: 'issues-without-an-aggregate-budget',
+    })
+    const pinnedIssuer = pinned.issuerKey
+    expect(pinnedIssuer).not.toBeNull()
+    const elsewhere = await start('unpinned-provider', {
+      issuesCertificates: 'issues-without-an-aggregate-budget',
+    })
+    expect(elsewhere.issuerKey).not.toBe(pinnedIssuer)
+
+    const door = await start('door', {
+      relayAdmission: new Set<PublicKeyHex>([pinnedIssuer as PublicKeyHex]),
+    })
+
+    // Released on the door's first decision; only the outsider reserves on this door.
+    const hold = await holdingRpc(elsewhere, () => door.admissionDecisions.length > 0)
+    try {
+      const outsider = await start('late-outsider', {
+        listen: [],
+        relayAddrs: [wsAddrOf(door)],
+        enrollment: {
+          userPrivateKey: new Uint8Array(32).fill(0x76),
+          providerAddr: wsAddrOf(elsewhere),
+        },
+      })
+      expect(outsider.certificate?.issuer).toBe(elsewhere.issuerKey)
+      expect(hold.heldMs()).not.toBeNull()
+
+      const decisionsFor = () => door.admissionDecisions.filter((decision) => decision.peerId === outsider.peerId)
+      const latest = () => decisionsFor().at(-1)
+
+      // The wait under test: the same predicate the case above waits on.
+      await until(
+        () => readWhatItHolds(latest()),
+        VERDICT_BUDGET_MS,
+        'the door to read the late outsider’s certificate',
+        () => ({ decisions: decisionsFor(), heldMs: hold.heldMs() }),
+      )
+
+      // The premise, read: the first decision was out of budget, so this run had the ordering.
+      // Read from the patterns, not through the predicate under test.
+      const first = decisionsFor()[0]
+      expect(first?.admitted).toBe(false)
+      expect(OUT_OF_BUDGET.some((pattern) => pattern.test(first?.reason ?? '')), `first decision: ${first?.reason}`).toBe(true)
+      expect(first?.ms as number).toBeGreaterThanOrEqual(RELAY_ADMISSION_DEADLINE_MS)
+
+      const wrongIssuer = latest()
+      expect(wrongIssuer?.admitted).toBe(false)
+      expect(wrongIssuer?.reason).toContain('which is not a pinned provider')
+      expect(wrongIssuer?.reason).toContain(elsewhere.issuerKey as PublicKeyHex)
+    } finally {
+      hold.close()
+    }
+  }, 180_000)
+
+  /**
+   * **47.2-GAPS G13 (1'), owner ruling 2026-11-27, "Door says 'undecided'".** A member whose
+   * `records` answers are held past the door's budget is told the door did not decide
+   * (`RESOURCE_LIMIT_EXCEEDED`, read as `undecided`), not `PERMISSION_DENIED`; it asks again, and
+   * ends reserved.
+   *
+   * Every inbound fabric rpc stream on the door is held, so the member's replies to the door's
+   * `records` asks reach the door late (the member takes the asks at once). The hold is released
+   * once the member has **heard** an undecided answer recorded after its `start` resolved, so it
+   * answered a RESERVE that `RelayReask` sent or joined. Not on the door's decision alone: in the
+   * node lane at `b599ea8d` (load 57-77) an out-of-budget decision released the hold for a RESERVE
+   * the member's client had already given up on at libp2p's 5 s ceiling, so the member heard
+   * nothing and the case read no wire answer. The pinned provider is not the door, so the
+   * member's enrolment is not held.
+   */
+  it('[G13f] tells a member it did not hear in time that it did not decide, and the member asks again and is reserved', async () => {
+    const pinned = await start('pinned-provider', {
+      issuesCertificates: 'issues-without-an-aggregate-budget',
+    })
+    const pinnedIssuer = pinned.issuerKey
+    expect(pinnedIssuer).not.toBeNull()
+    const door = await start('door', {
+      relayAdmission: new Set<PublicKeyHex>([pinnedIssuer as PublicKeyHex]),
+    })
+
+    let memberId: string | null = null
+    let decisionsAtStart = 0
+    let failuresAtStart = 0
+    let reservedAtRelease: boolean | null = null
+    const watcher = new ReservationWatcher()
+    const decisionsFor = (): AdmissionDecision[] =>
+      door.admissionDecisions.filter((decision) => decision.peerId === memberId)
+    const outOfBudget = (decision: AdmissionDecision): boolean =>
+      !decision.admitted && OUT_OF_BUDGET.some((pattern) => pattern.test(decision.reason))
+    const hold = await holdingRpc(door, () => {
+      if (memberId === null) return false
+      if (!watcher.failures.slice(failuresAtStart).some((failure) => failure.kind === 'undecided')) return false
+      reservedAtRelease ??= door.reservedPeerIds.includes(memberId)
+      return true
+    })
+    try {
+      const member = await start('held-member', {
+        listen: [],
+        relayAddrs: [wsAddrOf(door)],
+        reservationWatcher: watcher,
+        enrollment: {
+          userPrivateKey: new Uint8Array(32).fill(0x77),
+          providerAddr: wsAddrOf(pinned),
+        },
+      })
+      expect(member.certificate?.issuer).toBe(pinnedIssuer)
+      decisionsAtStart = door.admissionDecisions.filter((decision) => decision.peerId === member.peerId).length
+      failuresAtStart = watcher.failures.length
+      memberId = member.peerId
+
+      await until(
+        () => door.reservedPeerIds.includes(member.peerId),
+        VERDICT_BUDGET_MS,
+        'the held member to be reserved after the door said it did not decide',
+        () => ({
+          decisions: decisionsFor(),
+          decisionsAtStart,
+          failuresAtStart,
+          failures: watcher.failures,
+          heldMs: hold.heldMs(),
+          reserved: door.reservedPeerIds,
+        }),
+      )
+
+      // The premise, read: the door held the member's answers and decided nothing on a RESERVE
+      // made after the member served, and the member was not reserved when that answer went out.
+      expect(hold.heldMs()).not.toBeNull()
+      expect(decisionsFor().some(outOfBudget), JSON.stringify(decisionsFor())).toBe(true)
+      expect(reservedAtRelease).toBe(false)
+
+      // The wire: every refusal the member heard was the undecided one, never PERMISSION_DENIED.
+      expect(watcher.failures.slice(failuresAtStart).some((failure) => failure.kind === 'undecided'), JSON.stringify(watcher.failures)).toBe(true)
+      expect(watcher.failures.filter((failure) => failure.kind === 'refused'), JSON.stringify(watcher.failures)).toEqual([])
+      expect(decisionsFor().at(-1)?.admitted, JSON.stringify(decisionsFor())).toBe(true)
+    } finally {
+      hold.close()
+    }
   }, 180_000)
 
   /**

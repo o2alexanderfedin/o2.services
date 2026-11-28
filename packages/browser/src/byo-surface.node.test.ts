@@ -1,9 +1,12 @@
+import { ed25519 } from '@noble/curves/ed25519.js'
+import { SignedNameResolver, signName, toHex } from '@o2/core'
 import type { EgressManifest } from '@o2/net'
 import { describe, expect, it } from 'vitest'
-import { DEFAULT_FORM, format, recordOf } from '../demo/surfaces/byo.ts'
-import type { ByoState } from '../demo/surfaces/byo.ts'
+import { DEFAULT_FORM, format, recordOf, validity } from '../demo/surfaces/byo.ts'
+import type { ByoForm, ByoState } from '../demo/surfaces/byo.ts'
 import { KERNEL_RECORD } from '@o2/demo'
 import { REGIONS } from './demo-regions.ts'
+import { nameRecordFromTab } from './tab-api.ts'
 import type { TabJobReport } from './tab-api.ts'
 
 /**
@@ -74,6 +77,7 @@ function unplaced(shards: number): TabJobReport {
     partitions: Array.from({ length: shards }, () => -1),
     agreeing: Array.from({ length: shards }, () => []),
     replicas: Array.from({ length: shards }, () => 0),
+    statuses: Array.from({ length: shards }, () => 'insufficient'),
     verificationMultiplier: 0,
     fetched: 0,
     rejected: 0,
@@ -94,6 +98,7 @@ function agreed(shards: number): TabJobReport {
     partitions: Array.from({ length: shards }, (_, i) => i),
     agreeing: Array.from({ length: shards }, () => ['peer-a', 'peer-b']),
     replicas: Array.from({ length: shards }, () => 2),
+    statuses: Array.from({ length: shards }, () => 'agreed'),
     verificationMultiplier: 2,
   } as unknown as TabJobReport
 }
@@ -145,6 +150,48 @@ describe('Y10 — the refusals reading never claims another region’s fact', ()
 })
 
 /**
+ * 47-GAPS A20. A job whose shards are all `network-attested` is `complete: true` with every
+ * per-shard vector at its not-agreed sentinel. Before `statuses`, this surface rendered it as
+ * `no agreement` on every row, the no-placement sentence, and `Every shard agreed: true`.
+ */
+describe('A20 — a network-attested shard is rendered as such, never as a failure or as agreed', () => {
+  function networkAttestedRun(shards: number): TabJobReport {
+    return {
+      ...unplaced(shards),
+      complete: true,
+      statuses: Array.from({ length: shards }, () => 'network-attested'),
+      verificationMultiplier: 1,
+    } as unknown as TabJobReport
+  }
+
+  it('names the class on the partition, replica and placement rows, and never says agreed', () => {
+    const { regions, text } = format({ report: networkAttestedRun(4), sovereign: null })
+    for (const id of ['byo/partitions', 'byo/replicas', 'byo/agreeing']) {
+      const rows = (regions[id] ?? '').split('\n')
+      expect(rows, id).toHaveLength(4)
+      for (const row of rows) {
+        expect(row, id).toContain('network-attested')
+        expect(row, id).not.toContain('no agreement')
+      }
+    }
+    expect(regions['byo/agreeing']).not.toBe(NO_PLACEMENT)
+    // Not Y10's absence copy: it says no node declined a shard, and an earlier attempt at a
+    // network-attested shard may have been declined without appearing in `failures`.
+    expect(regions['byo/failures']).not.toBe(NO_REFUSALS)
+    expect(regions['byo/failures']).toContain('any node that declined it first is not reported here')
+    expect(text.join('\n')).not.toContain('Every shard agreed')
+    expect(text.join('\n')).toContain('Every shard answered: true (network-attested shards were not compared)')
+  })
+
+  it('leaves an agreed job and an unplaced job exactly as they were', () => {
+    expect(format({ report: agreed(2), sovereign: null }).text.join('\n')).toContain('Every shard agreed: true')
+    const unplacedRegions = format({ report: unplaced(2), sovereign: null }).regions
+    expect(unplacedRegions['byo/partitions']).toBe('shard 0: no agreement\nshard 1: no agreement')
+    expect(unplacedRegions['byo/agreeing']).toBe(NO_PLACEMENT)
+  })
+})
+
+/**
  * Task #4 — the warrant survives the trip through the DOM, or the demo refuses its own module.
  *
  * `readByoForm` in `index.html` rebuilds the form out of its `<input>` elements, so any value
@@ -173,4 +220,97 @@ describe('#4 — recordOf recovers the delegation the form cannot carry', () => 
     expect('delegation' in foreign).toBe(false)
   })
 
+})
+
+/**
+ * 47-GAPS A21. The form could not express a declaring record: `recordOf` built nine fields and
+ * dropped `wantsNetworkReach` and `wantedHosts`, so a declaring record entered there was refused
+ * as `bad-signature` by every executor. The page pins an anchor whose private half nobody holds,
+ * so this lane signs with a fixture key and pins it, then reads the record exactly as `runJob`
+ * does: `nameRecordFromTab`, then `SignedNameResolver.accept`.
+ */
+describe('A21 — the bring-your-own form carries a reach declaration into the signed record', () => {
+  // Seed 54: distinct from every other fixture key in the repository (the list in
+  // demo-byo.e2e.test.ts ends at 53), so a mixed-up key reads untrusted-signer, not a pass.
+  const priv = new Uint8Array(32).fill(54)
+  const pub = toHex(ed25519.getPublicKey(priv))
+  const NOW = 1_800_000_000_000
+  const signed = signName(priv, {
+    name: 'byo-reacher',
+    cid: KERNEL_RECORD.cid,
+    version: 1,
+    expiresAt: NOW + 60_000,
+    wantsNetworkReach: true,
+    wantedHosts: ['*.cdn.example.org', 'api.example.org'],
+  })
+  const form = (overrides: Partial<ByoForm> = {}): ByoForm => ({
+    ...DEFAULT_FORM,
+    name: signed.name,
+    cid: signed.cid.toString(),
+    moduleCid: signed.cid.toString(),
+    version: String(signed.version),
+    expiresAt: String(signed.expiresAt),
+    signer: signed.signer,
+    signature: signed.signature,
+    wantsNetworkReach: true,
+    wantedHosts: '*.cdn.example.org, api.example.org',
+    ...overrides,
+  })
+  const verdictOf = (entered: ByoForm): string => {
+    const decoded = nameRecordFromTab(recordOf(entered))
+    if (decoded === null) return 'decoder refused'
+    const verdict = new SignedNameResolver([pub]).accept(decoded, NOW)
+    return verdict.ok ? 'accepted' : verdict.failure.kind
+  }
+
+  it('accepts a declaring record entered through the form, as declaring', () => {
+    expect(validity(form())).toEqual({ ok: true })
+    const record = recordOf(form())
+    expect(record.wantsNetworkReach).toBe(true)
+    expect(record.wantedHosts).toEqual(['*.cdn.example.org', 'api.example.org'])
+    expect(verdictOf(form())).toBe('accepted')
+    // One space or a newline separates entries as well as a comma does.
+    expect(verdictOf(form({ wantedHosts: '*.cdn.example.org\napi.example.org' }))).toBe('accepted')
+  })
+
+  it('refuses, by name and before dispatch, a list that is not canonical or has no declaration', () => {
+    const reordered = validity(form({ wantedHosts: 'api.example.org, *.cdn.example.org' }))
+    expect(reordered.ok).toBe(false)
+    if (!reordered.ok) {
+      expect(reordered.missing).toEqual(['wanted hosts'])
+      expect(reordered.reason).toContain('not in canonical form')
+      expect(reordered.reason).not.toMatch(/\d/)
+    }
+    const upper = validity(form({ wantedHosts: 'API.example.org' }))
+    expect(upper.ok).toBe(false)
+    const undeclared = validity(form({ wantsNetworkReach: false }))
+    expect(undeclared.ok).toBe(false)
+    if (!undeclared.ok) {
+      expect(undeclared.missing).toEqual(['wanted hosts'])
+      expect(undeclared.reason).toContain('does not declare network reach')
+      expect(undeclared.reason).not.toMatch(/\d/)
+    }
+  })
+
+  it('leaves a record that declares nothing exactly as it was, with no reach key', () => {
+    const plain = recordOf(DEFAULT_FORM)
+    expect('wantsNetworkReach' in plain).toBe(false)
+    expect('wantedHosts' in plain).toBe(false)
+    // Declaring with no host list is a shape a signer may produce, and the form allows it.
+    const bare = signName(priv, { name: 'bare', cid: KERNEL_RECORD.cid, version: 1, expiresAt: NOW + 60_000, wantsNetworkReach: true })
+    const entered = form({ name: 'bare', signature: bare.signature, wantedHosts: '' })
+    expect(validity(entered)).toEqual({ ok: true })
+    expect('wantedHosts' in recordOf(entered)).toBe(false)
+    expect(verdictOf(entered)).toBe('accepted')
+  })
+
+  it('reads the pre-fix form as the refusal A21 recorded', () => {
+    // The record as the form built it before A21: both reach fields dropped. The signature
+    // covers them, so the record is refused as bad-signature rather than run as non-declaring.
+    const { wantsNetworkReach: _w, wantedHosts: _h, ...stripped } = recordOf(form())
+    const decoded = nameRecordFromTab(stripped)
+    expect(decoded).not.toBeNull()
+    const verdict = new SignedNameResolver([pub]).accept(decoded as NonNullable<typeof decoded>, NOW)
+    expect(verdict.ok ? 'accepted' : verdict.failure.kind).toBe('bad-signature')
+  })
 })

@@ -193,6 +193,9 @@ else
   npm run typecheck
   say "2/2  the unit set (O2_UNIT_ONLY=1)"
   O2_UNIT_ONLY=1 npx vitest run --project node
+  # 47-GAPS A14 (2026-11-22): the specs that start agent processes run in their own serial
+  # lane, `agents`, run on its own after `node` (see `AGENT_SPECS` in vitest.config.ts).
+  O2_UNIT_ONLY=1 npx vitest run --project agents
 fi
 
 # ---------------------------------------------------------------------------

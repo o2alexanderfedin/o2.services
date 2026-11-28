@@ -217,6 +217,7 @@ off as a transcription:
 
 **What would close it:** UI-SPEC section 4.6 quoting a sentence in those three cells, or
 adopting these.
+  status: acknowledged
 
 ## `session/relay`'s unavailable arm is unreachable
 
@@ -287,6 +288,7 @@ run* case, in a unit context. No browser has rendered either sentence.
 
 **What would close it:** UI-SPEC section 4.2 quoting a sentence in C15's and C17's unavailable
 cells, or adopting these two.
+  status: acknowledged
 
 ## P5b exempts the two regions whose catalogue entry holds no unavailable arm
 
@@ -348,6 +350,7 @@ fixture combined, so no browser has rendered either.
 
 **What would close it:** UI-SPEC §4.4 quoting sentences for P7's not-attempted arm and P9's
 two zero-valued arms, or adopting these three.
+  status: acknowledged
 
 ## The reduce-tree diagram draws `treeDepth + 1` rows, not `treeDepth`
 

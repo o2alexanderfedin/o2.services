@@ -29,6 +29,7 @@ import { parseKeyHex } from '@o2/libp2p'
 import qrcode from 'qrcode-terminal'
 import { armOrphanLeash } from '../orphan-leash.ts'
 import { SeedServer } from '../seed-server.ts'
+import { readUserSeedFile } from '../user-seed-file.ts'
 
 const { values } = parseArgs({
   options: {
@@ -117,6 +118,22 @@ const { values } = parseArgs({
     // choose between them with no basis on which to choose, and a page that picks the wrong one
     // reports a dial timeout. One address, or none.
     'enrollment-provider': { type: 'string' },
+    // 47-GAPS B24 — this seed's OWN enrolment, the pair `bin/agent.ts` takes under the same two
+    // names and with the same rules. Owner ruling 2026-11-23: relays and seeds hold
+    // certificates, and no relay is exempt. A tab that pins an issuer holds and names certified
+    // DHT peers only, and a seed is usually its one DHT peer, so a seed without a certificate
+    // is dropped from that tab's routing table.
+    //
+    // **Not `--enrollment-provider` above.** That one is an address this seed *publishes* to
+    // joiners; `--provider-addr` is the provider this seed *itself* enrols with. Passed,
+    // enrolment is part of starting, and a seed that is refused or cannot reach the provider
+    // does not start (`FabricNodeOptions.enrollment`).
+    //
+    // `--user-key` is a path to a file of exactly 32 raw bytes, never key material on argv, and
+    // a missing file is exit 2, never a fresh key. Read by `user-seed-file.ts`, the reader
+    // `bin/agent.ts` uses.
+    'provider-addr': { type: 'string' },
+    'user-key': { type: 'string' },
   },
 })
 
@@ -177,6 +194,22 @@ if (enrollmentProvider !== undefined) {
   }
 }
 
+// 47-GAPS B24 — the two halves of this seed's own enrolment travel together, `bin/agent.ts`'s
+// rule: a provider with no user key cannot be asked for anything a provider will sign, and a
+// user key with no provider is a key nobody reads.
+if (values['provider-addr'] !== undefined && values['user-key'] === undefined) {
+  refuse('--provider-addr requires --user-key <path>')
+}
+if (values['user-key'] !== undefined && values['provider-addr'] === undefined) {
+  refuse('--user-key requires --provider-addr <multiaddr>')
+}
+let enrollment: { readonly userPrivateKey: Uint8Array; readonly providerAddr: string } | undefined
+if (values['provider-addr'] !== undefined && values['user-key'] !== undefined) {
+  const userSeed = await readUserSeedFile(values['user-key'], '--user-key')
+  if (!(userSeed instanceof Uint8Array)) refuse(userSeed.refusal)
+  enrollment = { userPrivateKey: userSeed, providerAddr: values['provider-addr'] }
+}
+
 /**
  * The server, once it exists.
  *
@@ -235,6 +268,8 @@ seed = await SeedServer.start({
   // Conditional spread, so an unnamed provider leaves the option absent rather than
   // `undefined` — `BootstrapInfo` distinguishes the two and a page reads that distinction.
   ...(enrollmentProvider === undefined ? {} : { enrollmentProvider }),
+  // 47-GAPS B24 — absent leaves the key out, so a seed told nothing enrols with nobody.
+  ...(enrollment === undefined ? {} : { enrollment }),
 })
 
 const line = (text = ''): void => {
@@ -250,6 +285,16 @@ line('  ────────────────────────
 line(`  peer id    ${seed.node.peerId}`)
 line(`  it does    executes tasks, serves blocks, relays for peers that cannot listen`)
 line(`  capacity   ${seed.node.capacity.limit} reservations`)
+// 47-GAPS B24 — whether this seed holds a certificate, and from whom. A tab that pins an issuer
+// keeps only certified peers in its fabric DHT, so an operator must be able to see which state
+// this seed is in. The label carries neither `trusts` nor `issuers`, for the reason the
+// `admits` line below gives.
+const certificate = seed.node.certificate
+line(
+  certificate === null
+    ? '  certified  no — this seed holds no certificate, so a tab that pins an issuer keeps it out of its DHT (pass --provider-addr --user-key)'
+    : `  certified  by ${certificate.issuer} (from --provider-addr), until ${new Date(certificate.expiresAt).toISOString()}`,
+)
 // NET-05: the address an agent is actually pointed at.
 //
 // **Nothing printed here was dialable by a peer before this line.** The join URLs below

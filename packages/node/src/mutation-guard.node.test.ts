@@ -3,10 +3,12 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
 import { blocking, commitScope, pathFormProblems, trackedPaths } from './commit-scope.ts'
+import { stripComments } from './strip-comments.ts'
 import {
   MUTATIONS,
   RENDERED_SIGNATURE_COUNT,
   TITLE_SIGNATURE_COUNT,
+  lanesOf,
   occurrences,
   problemsWith,
 } from './mutation-ledger.ts'
@@ -147,6 +149,68 @@ describe('every mutation still describes the source it claims to mutate', () => 
     expect(pathFormProblems(named)).toEqual([])
     const tracked = trackedPaths(ROOT)
     expect(named.filter((path) => !tracked.has(path))).toEqual([])
+  })
+})
+
+/**
+ * The lane a `caughtBy` file runs in, read from the file itself — 47-GAPS B8.
+ *
+ * `tools/**` is `aot`; an `*.e2e.test.ts` is `e2e`; a node spec that starts an agent is
+ * `agents`. The agent rule is `agent-lane-census.node.test.ts`'s own detector, over code with
+ * comments removed, and that census holds the detector equal to what vitest collects in the
+ * `agents` lane. Anything else in `packages/` is `node`. A browser spec reads as `browser`,
+ * which `Mutation.project` admits since 47-24 (47-GAPS B11(f)).
+ */
+function laneOfSpec(path: string, text: string): string {
+  if (path.startsWith('tools/')) return 'aot'
+  if (path.endsWith('.e2e.test.ts')) return 'e2e'
+  if (path.endsWith('.browser.test.ts')) return 'browser'
+  if (path.endsWith('.node.test.ts')) {
+    const code = stripComments(text)
+    const namesTheAgent = /new URL\(\s*['"]\.\/bin\/agent\.ts['"]/.test(code)
+    const spawns = /\bspawn\(/.test(code)
+    const usesProcessFabric = /\bprocessFabric\b[^\n]*from '\.\/bench-fabric\.ts'|from '\.\/bench-fabric\.ts'[\s\S]*\bprocessFabric\(/.test(code)
+    if ((namesTheAgent && spawns) || usesProcessFabric) return 'agents'
+  }
+  return 'node'
+}
+
+/** The lane mismatch for one entry, or nothing: its lanes must equal its specs' lanes. */
+function laneProblems(entry: Mutation, texts: readonly string[]): string[] {
+  const wanted = [...new Set(entry.caughtBy.map((path, i) => laneOfSpec(path, texts[i] ?? '')))].sort()
+  const declared = [...new Set(lanesOf(entry))].sort()
+  return wanted.join(',') === declared.join(',')
+    ? []
+    : [`${entry.id}: runs in --project ${declared.join(' + ')}, and its caughtBy files run in ${wanted.join(' + ')}`]
+}
+
+describe('47-GAPS B8 - every mutation runs in the lane its catching specs run in', () => {
+  const laneFindings = (entry: Mutation): { paths: string[]; line: string }[] =>
+    laneProblems(entry, entry.caughtBy.map((path) => readOrNull(path) ?? '')).map((line) => ({
+      paths: participantsIn(entry),
+      line,
+    }))
+
+  it('names, for every entry, exactly the lanes its caughtBy files run in', () => {
+    expect(blocking('mutation-guard/lanes', MUTATIONS.flatMap(laneFindings), SCOPE)).toEqual([])
+  })
+
+  it('is not vacuous: the agents lane holds entries, and an entry left in node is named', () => {
+    expect(MUTATIONS.filter((entry) => lanesOf(entry).includes('agents')).length).toBeGreaterThanOrEqual(24)
+    // Assembled, so this file's own text names no agent and stays out of the agents lane.
+    const agentSpec = `const AGENT = new URL('./bin/${'agent'}.ts', import.meta.url)\n${'sp'}awn(process.execPath, [])\n`
+    const inNode: Mutation = { ...HEALTHY, caughtBy: ['packages/node/src/x-agents.node.test.ts'] }
+    expect(laneProblems(inNode, [agentSpec])).toEqual([
+      'synthetic: runs in --project node, and its caughtBy files run in agents',
+    ])
+    expect(laneProblems({ ...inNode, project: 'agents' }, [agentSpec])).toEqual([])
+    // A mention in a comment is not a spawn.
+    expect(laneProblems(inNode, [`// ${agentSpec.replace('\n', '\n// ')}`])).toEqual([])
+    const mixed: Mutation = { ...inNode, caughtBy: ['packages/core/src/a.test.ts', 'packages/node/src/x-agents.node.test.ts'] }
+    expect(laneProblems({ ...mixed, project: 'agents' }, ['', agentSpec])).toHaveLength(1)
+    expect(laneProblems({ ...mixed, project: ['node', 'agents'] }, ['', agentSpec])).toEqual([])
+    expect(laneProblems({ ...HEALTHY, caughtBy: ['tools/aot/x.node.test.ts'] }, [''])).toHaveLength(1)
+    expect(laneProblems({ ...HEALTHY, caughtBy: ['packages/node/src/x.e2e.test.ts'], project: 'e2e' }, [''])).toEqual([])
   })
 })
 
@@ -575,13 +639,45 @@ describe('the signature check applies to most of the ledger, not to a corner of 
       // recorded. The retirement is written in place in `mutation-ledger.ts`, where the entry
       // was, rather than dropped: a ledger entry that vanishes on a refactor is what the drift
       // check exists to make impossible, and the same holds for its name here.
+      //
+      // ── Two arrived 2026-11-22 with 47-20's NR3-NR9 ──────────────────────────────
+      //
+      // `NR8` and `NR9` are the `M51` case: each reddens one row of a table whose `it` title
+      // is a template literal (`labelled ${label ?? 'nothing'}`, `refuses ${row.title} as
+      // reach-not-offered (${row.why})`). The rendered title names the one row that moved,
+      // and no source file holds it. The literal tail of the template would match every row
+      // of the table, which is the weaker key. The other five of that group key on titles.
+      //
+      // ── One arrived 2026-11-22 with 47-21's RF1 ─────────────────────────────────────
+      //
+      // `RF1` is the same case: it reddens the http and ftp rows of `fetch-service.test.ts`'s
+      // refusal-arm table, whose title is `refuses ${arm.name}: the port is never called ...`.
+      // The signature is the http row's rendered text. RF4, RF5, NA1 and NR10 key on titles.
+      //
+      // ── Two arrived 2026-11-22 with 47-22's AE1-AE5 ────────────────────────────────
+      //
+      // `AE1` and `AE5b` are caught by `app-endpoint-webrtc.e2e.test.ts`, which has ONE `it`
+      // driving two real tabs through a relay, a WebRTC upgrade, an exec and two app echoes. Its
+      // title would accept a red from any of those steps. `AE1`'s `expected { kind: null, ok:
+      // false` is the exec half rendered when the fabric reply is gone, and `AE5b`'s `expected 7
+      // to be greater than 7` is the manifest count that did not move. The other AE entries,
+      // HR1 and STB1 key on titles.
+      //
+      // ── One left 2026-11-24: AE5b ─────────────────────────────────────────────────────
+      //
+      // `AE5b`'s count is run-variable (the 47 re-observation printed `expected 6 to be greater
+      // than 6`, filed wrong-signature). It now keys on the assertion's own source line, which
+      // vitest prints in the failure's code frame and which occurs once in the spec, so it is
+      // still that one assertion and not the file's single title, and it is now the checked arm.
       [
+        'AE1',
         'E1', 'E2',
         'K7',
         'L1', 'L2', 'L3', 'L4', 'L5',
         'M1', 'M11', 'M12', 'M2a', 'M20', 'M22', 'M27', 'M3a', 'M30', 'M32', 'M37',
         'M4', 'M40', 'M42', 'M43', 'M44', 'M5', 'M51', 'M7', 'M9',
-        'R1',
+        'NR8', 'NR9',
+        'R1', 'RF1',
         'XW2',
       ].sort(),
     )

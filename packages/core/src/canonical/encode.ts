@@ -64,6 +64,12 @@ export type EncodeResult =
  *
  * `what` is the record being built, not the field that failed — `error` carries the
  * field, with its path, from {@link EncodeError}.
+ *
+ * **Amended 2026-11-21 (47-GAPS B4, owner ruling).** "Never returned as a verdict" no longer
+ * holds for two verifiers. `SignedNameResolver.accept` and `verifyChain` take input from somebody
+ * else, so they build the same payload without throwing and refuse it as `not-encodable`,
+ * carrying this same {@link EncodeError}. They still never report it as a bad signature, which
+ * is the distinction this type exists for. The signing arms and the other verifiers still throw.
  */
 export class NotEncodableError extends Error {
   /** The record that failed to encode, e.g. `'certificate'`. */

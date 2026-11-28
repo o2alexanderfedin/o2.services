@@ -86,6 +86,7 @@ export {
   ReservationWatcher,
   STATUS_PERMISSION_DENIED,
   STATUS_RESERVATION_REFUSED,
+  STATUS_RESOURCE_LIMIT_EXCEEDED,
   classifyReservationFailure,
 } from './reservation-watch.ts'
 export type { ReservationFailure } from './reservation-watch.ts'

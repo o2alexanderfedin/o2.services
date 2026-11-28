@@ -72,7 +72,7 @@
  * Node-only. Uses `node:*` freely.
  */
 
-import { spawn } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -656,6 +656,16 @@ export interface LiftOptions {
   /** Kept for inspection when a lift goes wrong. Default: removed. */
   readonly keepWorkDir?: boolean
   readonly onProgress?: (note: string) => void
+  /**
+   * Told the container's name just before `docker run` starts it, so a caller that is killed
+   * before this lift returns can remove it with {@link removeContainer} (47.2-GAPS G2).
+   * `liftElf` removes it on its own timeout; a killed caller never reaches that code.
+   *
+   * **A caller that takes the name owns that removal** (47.2-GAPS G16). Without this option,
+   * `liftElf` removes the container itself if this process exits, or is sent SIGTERM, SIGINT or
+   * SIGHUP, while `docker run` is still running. See {@link removeContainersOnTeardown}.
+   */
+  readonly onContainer?: (name: string) => void
 }
 
 /**
@@ -1178,7 +1188,7 @@ export async function readUndecoded(
  * second problem, and letting it surface here would replace the timeout — the thing
  * the caller actually needs to know — with an error about cleanup.
  */
-async function removeContainer(docker: string, name: string): Promise<void> {
+export async function removeContainer(docker: string, name: string): Promise<void> {
   try {
     await run(docker, ['rm', '--force', name], CONTAINER_REMOVE_TIMEOUT_MS)
   } catch {
@@ -1186,6 +1196,71 @@ async function removeContainer(docker: string, name: string): Promise<void> {
     // synchronously — a bad `docker` path, which the caller has already been told
     // about by the failure it is on its way to returning.
   }
+}
+
+/**
+ * 47.2-GAPS G16 — the containers this process started, for a caller that did not take the name,
+ * whose `docker run` has not returned. Name to the `docker` that started it.
+ *
+ * Seen twice in 47.2-10: `lift.node.test.ts` killed under `timeout 900` and `timeout 175` with a
+ * real lift in flight left its `o2-lift-*` container up 14 and 2 minutes later. GNU `timeout`
+ * sends SIGTERM to its whole process group, so the vitest worker and the `docker run` client
+ * both get it; the client forwards it to the container, whose `bash` (PID 1) ignores it, and
+ * the worker dies with nothing left to remove the container. G2's handler is in `cli.ts` and
+ * does not reach an in-process lift.
+ */
+const runningContainers = new Map<string, string>()
+
+/** The signals a caller's kill sends. SIGKILL cannot be caught, which is a stated limit. */
+const TEARDOWN_SIGNALS = ['SIGTERM', 'SIGINT', 'SIGHUP'] as const
+
+/**
+ * Remove every container in {@link runningContainers} now, synchronously, best effort.
+ *
+ * Synchronous because it also runs on `exit`, where nothing asynchronous can finish.
+ */
+function removeContainersOnTeardown(): void {
+  for (const [name, docker] of runningContainers) {
+    try {
+      spawnSync(docker, ['rm', '--force', name], { stdio: 'ignore', timeout: CONTAINER_REMOVE_TIMEOUT_MS })
+    } catch {
+      // As in `removeContainer`: cleanup must not replace the failure the caller is on.
+    }
+  }
+  runningContainers.clear()
+}
+
+/**
+ * On a teardown signal: remove the containers, stop listening, and then end the process as the
+ * signal would have, unless something else in the process also listens for it (a listener
+ * means the process has its own plan for the signal, and this one only removes).
+ *
+ * Installed with `prependListener`, so the count it reads still includes a `once` listener
+ * installed before it.
+ */
+function onTeardownSignal(signal: NodeJS.Signals): void {
+  const others = process.listenerCount(signal) - 1
+  removeContainersOnTeardown()
+  stopListeningForTeardown()
+  if (others === 0) process.kill(process.pid, signal)
+}
+
+function stopListeningForTeardown(): void {
+  process.off('exit', removeContainersOnTeardown)
+  for (const signal of TEARDOWN_SIGNALS) process.off(signal, onTeardownSignal)
+}
+
+/** Track `name`, listening for teardown only while at least one container is tracked. */
+function trackContainer(name: string, docker: string): void {
+  if (runningContainers.size === 0) {
+    process.on('exit', removeContainersOnTeardown)
+    for (const signal of TEARDOWN_SIGNALS) process.prependListener(signal, onTeardownSignal)
+  }
+  runningContainers.set(name, docker)
+}
+
+function untrackContainer(name: string): void {
+  if (runningContainers.delete(name) && runningContainers.size === 0) stopListeningForTeardown()
 }
 
 /**
@@ -1233,6 +1308,10 @@ export async function liftElf(elfPath: string, options: LiftOptions = {}): Promi
     // and a container left behind by an earlier run whose temp directory has since
     // been reaped would collide and refuse to start.
     const containerName = `o2-lift-${randomUUID()}`
+    options.onContainer?.(containerName)
+    // G16: a caller that took the name owns its removal; otherwise this process does.
+    if (options.onContainer === undefined) trackContainer(containerName, docker)
+    progress(`container ${containerName}`)
     const ran = await run(
       docker,
       [
@@ -1258,6 +1337,9 @@ export async function liftElf(elfPath: string, options: LiftOptions = {}): Promi
       timeoutMs,
     )
     const durationMs = performance.now() - started
+    // `run` resolves and never rejects. A container this lift timed out on stays tracked until
+    // `removeContainer` below has returned.
+    if (!ran.timedOut) untrackContainer(containerName)
 
     if (ran.spawnError !== null) {
       return {
@@ -1268,6 +1350,7 @@ export async function liftElf(elfPath: string, options: LiftOptions = {}): Promi
     if (ran.timedOut) {
       // Before the `finally` below removes the directory the container is mounted on.
       await removeContainer(docker, containerName)
+      untrackContainer(containerName)
       return { ok: false, failure: { kind: 'timed-out', afterMs: timeoutMs } }
     }
 

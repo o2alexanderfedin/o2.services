@@ -445,3 +445,43 @@ describe('the send port can be installed late, because a page learns its relay l
     expect(reporter.active).toBe(true)
   })
 })
+
+/**
+ * 47-GAPS B23, owner ruling 2026-11-23: the hosted runtime's name and version go into the
+ * funnel, length-capped, and through the same consent hold as every stage report.
+ */
+describe('a hosted runtime is reported by its capped name and version, after consent', () => {
+  it('sends a runtime report with exactly the four fields, and no stage, hour or class', () => {
+    const send = new Recorder()
+    const reporter = armed(send)
+    expect(reporter.hostedRuntime({ name: 'o2-reference', version: '1' })).toBe(true)
+    expect(send.reports).toEqual([
+      { kind: 'runtime', population: FUNNEL_POPULATION, runtimeName: 'o2-reference', runtimeVersion: '1' },
+    ])
+  })
+
+  it('cuts an over-long name and version to 15 characters before it sends', () => {
+    const send = new Recorder()
+    armed(send).hostedRuntime({ name: 'n'.repeat(128), version: 'v'.repeat(64) })
+    expect(send.reports[0]?.['runtimeName']).toBe('n'.repeat(15))
+    expect(send.reports[0]?.['runtimeVersion']).toBe('v'.repeat(15))
+  })
+
+  it('sends each pair once a visit, and nothing for a value outside the alphabet', () => {
+    const send = new Recorder()
+    const reporter = armed(send)
+    reporter.hostedRuntime({ name: 'r', version: '1' })
+    expect(reporter.hostedRuntime({ name: 'r', version: '1' })).toBe(false)
+    expect(reporter.hostedRuntime({ name: 'me@example.org', version: '1' })).toBe(false)
+    expect(send.reports).toHaveLength(1)
+  })
+
+  it('holds the report until consent, and a visitor who never consents sends none', () => {
+    const send = new Recorder()
+    const reporter = new FunnelReporter({ send, clock: CLOCK, networkClass: 'wifi' })
+    expect(reporter.hostedRuntime({ name: 'r', version: '1' })).toBe(false)
+    expect(send.bodies).toHaveLength(0)
+    reporter.arm()
+    expect(send.reports.map((one) => one['kind'])).toEqual(['runtime'])
+  })
+})

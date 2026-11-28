@@ -44,11 +44,23 @@ export const STATUS_RESERVATION_REFUSED = 'RESERVATION_REFUSED'
 /** The status a relay returns when it declines to serve this peer at all. */
 export const STATUS_PERMISSION_DENIED = 'PERMISSION_DENIED'
 
+/**
+ * The status a gated relay returns when its admission door ran out of time before it decided on
+ * this peer (47.2-GAPS G13 (1'), owner ruling 2026-11-27). The same value as `@o2/libp2p`'s
+ * `RELAY_UNDECIDED_STATUS`, restated so this module keeps importing nothing from that package.
+ */
+export const STATUS_RESOURCE_LIMIT_EXCEEDED = 'RESOURCE_LIMIT_EXCEEDED'
+
 export type ReservationFailure =
   /** The relay is full. Try another relay; this one may free up later. */
   | { readonly kind: 'at-capacity'; readonly status: string }
   /** The relay refuses this peer. Trying again will not help. */
   | { readonly kind: 'refused'; readonly status: string }
+  /**
+   * The relay's door did not hear this peer in time and decided nothing. Not final: asking again
+   * may help, and a certified node's `RelayReask` does. Says nothing about membership.
+   */
+  | { readonly kind: 'undecided'; readonly status: string }
   /** Some other protocol status. Reported by name rather than swallowed. */
   | { readonly kind: 'protocol-error'; readonly status: string }
 
@@ -68,6 +80,9 @@ export function classifyReservationFailure(message: string): ReservationFailure 
   }
   if (status.includes(STATUS_PERMISSION_DENIED)) {
     return { kind: 'refused', status: STATUS_PERMISSION_DENIED }
+  }
+  if (status.includes(STATUS_RESOURCE_LIMIT_EXCEEDED)) {
+    return { kind: 'undecided', status: STATUS_RESOURCE_LIMIT_EXCEEDED }
   }
   return { kind: 'protocol-error', status: status === '' ? 'unknown' : status }
 }
@@ -260,7 +275,16 @@ export class ReservationWatcher {
         return
       }
 
-      const failure = classifyReservationFailure(message)
+      // 47-GAPS B29: one failed RESERVE is one failure. libp2p logs the error where it throws
+      // it, with the message as the format string (`this.log.error(errMsg)`), and then each
+      // catch on the way up logs the same Error again as a `%e` argument: the store's, and for
+      // a discovered relay the transport's. Counting every line recorded 3 refusals for one
+      // refused RESERVE (measured 2026-11-24: 3 against 1 gate consult, 7 against 3). So only
+      // the throw site counts: a line whose format string is itself the failure.
+      // `relaying.node.test.ts` pins that site against the installed source.
+      const formatter = args[0]
+      if (typeof formatter !== 'string') return
+      const failure = classifyReservationFailure(formatter)
       if (failure === null) return
       this.#failures.push(failure)
       for (const listener of [...this.#listeners]) listener(failure)

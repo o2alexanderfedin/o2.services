@@ -38,6 +38,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { MODULE_WRITES_PARTITION } from '../../core/src/executor/fixtures.ts'
 import { FabricNode } from './fabric-node.ts'
 import { FsBlockstore } from './fs-blockstore.ts'
+import { stopChild as stopSpawned } from './child-teardown.ts'
 
 /**
  * VER-08 / VER-09 / VER-10 — the third signing leg, measured where it means something.
@@ -221,17 +222,7 @@ async function spawnAgent(name: string, extraArgs: readonly string[] = []): Prom
 /** SIGTERM, then wait for the process to actually be gone. */
 async function stopAgent(agent: Agent): Promise<void> {
   if (agent.child.exitCode !== null || agent.child.signalCode !== null) return
-  await new Promise<void>((resolve) => {
-    const timer = setTimeout(() => {
-      agent.child.kill('SIGKILL')
-      resolve()
-    }, 10_000)
-    agent.child.on('exit', () => {
-      clearTimeout(timer)
-      resolve()
-    })
-    agent.child.kill('SIGTERM')
-  })
+  await stopSpawned(agent.child)
 }
 
 /** Stop one agent out of turn, so `afterEach` does not wait on it a second time. */

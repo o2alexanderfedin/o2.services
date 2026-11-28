@@ -13,7 +13,7 @@
  */
 
 import { WorkerExecutor } from '@o2/core'
-import type { Blockstore } from '@o2/core'
+import type { Blockstore, FetchSessions } from '@o2/core'
 import { domThread } from './dom-thread.ts'
 import type { WorkerFactory } from './dom-thread.ts'
 
@@ -35,6 +35,11 @@ export interface BrowserWorkerExecutorOptions {
    * class, and silently does nothing on the tier that has the most cores to spend.
    */
   readonly maxThreads?: number
+  /**
+   * CAP-04 - the tab's open fetch sessions, forwarded to {@link WorkerExecutor} so a guest the
+   * grant adapter (47-13) opened a session for can fetch on the compute thread.
+   */
+  readonly fetchSessions?: FetchSessions
 }
 
 /** A {@link WorkerExecutor} over a DOM `Worker`. */
@@ -46,5 +51,6 @@ export function browserWorkerExecutor(options: BrowserWorkerExecutorOptions): Wo
     ...(options.maxOutputBytes === undefined ? {} : { maxOutputBytes: options.maxOutputBytes }),
     ...(options.deadlineMs === undefined ? {} : { deadlineMs: options.deadlineMs }),
     ...(options.maxThreads === undefined ? {} : { maxThreads: options.maxThreads }),
+    ...(options.fetchSessions === undefined ? {} : { fetchSessions: options.fetchSessions }),
   })
 }

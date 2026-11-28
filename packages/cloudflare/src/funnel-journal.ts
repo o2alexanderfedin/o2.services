@@ -52,6 +52,8 @@ import { Key } from 'interface-datastore'
 import type { Datastore } from 'interface-datastore'
 import {
   FUNNEL_RECORD_CEILING_BYTES,
+  FUNNEL_RUNTIME_KEYS_MAX,
+  FUNNEL_RUNTIME_OVERFLOW_KEY,
   FUNNEL_SCHEMA_DIGEST,
   FUNNEL_STAGES,
 } from '@o2/net'
@@ -64,7 +66,7 @@ import type { FunnelPopulation, FunnelReport, FunnelStage, FunnelTotals } from '
 export const FUNNEL_JOURNAL_KEY: Key = new Key('/journal/funnel')
 
 /** The counter maps, in one place so a reader and a writer cannot disagree about the set. */
-const CELL_MAPS = ['byStageHour', 'webrtcAttempts', 'webrtcOutcomes'] as const
+const CELL_MAPS = ['byStageHour', 'webrtcAttempts', 'webrtcOutcomes', 'byRuntime'] as const
 
 /** Thrown when the stored bytes are not a record this code wrote. */
 export class MalformedFunnelJournalError extends Error {
@@ -167,6 +169,7 @@ export function emptyFunnelJournal(population: FunnelPopulation): FunnelTotals {
     byStageHour: {},
     webrtcAttempts: {},
     webrtcOutcomes: {},
+    byRuntime: {},
     population,
     schemaDigest: FUNNEL_SCHEMA_DIGEST,
   }
@@ -210,6 +213,10 @@ export async function readFunnelJournal(
     byStageHour: readCells(source, 'byStageHour'),
     webrtcAttempts: readCells(source, 'webrtcAttempts'),
     webrtcOutcomes: readCells(source, 'webrtcOutcomes'),
+    // 47-GAPS B23. A record banked before 2026-11-23 has no `byRuntime` map, because no
+    // runtime was counted then. An absent map is that record's real reading, so it is read
+    // as empty. A present map is read as strictly as the others, and a malformed one throws.
+    byRuntime: source['byRuntime'] === undefined ? {} : readCells(source, 'byRuntime'),
     population: storedPopulation as FunnelPopulation,
     schemaDigest: storedDigest,
   }
@@ -289,7 +296,9 @@ export interface FunnelDimensions {
  *
  * ## Which map moves, and why exactly one drop counter can ever move
  *
- * A report is either an `entered` or a `stalled`, never both, and it names exactly one stage.
+ * A stage report is either an `entered` or a `stalled`, never both, and it names exactly one stage.
+ * (A third kind, `runtime`, was added 2026-11-23 for 47-GAPS B23. It names no stage and moves
+ * only `byRuntime`, so the property below holds for it too: it moves no drop counter.)
  * So `stalledAt` moves by one at one key or not at all, which is criterion 2's requirement made
  * structural rather than tested for: there is no arrangement of arguments here that moves two
  * drop counters. `funnel-attribution.e2e.test.ts` reads the property end to end anyway, because
@@ -308,6 +317,19 @@ export function accrueFunnelReport(
   report: FunnelReport,
   dimensions: FunnelDimensions,
 ): FunnelTotals {
+  // 47-GAPS B23: a runtime report moves `byRuntime` and nothing else. It names no stage, so no
+  // stage counter or hour cell can move for it.
+  if (report.kind === 'runtime') {
+    const byRuntime = { ...totals.byRuntime }
+    const pair = `${report.runtimeName}|${report.runtimeVersion}`
+    const distinct = Object.keys(byRuntime).filter((key) => key !== FUNNEL_RUNTIME_OVERFLOW_KEY).length
+    // Past the cap a new pair goes to the overflow cell. It is never evicted, because
+    // `writeFunnelJournal` refuses any counter that goes down.
+    const key = pair in byRuntime || distinct < FUNNEL_RUNTIME_KEYS_MAX ? pair : FUNNEL_RUNTIME_OVERFLOW_KEY
+    byRuntime[key] = (byRuntime[key] ?? 0) + 1
+    return { ...totals, byRuntime }
+  }
+
   const entered = { ...totals.entered }
   const stalledAt = { ...totals.stalledAt }
   const byStageHour = { ...totals.byStageHour }
@@ -342,6 +364,7 @@ export function accrueFunnelReport(
     byStageHour,
     webrtcAttempts,
     webrtcOutcomes,
+    byRuntime: totals.byRuntime,
     population: totals.population,
     schemaDigest: totals.schemaDigest,
   }

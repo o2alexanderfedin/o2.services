@@ -19,6 +19,7 @@ import {
   loadCertificate,
   loadOrCreateSealedSeed,
 } from './identity-store.ts'
+import { stopChild as stopSpawned } from './child-teardown.ts'
 
 /**
  * AUTH-06 — the node tier's secrets at rest, measured across real operating-system
@@ -378,17 +379,7 @@ async function spawnAgentExpectingDeparture(name: string, extraArgs: readonly st
 /** SIGTERM, then wait for the process to actually be gone. */
 async function stopAgent(child: AgentProcess): Promise<void> {
   if (child.exitCode !== null || child.signalCode !== null) return
-  await new Promise<void>((resolve) => {
-    const timer = setTimeout(() => {
-      child.kill('SIGKILL')
-      resolve()
-    }, 10_000)
-    child.on('exit', () => {
-      clearTimeout(timer)
-      resolve()
-    })
-    child.kill('SIGTERM')
-  })
+  await stopSpawned(child)
 }
 
 /** Stop one agent out of turn, so a restart can rebind and `afterEach` does not wait twice. */

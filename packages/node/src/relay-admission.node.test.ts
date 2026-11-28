@@ -1,6 +1,8 @@
 import { execFileSync, spawn } from 'node:child_process'
 import type { ChildProcess } from 'node:child_process'
 import { readFileSync } from 'node:fs'
+import { connect, createServer } from 'node:net'
+import type { AddressInfo, Socket } from 'node:net'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -15,6 +17,7 @@ import { FabricNode, relayAdmissionGate } from './fabric-node.ts'
 import type { AdmissionDecision } from './fabric-node.ts'
 import { SeedServer } from './seed-server.ts'
 import { stripComments } from './strip-comments.ts'
+import { stopChild as stopSpawned } from './child-teardown.ts'
 
 /**
  * AUTH-02 — which sites hold the relay door open, and the fact that nothing has shut it.
@@ -1311,6 +1314,213 @@ describe('AUTH-02 — the relay consults RelayAdmission at the reservation, and 
   })
 
   /**
+   * B20, 2026-11-23 — **an answer that lands after its own ask was re-issued is still an
+   * answer, and the gate must read it.**
+   *
+   * ## What was measured
+   *
+   * `gated-seed.e2e.test.ts`'s chromium arm read `did not answer a records request within
+   * 700ms` where it expects `is not admitted to this relay`, at load 34.9 in a full e2e lane,
+   * and `enrolment-residual` read the same text at load 31. Reproduced on the spec alone
+   * under 40 busy loops (host load 41-78): red 1 of 6, `attempts: 3, ms: 4434`, every
+   * window fired late (+1602, +2831, +3906 ms on a 700 ms cadence). With each ask's eventual
+   * settlement logged too, 9 more runs were green, and in 3 of them **a peer answered an ask
+   * the gate had already abandoned** — 4 asks, 22-47 ms after their windows closed, while the
+   * re-issued ask was still outstanding. Every other expired ask was the destroyed kind and
+   * was never answered. The gate threw those answers away. A peer whose every answer
+   * lands just past its own window is therefore refused for not answering, though it
+   * answered. A red run with the settlements logged was not caught, so that the red ones had
+   * exactly this shape is inferred from load alone. It was then shown directly: a check-phase
+   * stall planted in the seed's own process (B20 in `47-GAPS.md`) turned the old gate red with
+   * B20's text and left this one green. A refused peer never retries, so for an **enrolled**
+   * peer the same refusal would last until it reconnects; the admitted arm below pins that.
+   *
+   * ## The rule this pins
+   *
+   * `RELAY_ADMISSION_ATTEMPT_MS` is a **retry interval**, and its docblock says so: it exists
+   * because one class of request is destroyed and only asking again helps. It was never a
+   * statement that an answer later than the interval is worthless. So every ask stays live
+   * until the deadline, and the first definitive answer from **any** of them decides. Neither
+   * number moved.
+   *
+   * ## Why the peer here answers at 1.3 x the interval
+   *
+   * It makes every answer land after its own window and before the next one closes, which is
+   * the measured shape stated as a schedule instead of left to host load. The old gate
+   * refuses such a peer every time, whatever the load; the case therefore does not depend on
+   * the host it runs on.
+   */
+  it('reads an answer that arrives after its own ask was re-issued, for the refusal and for the admission', async () => {
+    const ATTEMPT_MS = 200
+    const ANSWER_AFTER_MS = Math.round(ATTEMPT_MS * 1.3)
+    const DEADLINE_MS = 1_000
+
+    const ENROLLED_SEED = new Uint8Array(SEED_BYTES).fill(0xc1)
+    const UNENROLLED_SEED = new Uint8Array(SEED_BYTES).fill(0xc2)
+    const PROVIDER_SEED = new Uint8Array(SEED_BYTES).fill(0xc3)
+    const USER_SEED = new Uint8Array(SEED_BYTES).fill(0xc4)
+    const enrolledId = await identityFromSeed(ENROLLED_SEED)
+    const unenrolledId = await identityFromSeed(UNENROLLED_SEED)
+
+    const authority = new EnrollmentAuthority({
+      providerPrivateKey: PROVIDER_SEED,
+      certificateLifetimeMs: 30 * 24 * 3_600_000,
+      maxIssuedPerWindow: 'issues-without-an-aggregate-budget',
+      issuance: 'remembers-only-within-this-process',
+    })
+    const issued = authority.enrol(
+      await requestEnrollment(ENROLLED_SEED, USER_SEED, { discoverability: 'seed', relayIds: [] }),
+      Date.now(),
+    )
+    if (!issued.ok) throw new Error(`fixture enrolment refused: ${issued.reason}`)
+    const records: NodeRecords = {
+      certificate: issued.certificate,
+      capabilities: publishCapabilities(ENROLLED_SEED, {
+        features: [],
+        sovereignFor: [],
+        issuedAt: issued.certificate.issuedAt,
+        expiresAt: issued.certificate.expiresAt,
+        extensions: [],
+      }),
+    }
+
+    const network = new MemoryNetwork()
+    const endpoints: RpcEndpoint[] = []
+    const asks = new Map<string, number>()
+    const serveSlowly = (address: string, answer: NodeRecords | null): void => {
+      asks.set(address, 0)
+      const server = new RpcEndpoint(network.connect(address))
+      server.serve(async (_from, body) => {
+        const request = parseRequest(body)
+        if (request === null || request.kind !== 'records') {
+          return encodeResponse({ kind: 'error', reason: `unexpected request ${String(request?.kind)}` })
+        }
+        asks.set(address, (asks.get(address) ?? 0) + 1)
+        await new Promise((resolve) => setTimeout(resolve, ANSWER_AFTER_MS))
+        return encodeResponse({ kind: 'records', records: answer })
+      })
+      endpoints.push(server)
+    }
+    serveSlowly(unenrolledId.peerId, null)
+    serveSlowly(enrolledId.peerId, records)
+    const relayRpc = new RpcEndpoint(network.connect('the-relay'))
+    endpoints.push(relayRpc)
+
+    try {
+      const decisions: AdmissionDecision[] = []
+      const gate = relayAdmissionGate({
+        admission: new Set([authority.issuerKey]),
+        rpc: () => relayRpc,
+        deadlineMs: DEADLINE_MS,
+        attemptMs: ATTEMPT_MS,
+        retryGapMs: 20,
+        onDecision: (d) => decisions.push(d),
+      })
+
+      // `true` denies.
+      expect(await gate?.(peerIdFromString(unenrolledId.peerId))).toBe(true)
+      expect(await gate?.(peerIdFromString(enrolledId.peerId))).toBe(false)
+
+      const about = (peerId: string): AdmissionDecision | undefined => decisions.find((d) => d.peerId === peerId)
+      const refusal = about(unenrolledId.peerId)
+      const admission = about(enrolledId.peerId)
+
+      // The refusal is the named one, not the out-of-budget one.
+      expect(refusal?.reason, JSON.stringify(refusal)).toContain('is not admitted to this relay')
+      expect(refusal?.reason).not.toContain('did not answer')
+      expect(admission?.admitted, JSON.stringify(admission)).toBe(true)
+      expect(admission?.reason).toContain('holds a certificate from a pinned issuer')
+
+      // The premise, read rather than assumed: the first answer really did land after its own
+      // window, so the ask was re-issued before it was read. Without this the case could pass
+      // on a peer fast enough that no re-issue ever happened.
+      for (const decision of [refusal, admission]) {
+        expect(decision?.attempts, JSON.stringify(decision)).toBeGreaterThanOrEqual(2)
+        expect(decision?.ms, JSON.stringify(decision)).toBeGreaterThanOrEqual(ANSWER_AFTER_MS)
+        expect(decision?.ms, JSON.stringify(decision)).toBeLessThan(DEADLINE_MS)
+      }
+    } finally {
+      for (const endpoint of endpoints) endpoint.close()
+    }
+  })
+
+  /**
+   * B20, 2026-11-23 — **an answer that reached this process during a stall is read before the
+   * gate refuses for lack of one.**
+   *
+   * Node runs every expired timer before it polls for I/O. So when the relay's event loop is
+   * stalled across the end of its budget, the deadline is noticed first and an answer already
+   * sitting behind it is never looked at. Measured: under host load the gate's 700 ms windows
+   * fired 0.1-0.9 s late. The gate now gives the loop one more turn before it refuses.
+   *
+   * The stall is made, not waited for. The peer's answer is written into a loopback socket
+   * just before the loop is blocked for longer than the whole budget, so when the loop resumes
+   * the answer and the expired deadline are both ready, and only the order Node takes them in
+   * decides the verdict. A file read was tried first and is the wrong model: `readFile` is
+   * several thread-pool round trips, so one turn does not finish it, where a socket read is
+   * one callback.
+   */
+  it('reads an answer that arrived while the relay was stalled past its deadline', async () => {
+    const peer = peerIdFromString('12D3KooWQYV9dGMFoRzNStwpXztXaBUjtPqi6aU76ZgUriHhKust')
+    const BLOCK_MS = 400
+    const holdsNothing = encodeResponse({ kind: 'records', records: null })
+
+    // A loopback socket pair: the far end stands in for the peer, the near end for the
+    // relay's connection to it. A write on the far end is a syscall that lands in the kernel
+    // buffer at once, and the near end reads it in the poll phase — one callback, the way a
+    // relay reads a peer's frame.
+    const server = createServer()
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+    const farEnd = new Promise<Socket>((resolve) => server.once('connection', resolve))
+    const nearEnd = connect((server.address() as AddressInfo).port, '127.0.0.1')
+    await new Promise<void>((resolve) => nearEnd.once('connect', () => resolve()))
+    const far = await farEnd
+
+    const stallsThenAnswers = {
+      request: async () =>
+        new Promise((resolve) => {
+          nearEnd.once('data', () => resolve(holdsNothing))
+          // In the check phase, so that when the block ends the next thing Node does is run
+          // expired timers — the order a stall leaves a real relay in. A block inside a timer
+          // callback would fall through to the poll phase first and prove nothing.
+          setTimeout(() => {
+            setImmediate(() => {
+              far.write('answered')
+              const until = Date.now() + BLOCK_MS
+              while (Date.now() < until) {
+                // The stall: nothing else in this process runs until it ends.
+              }
+            })
+          }, 60)
+        }),
+    } as unknown as RpcEndpoint
+
+    try {
+      const decisions: AdmissionDecision[] = []
+      const gate = relayAdmissionGate({
+        admission: new Set(['d'.repeat(64)]),
+        rpc: () => stallsThenAnswers,
+        deadlineMs: 100,
+        attemptMs: 50,
+        retryGapMs: 50,
+        onDecision: (d) => decisions.push(d),
+      })
+      expect(await gate?.(peer)).toBe(true)
+
+      const decision = decisions[0]
+      expect(decision?.reason, JSON.stringify(decision)).toContain('is not admitted to this relay')
+      expect(decision?.reason).not.toContain('did not answer')
+      // The premise: the verdict came after the budget, so it was the deadline the answer had
+      // to beat, not a window it landed inside.
+      expect(decision?.ms, JSON.stringify(decision)).toBeGreaterThanOrEqual(BLOCK_MS)
+    } finally {
+      nearEnd.destroy()
+      far.destroy()
+      await new Promise<void>((resolve) => server.close(() => resolve()))
+    }
+  })
+
+  /**
    * AUTH-04 — **the borrowed certificate, at the door**, and the reason this case had to be
    * written rather than inherited.
    *
@@ -1834,18 +2044,7 @@ describe('AUTH-02 — a spawned seed is a fixture rather than a constant', () =>
     await Promise.all(
       children.splice(0).map(
         (child) =>
-          new Promise<void>((resolve) => {
-            if (child.exitCode !== null || child.signalCode !== null) return resolve()
-            const timer = setTimeout(() => {
-              child.kill('SIGKILL')
-              resolve()
-            }, 10_000)
-            child.on('exit', () => {
-              clearTimeout(timer)
-              resolve()
-            })
-            child.kill('SIGTERM')
-          }),
+          stopSpawned(child),
       ),
     )
     await Promise.all(nodes.splice(0).map((n) => n.stop().catch(() => {})))

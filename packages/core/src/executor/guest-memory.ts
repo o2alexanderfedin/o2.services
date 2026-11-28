@@ -62,7 +62,7 @@ import { WASM_PAGE_BYTES } from './guest-meter.ts'
 export const DEFAULT_MAX_MEMORY_PAGES = 4096
 
 /** The largest page count a 32-bit memory can have — 4 GiB. A cap above it caps nothing. */
-export const MAX_WASM32_PAGES = 65536
+const MAX_WASM32_PAGES = 65536
 
 /** One memory the module either defines or imports, with the limits it declared. */
 export interface DeclaredMemory {

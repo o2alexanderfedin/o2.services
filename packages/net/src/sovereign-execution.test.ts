@@ -19,7 +19,7 @@ import {
   submitJob,
   toHex,
 } from '@o2/core'
-import type { NodeCertificate, NodeDescriptor, NodeRecords, Task } from '@o2/core'
+import type { ExecutionOutcome, NodeCertificate, NodeDescriptor, NodeRecords, Task } from '@o2/core'
 import { describe, expect, it } from 'vitest'
 // Test-only relative import — see the note in distributed.test.ts.
 import { MODULE_ECHOES_INPUT, MODULE_WRITES_PARTITION } from '../../core/src/executor/fixtures.ts'
@@ -992,5 +992,85 @@ describe('a hold survives an exec that never took one', () => {
     } finally {
       node.close()
     }
+  })
+})
+
+/**
+ * 47-GAPS B37, 47.2-04, R4 — the egress replacement keeps a failure kind only where there is one.
+ *
+ * NET-10 replaces an `exec` reply that carries a registered payload with a refusal naming the
+ * label. When the reply it replaces was a success, the refusal is a task condition (the output
+ * is what would have leaked) and carries no kind. When it replaces a failure that already had
+ * a kind, the kind is carried through. The payload is ASCII here, so a failure reason can
+ * carry it too, which is the only way a failure frame trips the scan.
+ */
+describe('47-GAPS B37 — the egress replacement carries a failure kind only from a failure', () => {
+  const OWNER = 'alice-user-key'
+  const SECRET = new TextEncoder().encode('alice-secret-row-b37') as Uint8Array<ArrayBuffer>
+
+  async function guardedExec(answer: (task: Task) => ExecutionOutcome): Promise<ExecutionOutcome> {
+    const network = new MemoryNetwork()
+    const sovereignInputs = new MemoryBlockstore()
+    const inputCid = await sovereignInputs.put(SECRET)
+    const guard = new EgressGuard(network.connect('server'), OWNER)
+    const rpc = new RpcEndpoint(guard, { timeoutMs: 5_000 })
+    serveAgent({
+      paused: 'never-pauses',
+      rpc,
+      executor: { nodeId: 'server', execute: async (task) => answer(task) },
+      blockstore: new MemoryBlockstore(),
+      egress: { guard, sovereignInputs, sovereignCids: 'forgets-sovereignty-between-jobs' },
+      authorize: 'serves-unauthenticated',
+      index: 'serves-no-records',
+      enroll: 'issues-no-certificates',
+      capacity: 'accepts-every-offer',
+      ledger: 'keeps-no-ledger',
+      reservations: 'relays-for-nobody',
+      onDispatch: 'reports-no-dispatch',
+      attest: 'signs-nothing',
+    })
+    const client = new RpcEndpoint(network.connect('client'), { timeoutMs: 5_000 })
+    try {
+      return await new RemoteExecutor('server', client, 'dispatches-unauthenticated').execute({
+        moduleCid: inputCid,
+        inputCid,
+        partitionIndex: 0,
+        partitionCount: 1,
+        label: 'sovereign',
+        ownerId: OWNER,
+      })
+    } finally {
+      client.close()
+      rpc.close()
+    }
+  }
+
+  it('replaces a success that carried the payload with a refusal that has no failure key', async () => {
+    const outcome = await guardedExec(() => ({
+      ok: true,
+      output: { row: new TextDecoder().decode(SECRET) },
+      fuelUsed: 1,
+      execMs: 0,
+      hostCalls: 0,
+      peakMemoryPages: 0,
+      attestation: 'signed-by-nobody',
+    }))
+    expect(outcome.ok).toBe(false)
+    if (outcome.ok) return
+    expect(outcome.reason.startsWith('egress refused: ')).toBe(true)
+    expect('failure' in outcome).toBe(false)
+  })
+
+  it('replaces a failure filed against the node that carried the payload with a refusal that keeps the kind', async () => {
+    const outcome = await guardedExec(() => ({
+      ok: false,
+      reason: `could not run over ${new TextDecoder().decode(SECRET)}`,
+      failure: 'node',
+    }))
+    expect(outcome.ok).toBe(false)
+    if (outcome.ok) return
+    expect(outcome.reason.startsWith('egress refused: ')).toBe(true)
+    expect(outcome.reason.includes(new TextDecoder().decode(SECRET))).toBe(false)
+    expect(outcome.failure).toBe('node')
   })
 })

@@ -382,6 +382,74 @@ export class EgressGuard implements Transport {
     await this.#inner.send(to, message)
   }
 
+  /**
+   * CAP-04 - one outbound HTTP request, scanned and recorded in one step.
+   *
+   * The fetch service (`fetch-service.ts`) calls this once per request, after every policy
+   * check has passed and before its port is called. It scans `bytes` with
+   * {@link violationIn} against the same guarded payloads every RPC frame is scanned
+   * against, records into the same entries through the same recorder, with the violation
+   * when there is one, and returns the violation. Record before refuse, for the reason
+   * {@link send} gives: a refused request is still a fact the manifest carries. The caller
+   * refuses on a non-null answer and never calls its port, so a refused request contributes
+   * zero to {@link EgressManifest.totalBytes}, exactly as a refused frame does.
+   *
+   * `to` is `https://<host>`, so a fetch entry is told apart from a peer id by its scheme.
+   * One guard, one manifest: a second guard for fetch traffic would keep a record nothing
+   * reads and a watch list no sovereign registration reaches.
+   */
+  admitOutbound(to: string, bytes: Uint8Array): string | null {
+    const violation = this.violationIn(bytes)
+    this.#record(to, bytes.byteLength, violation)
+    return violation
+  }
+
+  /**
+   * APP-01 (o2 #60) - this guard's tap over a second transport on the same node.
+   *
+   * An app endpoint is a second `Libp2pTransport` beside the fabric's, and its frames leave
+   * the same node. They are recorded by THIS guard: the decorator's `send` scans with
+   * {@link violationIn} against the same guarded payloads, records into the same entries
+   * through the same recorder, records before it refuses exactly as {@link send} does and for
+   * the reason given there, and forwards to `inner`. `onMessage`, `peers` and `localId` are
+   * `inner`'s.
+   *
+   * **One manifest per node, which is why this is a method and not a second guard.** A second
+   * `EgressGuard` over the app transport would keep a second manifest that nothing reads, and
+   * a second watch list that no sovereign registration reaches, so an app frame carrying a
+   * guarded payload would leave unscanned.
+   *
+   * **What the sharing costs, stated so a reader of a job's manifest is not misled.**
+   * `sliceManifest` windows this guard's entries by index, so an app frame recorded while a
+   * job is running lands in that job's slice and is attributed to it. Nothing in production
+   * reads `entries[].to` past the totals, so the effect is attribution, not a leak: every app
+   * frame is still recorded and still scanned.
+   *
+   * **Why the four lines of {@link send} are repeated here rather than shared.** Moving them
+   * into a private method would put the refusal's construction inside a member the
+   * reachability walk cannot name, so it would attribute that construction to the class and
+   * read `EgressRefusal` as reached, which `reachability-dispositions.ts` records it is not.
+   */
+  tap(inner: Transport): Transport {
+    return {
+      get localId(): string {
+        return inner.localId
+      },
+      get peers(): readonly string[] {
+        return inner.peers
+      },
+      onMessage: (handler) => inner.onMessage(handler),
+      send: async (to, message) => {
+        const violation = this.violationIn(message)
+        this.#record(to, message.byteLength, violation)
+        if (violation !== null) {
+          throw new EgressRefusal({ to, violation, bytes: message.byteLength })
+        }
+        await inner.send(to, message)
+      },
+    }
+  }
+
   onMessage(handler: (from: string, message: Uint8Array<ArrayBuffer>) => void): () => void {
     return this.#inner.onMessage(handler)
   }

@@ -13,6 +13,7 @@ export type {
   Blockstore,
   ComputeThread,
   ComputeThreadFactory,
+  ExecutionFailureKind,
   ExecutionOutcome,
   Executor,
   Governor,
@@ -74,12 +75,11 @@ export {
   checkMemoryCap,
   DEFAULT_MAX_MEMORY_PAGES,
   describeMemoryRefusal,
-  MAX_WASM32_PAGES,
   readDeclaredMemories,
 } from './executor/guest-memory.ts'
 export type { DeclaredMemory, MemoryCapPolicy, MemoryCapVerdict, MemoryRefusal } from './executor/guest-memory.ts'
 // The cross-thread ABI both tiers speak, and the executor that bounds it.
-export { runTask, runTaskAndPost } from './executor/task-run.ts'
+export { isThreadStarted, runTask, runTaskAndPost, THREAD_STARTED } from './executor/task-run.ts'
 export type { WorkerTaskRequest, WorkerTaskResponse } from './executor/task-run.ts'
 export { DEFAULT_TASK_DEADLINE_MS, WorkerExecutor } from './executor/worker-executor.ts'
 export type { WorkerExecutorOptions } from './executor/worker-executor.ts'
@@ -174,6 +174,18 @@ export type { ModuleProvenance, ModuleRefusal } from './executor/module-provenan
 // Serving-side declared-network-reach gate — CAP-01.
 export { describeNetworkReachRefusal, guardNetworkReach } from './executor/network-reach-guard.ts'
 export type { NetworkReachRefusal } from './executor/network-reach-guard.ts'
+// CAP-02 (47-13): the grant decision, composed inside `guardModuleProvenance` by both factories.
+// `verifyReachGrant` and `describeNetworkReachRefusalForOperator` stay module exports: their
+// production calls sit inside an adapter's `execute` member, which the reachability walk does
+// not follow, and (47-19) inside `reachSessionForRecord`, which no entry point reaches, so a
+// barrel line would name them unreached.
+export { chainsCouldGrantHost, grantNetworkReach, refuseDeclaredReach } from './executor/reach-grant.ts'
+export type { ReachFetcher, ReachLogEntry, ReachOffer, ReachScope } from './executor/reach-grant.ts'
+// APP-02 / CAP-04 (47-19): the app-session path, called by both factories' `openReachSession`
+// methods, which page code calls and no in-tree entry point does (an `OPEN_FINDINGS` row).
+export { reachSessionForRecord } from './executor/reach-grant.ts'
+export type { ReachSessionRefusal, ReachSessionResult } from './executor/reach-grant.ts'
+export { NETWORK_REACH_FEATURE } from './executor/reach-grant.ts'
 
 // Leg 3's wrapper, beside leg 1's above. Composed nowhere until Plan 19-15.
 export { attestResults } from './executor/attesting-executor.ts'
@@ -386,6 +398,46 @@ export {
   signName,
 } from './naming.ts'
 export type { NameDelegation, NameRecord, ResolveFailure, ResolveResult } from './naming.ts'
+export { canonicalHostPatterns, describeHostListRefusal, isCanonicalHostList } from './reach-hosts.ts'
+// 47-GAPS B2 - the operator's optional public-suffix check on granted hosts (off by default;
+// the operator supplies the list, none is bundled).
+export {
+  describePublicSuffixGrantRefusal,
+  describePublicSuffixListFailure,
+  parsePublicSuffixList,
+  publicSuffixGrantRefusal,
+  ReachSuffixConfigError,
+  refusePublicSuffixGrants,
+} from './public-suffix.ts'
+export type { PublicSuffixGrantRefusal, PublicSuffixListResult, PublicSuffixRules } from './public-suffix.ts'
+// A guest's network reach - CAP-04. `@o2/aot`'s WASI executor (47-11) is the first
+// cross-package production caller of four of these functions - `buildFetchImports`,
+// `fetchRunVerdict`, `describeGuestFetchRefusal` and `answerFetch` - and runs a WASI guest's
+// fetches by the same per-run imports, verdict and answering step as the native arm. It calls
+// `parseGuestFetchRequest` and `encodeGuestFetchResponse` only through those, inside core.
+// `FetchSessions` is on the barrel since 47-13, whose factories construct it (`new
+// FetchSessions()` in each factory body) and share it with the grant adapter and both kernel
+// executors.
+export {
+  buildFetchImports,
+  FetchSessions,
+  describeGuestFetchRefusal,
+  encodeGuestFetchResponse,
+  fetchRunVerdict,
+  MAX_FETCH_LOG_BYTES,
+  MAX_FETCH_REQUEST_BYTES,
+  MAX_FETCH_RESPONSE_BYTES,
+  MAX_FETCHES_PER_TASK,
+  parseGuestFetchRequest,
+} from './executor/guest-fetch.ts'
+export type {
+  FetchLogEntry,
+  FetchSession,
+  FetchStep,
+  GuestFetchRequest,
+  GuestFetchResponse,
+} from './executor/guest-fetch.ts'
+export { answerFetch } from './executor/wasm.ts'
 
 // Decomposable tree-reduce — MR-02 through MR-07.
 export {

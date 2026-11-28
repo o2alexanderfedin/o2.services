@@ -190,7 +190,7 @@ import { ed25519 } from '@noble/curves/ed25519.js'
 import { sha256 as nobleSha256 } from '@noble/hashes/sha2.js'
 import { randomBytes } from '@noble/hashes/utils.js'
 import { NotEncodableError, encodeCanonical } from './canonical/encode.ts'
-import type { CanonicalValue } from './canonical/encode.ts'
+import type { CanonicalValue, EncodeError, EncodeResult } from './canonical/encode.ts'
 import { fromHex, toHex } from './capability.ts'
 import type { PublicKeyHex } from './capability.ts'
 import { subtleKeyPairSigner } from './ed25519-backend.ts'
@@ -380,6 +380,18 @@ export function certificatePayload(certificate: Omit<NodeCertificate, 'signature
 }
 
 function payloadOf(certificate: Omit<NodeCertificate, 'signature'>): Uint8Array<ArrayBuffer> {
+  const encoded = encodedPayload(certificate)
+  if (!encoded.ok) throw new NotEncodableError('certificate', encoded.error)
+  return encoded.bytes
+}
+
+/**
+ * {@link payloadOf}'s bytes, or the encoder's refusal, never a throw. Issuing throws on a
+ * certificate it cannot encode, because the issuer built it; {@link verifyCertificate} refuses
+ * one by name, because it arrived from somebody else (47-GAPS B5, the B4 split applied here).
+ * One value builder, so the two cannot drift.
+ */
+function encodedPayload(certificate: Omit<NodeCertificate, 'signature'>): EncodeResult {
   const value: CanonicalValue = {
     nodeKey: certificate.nodeKey,
     userKey: certificate.userKey,
@@ -404,9 +416,7 @@ function payloadOf(certificate: Omit<NodeCertificate, 'signature'>): Uint8Array<
       ? {}
       : { nextKeyCommitment: certificate.nextKeyCommitment }),
   }
-  const encoded = encodeCanonical(value)
-  if (!encoded.ok) throw new NotEncodableError('certificate', encoded.error)
-  return encoded.bytes
+  return encodeCanonical(value)
 }
 
 /**
@@ -1543,6 +1553,19 @@ export type CertificateFailure =
   | { readonly kind: 'x509-mismatch'; readonly field: string; readonly envelope: string; readonly presented: string }
   /** The X.509 form's own `signatureValue` is not a signature the named issuer made over its `TBSCertificate`. */
   | { readonly kind: 'x509-bad-signature'; readonly nodeKey: PublicKeyHex }
+  /**
+   * 47-GAPS B5. Not a record, or a `relayIds` that is not a list: the payload cannot be built,
+   * so nothing about the signature can be said. Refused first, before any field is read, as
+   * A19 orders the type checks in `verifyChain` and `accept`.
+   */
+  | { readonly kind: 'malformed-certificate'; readonly field: 'certificate' | 'relayIds' }
+  /**
+   * 47-GAPS B5. A certificate the canonical encoder refuses: a non-finite `expiresAt`, or a
+   * field that is `undefined`. Its signature cannot be checked, because there are no bytes to
+   * check it over. Refused before the signature and by name, carrying the encoder's own reason,
+   * so it is never read as a forgery by the issuer.
+   */
+  | { readonly kind: 'not-encodable'; readonly error: EncodeError }
 
 export type CertificateResult =
   | { readonly ok: true; readonly certificate: NodeCertificate }
@@ -1675,6 +1698,22 @@ function checkX509Form(certificate: NodeCertificate): CertificateFailure | null 
 }
 
 /**
+ * The reason a verifier gives for a record the canonical encoder refuses. It names the record
+ * and the encoder's own reason, and says the signature cannot be checked, which accuses nobody.
+ * Exported for `discovery.ts`, whose capability record is refused in the same words; off the
+ * barrel.
+ */
+export function describeNotEncodable(what: string, error: EncodeError): string {
+  return (
+    `the ${what} is refused by the canonical encoder (` +
+    (error.kind === 'non-finite-float'
+      ? `non-finite-float at ${error.path}: ${error.value}`
+      : `codec-rejected: ${error.detail}`) +
+    '), so its signature cannot be checked; this names the record, not its signer'
+  )
+}
+
+/**
  * Verify a node certificate **offline**, against pinned provider keys.
  *
  * No network call, by construction — the function takes the trust anchors as an
@@ -1685,6 +1724,23 @@ export function verifyCertificate(
   trustedIssuers: ReadonlySet<PublicKeyHex>,
   now: number,
 ): CertificateResult {
+  // 47-GAPS B5: a certificate cast from JSON is refused by name, never thrown on. The type
+  // checks come first, before any field is read; the encodability check sits just above the
+  // signature; the date checks stay after it, as A19 and B4 order them.
+  if (typeof certificate !== 'object' || certificate === null || Array.isArray(certificate)) {
+    return {
+      ok: false,
+      failure: { kind: 'malformed-certificate', field: 'certificate' },
+      reason: 'the certificate is not a record, so it cannot be verified',
+    }
+  }
+  if (!Array.isArray(certificate.relayIds)) {
+    return {
+      ok: false,
+      failure: { kind: 'malformed-certificate', field: 'relayIds' },
+      reason: 'the certificate has a relayIds field that is not a list, so it cannot be verified',
+    }
+  }
   if (!trustedIssuers.has(certificate.issuer)) {
     return {
       ok: false,
@@ -1702,10 +1758,18 @@ export function verifyCertificate(
     return { ok: false, failure: x509Failure, reason: describeX509CertificateFailure(x509Failure) }
   }
 
-  // Above the `try`, not inside it — `payloadOf` throws `NotEncodableError` by
-  // design, and a certificate this package cannot encode is not a certificate whose
-  // signature was forged. Inside, that throw read as `bad-signature`.
-  const payload = payloadOf(certificate)
+  // Above the `try`, not inside it: a certificate this package cannot encode is not a
+  // certificate whose signature was forged, and inside the `try` it read as `bad-signature`.
+  // 47-GAPS B5: refused by name here rather than thrown, as B4 did for `verifyChain`.
+  const encoded = encodedPayload(certificate)
+  if (!encoded.ok) {
+    return {
+      ok: false,
+      failure: { kind: 'not-encodable', error: encoded.error },
+      reason: describeNotEncodable('certificate', encoded.error),
+    }
+  }
+  const payload = encoded.bytes
 
   let valid = false
   try {

@@ -1,7 +1,6 @@
 import { spawn } from 'node:child_process'
 import type { ChildProcessByStdio } from 'node:child_process'
 import { mkdtemp, rm } from 'node:fs/promises'
-import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -9,8 +8,9 @@ import type { Readable, Writable } from 'node:stream'
 import { chromium } from 'playwright'
 import type { Browser, BrowserContext, Page } from 'playwright'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import { launchFixtureBrowser } from './e2e-browser-launch.ts'
+import { freeSeedHttpPort, launchFixtureBrowser, seedBannerPorts } from './e2e-browser-launch.ts'
 import { signInHarnessTab } from './e2e-signin.ts'
+import { stopChild as stopSpawned } from './child-teardown.ts'
 
 /**
  * NET-03, runnable half — the relay binary an operator actually runs, on a real socket,
@@ -85,37 +85,12 @@ async function timed<T>(name: string, work: () => Promise<T>): Promise<T> {
   return value
 }
 
-/**
- * A port the OS just told us was free.
- *
- * Inherently a small race — the port is released before the seed claims it — and taken
- * anyway because `bin/seed.ts` prints its HTTP port nowhere: the banner carries the relay
- * multiaddr and the join URLs, and the join URLs are built from `.local`/LAN names that a
- * CI host may not resolve. Asking for `--port 0` would leave this file with no way to learn
- * where to point a browser. A collision surfaces as a spawn that never banners, inside
- * `BANNER_BUDGET_MS`, and not as a wrong answer.
- */
-async function freePort(): Promise<number> {
-  return new Promise((resolve, reject) => {
-    const probe = createServer()
-    probe.once('error', reject)
-    probe.listen(0, '127.0.0.1', () => {
-      const address = probe.address()
-      if (address === null || typeof address === 'string') {
-        probe.close()
-        reject(new Error('no port assigned'))
-        return
-      }
-      const { port } = address
-      probe.close(() => resolve(port))
-    })
-  })
-}
-
 interface Seed {
   readonly child: SeedProcess
   readonly httpPort: number
   readonly wsPort: number
+  /** What the seed has written to stderr so far, for a failure message. */
+  readonly stderr: () => string
   readonly peerId: string
   readonly relayAddrs: readonly string[]
   readonly banner: string
@@ -123,18 +98,17 @@ interface Seed {
 
 /** Spawn the real binary and resolve once its banner names a peer id and a relay address. */
 async function startSeed(dir: string): Promise<Seed> {
-  const httpPort = await freePort()
-  // Sequentially, because the first probe has already closed by the time the second opens
-  // and the OS is free to hand back the same number. Two ports that are secretly one port
-  // produces a seed whose HTTP server and WebSocket listener fight over a socket, and the
-  // symptom is a spawn that never banners — a slow, confusing failure for a fast, checkable
-  // cause.
-  let candidate = await freePort()
-  for (let attempt = 0; candidate === httpPort && attempt < 8; attempt += 1) {
-    candidate = await freePort()
-  }
-  if (candidate === httpPort) throw new Error('could not obtain two distinct free ports')
-  const wsPort = candidate
+  // **The ports are read back off the banner — 47-GAPS B27, B25's repair applied here.** This
+  // spawn passed ports a `freePort()` probe had found free on `127.0.0.1`, and used them. B25
+  // measured that a process holding the same port on the wildcard address passes that probe,
+  // and that the seed's Vite server, which binds every interface and is not `strictPort`,
+  // moves to the next port without failing and banners that one. Planted here 2026-11-23 (a
+  // wildcard squatter on the probed port, opened after the probe): red, `TypeError: fetch
+  // failed`, `Caused by: Error: read ECONNRESET`, the squatter answering the probed port. The
+  // probe's docblock said `bin/seed.ts` prints its HTTP port nowhere and that a collision
+  // would surface as a spawn that never banners; its join URLs print the port, and the
+  // collision bannered normally. `--ws-port 0` is the OS's choice, and the `relay` line
+  // names it.
   const child: SeedProcess = spawn(
     process.execPath,
     [
@@ -142,9 +116,9 @@ async function startSeed(dir: string): Promise<Seed> {
       '--dir',
       dir,
       '--port',
-      String(httpPort),
+      String(await freeSeedHttpPort()),
       '--ws-port',
-      String(wsPort),
+      '0',
       '--reservations',
       '32',
     ],
@@ -184,9 +158,20 @@ async function startSeed(dir: string): Promise<Seed> {
       // The `trusts` line is printed after every `relay` line, so its presence is what says
       // the relay list is complete rather than mid-write.
       const complete = /^\s*trusts\s+/m.test(banner)
-      if (peerId === undefined || relayAddrs.length === 0 || !complete) return
+      // The ports the seed actually bound, as it states them; the join URL that carries the
+      // HTTP port is printed after `trusts` — see the note at the spawn.
+      const ports = seedBannerPorts(banner)
+      if (peerId === undefined || relayAddrs.length === 0 || !complete || ports === undefined) return
       clearTimeout(timer)
-      resolve({ child, httpPort, wsPort, peerId, relayAddrs, banner })
+      resolve({
+        child,
+        httpPort: ports.httpPort,
+        wsPort: ports.wsPort,
+        stderr: () => stderr,
+        peerId,
+        relayAddrs,
+        banner,
+      })
     })
   })
 
@@ -197,17 +182,7 @@ async function stopSeed(seed: Seed | undefined): Promise<void> {
   if (seed === undefined) return
   const { child } = seed
   if (child.exitCode !== null) return
-  await new Promise<void>((resolve) => {
-    const kill = setTimeout(() => {
-      child.kill('SIGKILL')
-      resolve()
-    }, 10_000)
-    child.once('exit', () => {
-      clearTimeout(kill)
-      resolve()
-    })
-    child.kill('SIGTERM')
-  })
+  await stopSpawned(child)
 }
 
 interface Bootstrap {
@@ -218,8 +193,17 @@ interface Bootstrap {
 }
 
 /** Ask the seed process, over a real socket, what it is currently publishing. */
-async function fetchBootstrap(httpPort: number): Promise<Bootstrap> {
-  const response = await fetch(`http://127.0.0.1:${httpPort}/bootstrap.json`)
+async function fetchBootstrap(live: Seed): Promise<Bootstrap> {
+  const { child } = live
+  const response = await fetch(`http://127.0.0.1:${live.httpPort}/bootstrap.json`).catch((cause: unknown) => {
+    // 47-GAPS B27, as B25: a refused or reset socket says nothing about which side is gone,
+    // so the seed's own state goes into the message.
+    throw new Error(
+      `/bootstrap.json on ${live.httpPort} failed (${cause instanceof Error ? cause.message : String(cause)}); ` +
+        `seed exitCode=${String(child.exitCode)} signal=${String(child.signalCode)} ` +
+        `stderr tail=${JSON.stringify(live.stderr().slice(-600))}`,
+    )
+  })
   expect(response.status).toBe(200)
   expect(response.headers.get('content-type')).toContain('application/json')
   return (await response.json()) as Bootstrap
@@ -273,7 +257,13 @@ describe('NET-03 (runnable half) — the seed binary on a real socket, joined by
     // Manual certificate management is what NET-03's second clause is about. Nothing was
     // configured, and the relay is dialable regardless — over `ws`, not `wss`, which is
     // exactly why the AutoTLS clause is the one that stays unmet.
-    expect(live.banner).not.toMatch(/wss|tls/i)
+    //
+    // **The peer id is masked first — found closing 47-GAPS B27, 2026-11-23.** A peer id is
+    // base58 and is printed on four lines, so a fresh identity can spell either word: run 5 of
+    // 5 here went red on `12D3KooWSssBo6ThXgfqHPTLSzxFu55hruDervZzzdC6hroFtbXS`, whose `PTLS`
+    // matched, with every relay address plain `/ws`. The claim is about what the operator
+    // configured, and the peer id is not configuration.
+    expect(live.banner.replaceAll(live.peerId, '<peer id>')).not.toMatch(/wss|tls/i)
   })
 
   it(
@@ -284,7 +274,7 @@ describe('NET-03 (runnable half) — the seed binary on a real socket, joined by
       if (live === undefined || engine === undefined) throw new Error('rig did not start')
 
       // Before anyone joins: the seed publishes itself and nobody else.
-      const before = await timed('bootstrap-fetch-empty', async () => fetchBootstrap(live.httpPort))
+      const before = await timed('bootstrap-fetch-empty', async () => fetchBootstrap(live))
       expect(before.seedPeerId).toBe(live.peerId)
       expect(before.relayAddrs.length).toBe(1)
       expect(before.relayAddrs[0]).toContain(live.peerId)
@@ -353,7 +343,7 @@ describe('NET-03 (runnable half) — the seed binary on a real socket, joined by
       // lives. This file holds no reference to that node and could not have written these
       // ids into the answer.
       const after = await timed('bootstrap-fetch-joined', async () =>
-        fetchBootstrap(live.httpPort),
+        fetchBootstrap(live),
       )
       expect(after.peerAddrs.length).toBe(3)
       for (const id of [idA, idB]) {

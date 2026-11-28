@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url'
 import { DEFAULT_LEASE_MS } from '@o2/core'
 import { DEFAULT_PROBE_TIMEOUT_MS } from '@o2/net'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { stopChild as stopSpawned } from './child-teardown.ts'
 
 /**
  * **CHURN-04** — *"Task ownership is leased and **re-dispatched on lease expiry**"*, measured
@@ -376,17 +377,7 @@ async function spawnAgent(name: string, args: readonly string[]): Promise<Spawne
 async function stopAgent(agent: Spawned): Promise<void> {
   if (agent.child.exitCode !== null || agent.child.signalCode !== null) return
   agent.child.kill('SIGCONT')
-  await new Promise<void>((resolve) => {
-    const timer = setTimeout(() => {
-      agent.child.kill('SIGKILL')
-      resolve()
-    }, 10_000)
-    agent.child.on('exit', () => {
-      clearTimeout(timer)
-      resolve()
-    })
-    agent.child.kill('SIGTERM')
-  })
+  await stopSpawned(agent.child)
 }
 
 /**

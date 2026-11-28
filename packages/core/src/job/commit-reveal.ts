@@ -74,7 +74,7 @@ import { canonicalCid } from '../canonical/encode.ts'
 import type { CanonicalValue } from '../canonical/encode.ts'
 import { toHex } from '../capability.ts'
 import { sha256 } from '../hash.ts'
-import type { Executor, Task } from '../ports.ts'
+import type { ExecutionFailureKind, Executor, Task } from '../ports.ts'
 import type { AttestedResult } from '../result-attestation.ts'
 import type { AgreeingReplica, VerificationResult } from './verify.ts'
 
@@ -190,7 +190,16 @@ export interface Commitment {
 
 export type CommitOutcome =
   | { readonly ok: true; readonly digest: string; readonly handle: string }
-  | { readonly ok: false; readonly reason: string }
+  | {
+      readonly ok: false
+      readonly reason: string
+      /**
+       * The executor's own `ExecutionOutcome.failure`, carried through when round 1 failed
+       * because execution did (47-GAPS B37, 47.2-04, R4). Omitted when absent, never
+       * `undefined`; self-reported and unverified, like the exec arm's.
+       */
+      readonly failure?: ExecutionFailureKind
+    }
 
 export type RevealOutcome =
   | {

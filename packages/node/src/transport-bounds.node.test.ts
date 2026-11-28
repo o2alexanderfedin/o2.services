@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs'
 import { loadavg } from 'node:os'
 import { setFlagsFromString } from 'node:v8'
 import { runInNewContext } from 'node:vm'
@@ -17,6 +18,7 @@ import {
   MAX_INBOUND_MESSAGE_BYTES,
   MAX_INBOUND_MESSAGES_IN_FLIGHT_PER_PEER,
   O2_RPC_PROTOCOL,
+  O2_RPC_PROTOCOL_V1,
   WIRE_CHUNK_BYTES,
 } from '@o2/libp2p'
 import type { Libp2pTransportOptions } from '@o2/libp2p'
@@ -127,6 +129,58 @@ function frame(n: number): Uint8Array<ArrayBuffer> {
 const holding: Stream[] = []
 
 /**
+ * An unsigned LEB128 (varint) encoding of `n`, the prefix `/o2/rpc/2.0.0` frames carry.
+ *
+ * Test-local on purpose: it writes the frames the library will not produce for a test —
+ * a prefix that declares more than is sent, or a malformed one. It is pinned to the
+ * library's own encoding by the NET-16 tracer case below, whose frames are written by
+ * `lpStream` and read back whole.
+ */
+function varintPrefix(n: number): Uint8Array<ArrayBuffer> {
+  const out: number[] = []
+  let rest = n
+  while (rest >= 0x80) {
+    out.push((rest & 0x7f) | 0x80)
+    rest = Math.floor(rest / 0x80)
+  }
+  out.push(rest)
+  return Uint8Array.from(out)
+}
+
+/** Open a raw stream on `protocol`, held in {@link holding} so teardown aborts it. */
+async function openRaw(from: Peer, to: string, protocol: string): Promise<Stream> {
+  const stream = await from.libp2p.dialProtocol(peerIdFromString(to), protocol)
+  holding.push(stream)
+  return stream
+}
+
+/** Write `bytes` in wire-sized chunks, respecting backpressure, and leave write open. */
+async function writeOpen(stream: Stream, bytes: Uint8Array): Promise<void> {
+  for (let offset = 0; offset < bytes.byteLength; offset += WIRE_CHUNK_BYTES) {
+    const chunk = bytes.subarray(offset, Math.min(offset + WIRE_CHUNK_BYTES, bytes.byteLength))
+    if (!stream.send(chunk)) await stream.onDrain()
+  }
+}
+
+/**
+ * Record the negotiated protocol of every stream `p`'s libp2p dials from now on.
+ *
+ * Wraps the node's own `dialProtocol`, which is the call `Libp2pTransport.send` makes, so
+ * the reading is the id multistream-select actually settled on rather than the list the
+ * transport offered.
+ */
+function recordDials(p: Peer): string[] {
+  const seen: string[] = []
+  const original = p.libp2p.dialProtocol.bind(p.libp2p)
+  p.libp2p.dialProtocol = (async (...args: Parameters<Libp2p['dialProtocol']>) => {
+    const stream = await original(...args)
+    seen.push(stream.protocol)
+    return stream
+  }) as Libp2p['dialProtocol']
+  return seen
+}
+
+/**
  * Open a raw o2 stream, write `byteLength` bytes, and leave the write end **open**.
  *
  * `Transport.send` closes write, which is what ends a message — so nothing reachable
@@ -134,17 +188,29 @@ const holding: Stream[] = []
  * from one peer, each one legal, none of them finished. That state is reachable over
  * the real protocol by any peer, so the test reaches it the same way.
  *
+ * **On `/o2/rpc/2.0.0` the stream opens with a prefix declaring one byte more than is
+ * sent** (Phase 47.1), so the reader waits on a legal, unfinished frame. The unprefixed
+ * `frame(n)` this helper wrote before starts with `0x00`, which the framed reader reads as
+ * a complete empty frame — a delivery, not a hold. {@link holdOpenV1} keeps the old body
+ * for the old reader.
+ *
  * `byteLength` stays under yamux's 256 KiB initial stream window on purpose, so every
  * `send` completes without waiting on a drain the refused streams will never grant.
  */
 async function holdOpen(from: Peer, to: string, byteLength: number): Promise<Stream> {
-  const stream = await from.libp2p.dialProtocol(peerIdFromString(to), O2_RPC_PROTOCOL)
-  holding.push(stream)
-  const bytes = frame(byteLength)
-  for (let offset = 0; offset < bytes.byteLength; offset += WIRE_CHUNK_BYTES) {
-    const chunk = bytes.subarray(offset, Math.min(offset + WIRE_CHUNK_BYTES, bytes.byteLength))
-    if (!stream.send(chunk)) await stream.onDrain()
-  }
+  const stream = await openRaw(from, to, O2_RPC_PROTOCOL)
+  const prefix = varintPrefix(byteLength + 1)
+  const bytes = new Uint8Array(prefix.byteLength + byteLength)
+  bytes.set(prefix, 0)
+  bytes.set(frame(byteLength), prefix.byteLength)
+  await writeOpen(stream, bytes)
+  return stream
+}
+
+/** {@link holdOpen} on `/o2/rpc/1.0.0`: unprefixed bytes, write left open, the old reader. */
+async function holdOpenV1(from: Peer, to: string, byteLength: number): Promise<Stream> {
+  const stream = await openRaw(from, to, O2_RPC_PROTOCOL_V1)
+  await writeOpen(stream, frame(byteLength))
   return stream
 }
 
@@ -189,6 +255,192 @@ afterEach(async () => {
       }
     }),
   )
+})
+
+describe('NET-16 — the fabric rpc is length-prefixed on /o2/rpc/2.0.0', () => {
+  it('a default pair negotiates /o2/rpc/2.0.0 and delivers a message byte-identical, refusing nothing', async () => {
+    const [sender, receiver] = await Promise.all([peer(), peer()])
+    const to = await dial(sender, receiver)
+    const negotiated = recordDials(sender)
+
+    const message = frame(8 * 1024)
+    await sender.transport.send(to, message)
+    expect(await settles(() => receiver.received.length === 1, 10_000)).toBe(true)
+
+    // The id multistream-select settled on, read off the stream the transport dialled.
+    expect(negotiated).toEqual([O2_RPC_PROTOCOL])
+    expect(O2_RPC_PROTOCOL).toBe('/o2/rpc/2.0.0')
+    expect(receiver.received[0]).toEqual(message)
+    expect(receiver.transport.refusedInbound).toBe(0)
+    expect(receiver.transport.refusedOverBudget).toBe(0)
+    expect(receiver.transport.refusedTruncated).toBe(0)
+    expect(receiver.transport.refusedTrailing).toBe(0)
+  }, 60_000)
+})
+
+/** The four refusal counters of `p`'s transport, read together so a red names the arm. */
+function refusals(p: Peer): Record<string, number> {
+  const t = p.transport
+  return {
+    refusedInbound: t.refusedInbound,
+    refusedOverBudget: t.refusedOverBudget,
+    refusedTruncated: t.refusedTruncated,
+    refusedTrailing: t.refusedTrailing,
+  }
+}
+
+/** `varintPrefix(declared)` followed by `bodyBytes` bytes of {@link frame}, as one buffer. */
+function rawFrame(declared: number, bodyBytes: number): Uint8Array<ArrayBuffer> {
+  const prefix = varintPrefix(declared)
+  const bytes = new Uint8Array(prefix.byteLength + bodyBytes)
+  bytes.set(prefix, 0)
+  bytes.set(frame(bodyBytes), prefix.byteLength)
+  return bytes
+}
+
+/**
+ * NET-16 (D-02, D-03) — what a hostile peer can write on `/o2/rpc/2.0.0`, written raw.
+ *
+ * `Transport.send` only ever produces a whole frame, so every case here opens the stream
+ * itself and writes the bytes a peer could write. The first case pins the test-local
+ * {@link varintPrefix} to the library's own encoding; without it every raw case below could
+ * be measuring the helper.
+ */
+describe('NET-16 — /o2/rpc/2.0.0 refuses by name what it cannot deliver whole', () => {
+  it('delivers a frame written raw with a varint prefix, byte-identical', async () => {
+    const [sender, receiver] = await Promise.all([peer(), peer()])
+    const to = await dial(sender, receiver)
+
+    const stream = await openRaw(sender, to, O2_RPC_PROTOCOL)
+    await writeOpen(stream, rawFrame(1000, 1000))
+    await stream.close()
+
+    expect(await settles(() => receiver.received.length === 1, 10_000)).toBe(true)
+    expect(receiver.received).toEqual([frame(1000)])
+    expect(refusals(receiver)).toEqual({
+      refusedInbound: 0,
+      refusedOverBudget: 0,
+      refusedTruncated: 0,
+      refusedTrailing: 0,
+    })
+  }, 60_000)
+
+  /**
+   * SC1: refused after the prefix, before any body exists to read, and by this project's
+   * name. Only the prefix is written and the write side is left open, so a reader that
+   * waited for the body would wait, and the 2 s settle reads that as red.
+   *
+   * The cap is 256 KiB, not 64 KiB: 47.1-01 measured that at 64 KiB and 128 KiB an
+   * oversized frame sent whole overflows the read buffer before the prefix is decoded, so a
+   * plant on the declared-length arm stays green there. Nothing but the prefix is sent here,
+   * so the overflow cannot fire; the larger cap keeps the plants comparable with the log
+   * case above, whose refusal text this one asserts too.
+   */
+  it('refuses a declared length one over the bound before reading its body', async () => {
+    const cap = 256 * 1024
+    const receiverErrors = new ErrorCapture()
+    const [sender, receiver] = await Promise.all([
+      peer(),
+      peer({ maxMessageBytes: cap }, receiverErrors),
+    ])
+    const to = await dial(sender, receiver)
+
+    const stream = await openRaw(sender, to, O2_RPC_PROTOCOL)
+    await writeOpen(stream, varintPrefix(cap + 1))
+
+    await settles(() => receiver.transport.refusedInbound === 1, 2_000)
+    expect(refusals(receiver)).toEqual({
+      refusedInbound: 1,
+      refusedOverBudget: 0,
+      refusedTruncated: 0,
+      refusedTrailing: 0,
+    })
+    expect(receiver.received).toEqual([])
+    expect(
+      await settles(() => receiverErrors.errors.some((e) => e.name === 'InboundTooLarge'), 2_000),
+    ).toBe(true)
+    const named = receiverErrors.errors.filter((e) => e.name === 'InboundTooLarge')
+    expect(named).toHaveLength(1)
+    expect(named[0]!.message).toContain(sender.transport.localId)
+    expect(named[0]!.message).toContain(`declares ${cap + 1} bytes, over the ${cap}-byte bound`)
+  }, 60_000)
+
+  /**
+   * SC2 on a direct connection: each way a frame can end early is counted as a truncation,
+   * is never delivered, and costs the connection nothing. The follow-up `send` is the
+   * positive control on the same receiver, and `received` holding exactly it is the proof
+   * that the short frame was not delivered.
+   */
+  async function expectTruncation(
+    write: (stream: Stream) => Promise<void>,
+    options: Libp2pTransportOptions = {},
+  ): Promise<number> {
+    const [sender, receiver] = await Promise.all([peer(), peer(options)])
+    const to = await dial(sender, receiver)
+
+    const at = Date.now()
+    const stream = await openRaw(sender, to, O2_RPC_PROTOCOL)
+    await write(stream)
+    await settles(() => receiver.transport.refusedTruncated === 1, 5_000)
+    const elapsed = Date.now() - at
+    expect(refusals(receiver)).toEqual({
+      refusedInbound: 0,
+      refusedOverBudget: 0,
+      refusedTruncated: 1,
+      refusedTrailing: 0,
+    })
+
+    const small = frame(1_024)
+    await sender.transport.send(to, small)
+    expect(await settles(() => receiver.received.length === 1, 10_000)).toBe(true)
+    expect(receiver.received).toEqual([small])
+    expect(receiver.transport.refusedTruncated).toBe(1)
+    return elapsed
+  }
+
+  it('refuses a body shorter than its prefix declared, as truncated', async () => {
+    await expectTruncation(async (stream) => {
+      await writeOpen(stream, rawFrame(1000, 500))
+      await stream.close()
+    })
+  }, 60_000)
+
+  it('refuses a stream that ends inside its length prefix, as truncated', async () => {
+    await expectTruncation(async (stream) => {
+      await writeOpen(stream, Uint8Array.from([0x80]))
+      await stream.close()
+    })
+  }, 60_000)
+
+  it('refuses an empty stream, as truncated', async () => {
+    await expectTruncation(async (stream) => {
+      await stream.close()
+    })
+  }, 60_000)
+
+  it('refuses a frame its sender reset part-way, as truncated', async () => {
+    await expectTruncation(async (stream) => {
+      await writeOpen(stream, rawFrame(1000, 500))
+      // Let the 500 bytes reach the reader before the reset, so the reset lands inside a
+      // frame the handler is already reading rather than on a stream it never saw.
+      await new Promise((r) => setTimeout(r, 250))
+      stream.abort(new Error('the sender gave up part-way'))
+    })
+  }, 60_000)
+
+  /**
+   * The read deadline (T-47.1-04): a frame left unfinished with the write side open is
+   * refused when the receiver's `sendTimeoutMs` runs out, and not before it.
+   */
+  it('refuses a frame not finished within the read deadline, as truncated', async () => {
+    const elapsed = await expectTruncation(
+      async (stream) => {
+        await writeOpen(stream, rawFrame(1000, 500))
+      },
+      { sendTimeoutMs: 1_000 },
+    )
+    expect(elapsed).toBeGreaterThanOrEqual(900)
+  }, 60_000)
 })
 
 describe('the port precondition rpc.ts’s reply correlation rests on', () => {
@@ -250,6 +502,13 @@ describe('NET-08 — a peer cannot make this node allocate an unbounded buffer',
     // 256 KiB resolves 6/6, and 512 KiB / 1 MiB / 2 MiB / 4 MiB / 8 MiB **reject**
     // 6/6. `resets the stream …` below is that case, and it is the test the abort
     // itself is load-bearing for.
+    //
+    // **Re-measured 2026-11-21 on `/o2/rpc/2.0.0` (Phase 47.1), and the pin holds:**
+    // `resolved` 6/6 (5-17 ms, host one-minute load 13.57), taken with `send`'s check
+    // for a stream the receiver reset in place, and 6/6 again before that check existed
+    // (load 15.28). The refusal itself is the overflow arm of `InboundTooLarge` at this
+    // cap, 6/6: the read buffer overflowed before the prefix was decoded. Why the reset
+    // does not reach this sender while the 8 MiB + 1 one below does was not measured.
     expect(outcome).toBe('resolved')
 
     // The oversize frame never reaches the layer above.
@@ -304,9 +563,30 @@ describe('NET-08 — a peer cannot make this node allocate an unbounded buffer',
    * stream count cannot see this mutation. Both nodes read `connection.streams` empty
    * and `connection.status` `'open'` a second after the refusal, with the abort
    * present *and* with it deleted. A half-open stream is not what is left behind.
+   *
+   * **Re-sited 2026-11-21 for `/o2/rpc/2.0.0` (Phase 47.1), and the cap moved to 128 KiB.**
+   * Two readings forced it. (1) At 16 KiB the framed writer hands the muxer the whole
+   * message, the first event to arrive is larger than the 64 KiB accumulation budget
+   * (4 x 16 KiB), and the read is refused by `InboundOverBudget` before the prefix is
+   * decoded: `refusedInbound` 0 and `refusedOverBudget` 1, 6/6. The sender was told, but
+   * not by the cap, and the abort on the cap's own arm never ran. (2) The framed write
+   * can return before the receiver's reset lands, and `send` then resolved on a stream
+   * already reading `status === 'reset'`, 8/8; `send` now reports that as a failure. At
+   * 128 KiB with that check in place, 1 MiB is `rejected` 6/6 in 10-20 ms with
+   * `refusedInbound` 1 and `refusedOverBudget` 0 (load 13.57). With the cap arm's single
+   * `stream.abort(refusal)` line deleted, the same send `resolved` 4/4 on a stream that
+   * read `status === 'closed'`.
+   *
+   * **AMENDED 2026-11-21 (Phase 47.1, plan 04).** That last reading was taken on
+   * `@libp2p/utils` 7.3.0. On 7.4.5 this 1 MiB send is refused by the overflow arm, and the
+   * library aborts the stream itself on a `StreamBufferError`, so the sender is told with or
+   * without this project's abort line. Ledger `M3a` planted that day: this case stayed green.
+   * The abort line is now seen by the shipped-default case and the log case, which take the
+   * declared-length arm.
    */
   it('resets the stream, so a sender still holding a window to write is told', async () => {
-    const cap = 16 * 1024
+    // 128 KiB since Phase 47.1, not 16 KiB; see the dated note at the end of the docblock.
+    const cap = 128 * 1024
     const [sender, receiver] = await Promise.all([
       // 20 s budget so a rejection *inside* it cannot be the budget expiring.
       peer({ sendTimeoutMs: 20_000 }),
@@ -358,9 +638,18 @@ describe('NET-08 — a peer cannot make this node allocate an unbounded buffer',
    * Worth having alongside the sender-side test because it is a *different* kind of
    * evidence: it holds at cap + 1, where the wire shows nothing at all, and it names
    * the peer and the byte counts an operator would need.
+   *
+   * **The cap is 256 KiB, not 64 KiB, since Phase 47.1, and the reason is measured.** On
+   * `/o2/rpc/2.0.0` the reader refuses by the declared length, but only once it has read
+   * the prefix. When the prefix and the whole oversized body land in one muxer event,
+   * that event overflows the read buffer first, and the refusal is the overflow arm of
+   * `InboundTooLarge` instead. Six runs each, 2026-11-21, host load 15.28-15.36: cap + 1
+   * at 64 KiB and at 128 KiB read `overflowed` 6/6; at 256 KiB, and at the shipped 8 MiB,
+   * `declares` 6/6. Yamux's 256 KiB initial stream window bounds the first event, which
+   * is why 256 KiB is the smallest of the measured caps where the prefix is read first.
    */
   it('records the abort reason in the receiving node’s own log, naming peer and counts', async () => {
-    const cap = 64 * 1024
+    const cap = 256 * 1024
     const receiverErrors = new ErrorCapture()
     const [sender, receiver] = await Promise.all([
       peer(),
@@ -375,7 +664,10 @@ describe('NET-08 — a peer cannot make this node allocate an unbounded buffer',
     expect(await settles(() => receiver.received.length === 1, 10_000)).toBe(true)
     expect(receiverErrors.errors.filter((e) => e.name === 'InboundTooLarge')).toEqual([])
 
-    await sender.transport.send(to, frame(cap + 1))
+    // The sender's outcome is not this case's subject (the cases above pin it). At this cap
+    // on `/o2/rpc/2.0.0` it is told, because the receiver resets the stream, so `send`
+    // rejects; that rejection is absorbed here rather than read.
+    await sender.transport.send(to, frame(cap + 1)).catch(() => {})
     expect(await settles(() => receiver.transport.refusedInbound === 1, 10_000)).toBe(true)
     expect(
       await settles(() => receiverErrors.errors.some((e) => e.name === 'InboundTooLarge'), 5_000),
@@ -384,7 +676,9 @@ describe('NET-08 — a peer cannot make this node allocate an unbounded buffer',
     const aborted = receiverErrors.errors.filter((e) => e.name === 'InboundTooLarge')
     expect(aborted).toHaveLength(1)
     expect(aborted[0]!.message).toContain(sender.transport.localId)
-    expect(aborted[0]!.message).toContain(`exceeds ${cap} bytes (reached ${cap + 1})`)
+    // On `/o2/rpc/2.0.0` nothing is "reached": the length is declared in the prefix and
+    // refused before the body is read (Phase 47.1).
+    expect(aborted[0]!.message).toContain(`declares ${cap + 1} bytes, over the ${cap}-byte bound`)
   }, 60_000)
 
   it('delivers a frame of exactly the bound, and counts no refusal', async () => {
@@ -400,16 +694,35 @@ describe('NET-08 — a peer cannot make this node allocate an unbounded buffer',
   }, 60_000)
 
   it('enforces the shipped default with no override anywhere', async () => {
-    const [sender, receiver] = await Promise.all([peer(), peer()])
+    const receiverErrors = new ErrorCapture()
+    const [sender, receiver] = await Promise.all([peer(), peer({}, receiverErrors)])
     const to = await dial(sender, receiver)
 
     const outcome = await sender.transport
       .send(to, frame(MAX_INBOUND_MESSAGE_BYTES + 1))
       .then(() => 'resolved' as const, () => 'rejected' as const)
     // Same reading at the shipped bound as at the overridden one — see above.
-    expect(outcome).toBe('resolved')
+    //
+    //
+    // **Re-measured 2026-11-21 on `/o2/rpc/2.0.0` (Phase 47.1), and the pin moved from
+    // `resolved` to `rejected`.** Six runs read `resolved` at first (load 15.28), and on
+    // each the sender's stream already read `status === 'reset'` when `send` resolved:
+    // the receiver refused at the 4-byte prefix and reset, and the framed write had
+    // returned before the reset landed. `send` now treats a framed stream the receiver
+    // reset as a failed send, and with that check six runs read `rejected` 6/6 (23-28 ms,
+    // load 13.57). The gate's content is still the assertions below this one.
+    expect(outcome).toBe('rejected')
     expect(await settles(() => receiver.received.length > 0, 1_000)).toBe(false)
     expect(receiver.transport.refusedInbound).toBe(1)
+    // Refused **by name** on `/o2/rpc/2.0.0`: this project's `InboundTooLarge`, naming
+    // the declared length, not a library error and not a delivery of a short message
+    // (Phase 47.1, the NET-17 gate content).
+    expect(
+      await settles(() => receiverErrors.errors.some((e) => e.name === 'InboundTooLarge'), 5_000),
+    ).toBe(true)
+    const named = receiverErrors.errors.filter((e) => e.name === 'InboundTooLarge')
+    expect(named).toHaveLength(1)
+    expect(named[0]!.message).toContain(`declares ${MAX_INBOUND_MESSAGE_BYTES + 1} bytes`)
 
     // The 100 KiB block `fabric-node.node.test.ts` deliberately carries, restated
     // at the layer that owns the cap.
@@ -476,6 +789,17 @@ describe('NET-08 — one peer cannot hold an unbounded accumulation across many 
    *
    * The 40 MB threshold below is placed between those two populations. It is not
    * arithmetic over the budget and must not be re-derived as any.
+   *
+   * **Re-measured 2026-11-21 on `/o2/rpc/2.0.0` (Phase 47.1)**, because the threshold was
+   * sited on the old reader and the default dial now reaches the framed one. Same
+   * arrangement, `holdOpen` now writing a prefix that declares one byte more than it
+   * sends, one-minute load 9.99-10.92 before and after every run on 32 cores:
+   *
+   *   - with the guard:    13.2 MB / 14.7 MB / 12.4 MB
+   *   - with the framed reader's single `budget.charge` line deleted (ledger M13):
+   *     54.9 MB / 58.5 MB / 56.9 MB
+   *
+   * 40 MiB still lies between the two populations, so it is kept.
    *
    * ## Why this reading is gated on host load, and how the gate was sited
    *
@@ -599,6 +923,131 @@ describe('NET-08 — one peer cannot hold an unbounded accumulation across many 
       await settles(() => receiver.received.some((m) => m.byteLength === small.byteLength), 20_000),
     ).toBe(true)
     expect(receiver.transport.refusedInbound).toBe(0)
+  }, 60_000)
+})
+
+/**
+ * NET-16 (D-07, D-18) — the old id is still offered by every default node, and still bounded.
+ *
+ * Each sender here is started with `rpcVersions: 'v1-only'`, which is what a node of an
+ * older build offers — the deployed hosted node until its redeploy. The receiver is a
+ * default node, so the code under test is the default node's `/o2/rpc/1.0.0` handler and
+ * the unchanged stream-end reader behind it. These cases are what the ledger's V1a, V1b and
+ * V1c plant into, and they retire with the old id (D-08).
+ */
+describe('NET-16 — /o2/rpc/1.0.0 is still offered, and still bounded (D-07)', () => {
+  it('resets an old-id stream past an overridden cap, so the sender is told', async () => {
+    const cap = 16 * 1024
+    const [sender, receiver] = await Promise.all([
+      peer({ rpcVersions: 'v1-only', sendTimeoutMs: 20_000 }),
+      peer({ maxMessageBytes: cap }),
+    ])
+    const to = await dial(sender, receiver)
+    const negotiated = recordDials(sender)
+
+    const at = Date.now()
+    const outcome = await sender.transport
+      .send(to, frame(1024 * 1024))
+      .then(() => 'resolved' as const, (cause: unknown) => cause)
+    const elapsed = Date.now() - at
+
+    expect(negotiated).toEqual([O2_RPC_PROTOCOL_V1])
+    expect(outcome).not.toBe('resolved')
+    expect(outcome).toBeInstanceOf(Error)
+    expect(elapsed).toBeLessThan(5_000)
+    expect(await settles(() => receiver.transport.refusedInbound === 1, 10_000)).toBe(true)
+    expect(receiver.received).toEqual([])
+  }, 60_000)
+
+  it('refuses 8 MiB + 1 on the old id at the shipped default, delivering nothing', async () => {
+    const [sender, receiver] = await Promise.all([peer({ rpcVersions: 'v1-only' }), peer()])
+    const to = await dial(sender, receiver)
+    const negotiated = recordDials(sender)
+
+    // The sender's outcome is not pinned: this case is about the receiver's bound.
+    await sender.transport.send(to, frame(MAX_INBOUND_MESSAGE_BYTES + 1)).catch(() => {})
+    expect(negotiated).toEqual([O2_RPC_PROTOCOL_V1])
+    expect(await settles(() => receiver.transport.refusedInbound === 1, 10_000)).toBe(true)
+    expect(await settles(() => receiver.received.length > 0, 1_000)).toBe(false)
+    expect(receiver.transport.refusedInbound).toBe(1)
+
+    // Still serving on the old id afterwards.
+    const block = frame(100 * 1024)
+    await sender.transport.send(to, block)
+    expect(await settles(() => receiver.received.length === 1, 10_000)).toBe(true)
+    expect(receiver.received[0]).toEqual(block)
+  }, 60_000)
+
+  it('refuses old-id accumulation past the budget while every message stays in limit', async () => {
+    const CAP = 256 * 1024
+    const PER_STREAM = 200 * 1024
+    const BUDGET = CAP * MAX_INBOUND_MESSAGES_IN_FLIGHT_PER_PEER
+    const [sender, receiver] = await Promise.all([
+      peer({ rpcVersions: 'v1-only' }),
+      peer({ maxMessageBytes: CAP }),
+    ])
+    const to = await dial(sender, receiver)
+
+    const streams = Math.ceil((BUDGET * 3) / PER_STREAM)
+    for (let i = 0; i < streams; i++) await holdOpenV1(sender, to, PER_STREAM)
+
+    expect(await settles(() => receiver.transport.refusedOverBudget > 0, 20_000)).toBe(true)
+    expect(receiver.transport.refusedInbound).toBe(0)
+    expect(receiver.transport.refusedOverBudget).toBeGreaterThan(0)
+  }, 60_000)
+})
+
+/**
+ * NET-16 (D-06, D-17; SC3) — a default node offers both ids, so a peer that offers only
+ * `/o2/rpc/1.0.0` still exchanges requests with it in both directions.
+ *
+ * The `rpcVersions: 'v1-only'` peer stands in for the deployed hosted node until it is
+ * redeployed on the new id (D-08). No hosted node is contacted or redeployed here: every
+ * peer in these cases is a loopback node this file starts.
+ */
+describe('NET-16 — both versions are offered, so an /o2/rpc/1.0.0-only peer still interoperates', () => {
+  /** An `RpcEndpoint` on `p` that echoes every request, closed in teardown. */
+  function echoing(p: Peer): RpcEndpoint {
+    const rpc = new RpcEndpoint(p.transport, { timeoutMs: 10_000 })
+    rpc.serve(async (_from, body) => body)
+    started.push({ stop: () => rpc.close() })
+    return rpc
+  }
+
+  it('a /o2/rpc/1.0.0-only peer and a default peer answer each other’s requests in both directions', async () => {
+    const [old, current] = await Promise.all([peer({ rpcVersions: 'v1-only' }), peer()])
+    const oldId = await dial(current, old)
+    const currentId = current.libp2p.peerId.toString()
+    // Both sides, because each reply is a stream its responder dials.
+    const dialledByOld = recordDials(old)
+    const dialledByCurrent = recordDials(current)
+    const [oldRpc, currentRpc] = [echoing(old), echoing(current)]
+
+    expect(await currentRpc.request(oldId, { from: 'current' })).toEqual({ from: 'current' })
+    expect(await oldRpc.request(currentId, { from: 'old' })).toEqual({ from: 'old' })
+
+    // A request and a reply in each direction: two streams dialled by each side, every one
+    // of them negotiated on the old id.
+    expect(dialledByCurrent).toEqual([O2_RPC_PROTOCOL_V1, O2_RPC_PROTOCOL_V1])
+    expect(dialledByOld).toEqual([O2_RPC_PROTOCOL_V1, O2_RPC_PROTOCOL_V1])
+  }, 60_000)
+
+  it('a default node offers both ids', async () => {
+    const node = await peer()
+    expect(node.libp2p.getProtocols()).toContain(O2_RPC_PROTOCOL)
+    expect(node.libp2p.getProtocols()).toContain(O2_RPC_PROTOCOL_V1)
+  }, 60_000)
+
+  it('a /o2/rpc/2.0.0-only peer reaches a default peer on the new id', async () => {
+    const [fresh, current] = await Promise.all([peer({ rpcVersions: 'v2-only' }), peer()])
+    const currentId = await dial(fresh, current)
+    const dialledByFresh = recordDials(fresh)
+    const dialledByCurrent = recordDials(current)
+    const [freshRpc] = [echoing(fresh), echoing(current)]
+
+    expect(await freshRpc.request(currentId, { from: 'fresh' })).toEqual({ from: 'fresh' })
+    expect(dialledByFresh).toEqual([O2_RPC_PROTOCOL])
+    expect(dialledByCurrent).toEqual([O2_RPC_PROTOCOL])
   }, 60_000)
 })
 
@@ -854,4 +1303,333 @@ describe('NET-09 — a gate refusal and a dead peer, told apart over the real tr
       rpc.close()
     }
   }, 60_000)
+})
+
+/**
+ * NET-16 / D-19 — the five `lpStream` traps (47.1-RESEARCH "Common Pitfalls" 1-3 and 9),
+ * each with its own case. `readFramed` configures around each one rather than trusting the
+ * library default; each case below is the one that goes red when that mitigation is removed.
+ */
+describe('NET-16 — the five lpStream traps, each closed and each watched (D-19)', () => {
+  /**
+   * Trap 1 (Pitfall 1): the library's read buffer defaults to 4 194 304 bytes, half the
+   * shipped bound, so a legal message above 4 MiB would be refused as an overflow.
+   */
+  it('delivers exactly MAX_INBOUND_MESSAGE_BYTES at the shipped default', async () => {
+    const receiverErrors = new ErrorCapture()
+    const [sender, receiver] = await Promise.all([peer(), peer({}, receiverErrors)])
+    const to = await dial(sender, receiver)
+
+    const whole = frame(MAX_INBOUND_MESSAGE_BYTES)
+    const failed = await sender.transport.send(to, whole).then(
+      () => null,
+      (cause: unknown) => cause,
+    )
+    const counted = (): number =>
+      Object.values(refusals(receiver)).reduce((sum, n) => sum + n, 0)
+    await settles(() => receiver.received.length === 1 || counted() > 0, 20_000)
+    // Read first, so a red names the refusal that fired rather than only the send outcome.
+    expect(
+      receiverErrors.errors.filter((e) => e.name === 'InboundTooLarge').map((e) => e.message),
+    ).toEqual([])
+    expect(failed).toBeNull()
+    expect(refusals(receiver)).toEqual({
+      refusedInbound: 0,
+      refusedOverBudget: 0,
+      refusedTruncated: 0,
+      refusedTrailing: 0,
+    })
+    expect(receiver.received[0]!.byteLength).toBe(MAX_INBOUND_MESSAGE_BYTES)
+    // Compared as buffers: `toEqual` walks 8 MiB element by element and took 22 s, while the
+    // send and the delivery together took 94 ms (measured 2026-11-21).
+    expect(Buffer.from(receiver.received[0]!).equals(Buffer.from(whole))).toBe(true)
+  }, 60_000)
+
+  /**
+   * Trap 2 (Pitfall 2): the varint decoder throws `RangeError` for "incomplete" and "too
+   * long" alike, and `lpStream` reads every `RangeError` as "read another byte". A run of
+   * `0x80` bytes would wait for the read deadline (20 s by default), not 2 s.
+   */
+  it('refuses a length prefix longer than the bound can need', async () => {
+    const receiverErrors = new ErrorCapture()
+    const [sender, receiver] = await Promise.all([peer(), peer({}, receiverErrors)])
+    const to = await dial(sender, receiver)
+
+    const stream = await openRaw(sender, to, O2_RPC_PROTOCOL)
+    await writeOpen(stream, new Uint8Array(64 * 1024).fill(0x80))
+
+    await settles(() => receiver.transport.refusedInbound === 1, 2_000)
+    expect(refusals(receiver)).toEqual({
+      refusedInbound: 1,
+      refusedOverBudget: 0,
+      refusedTruncated: 0,
+      refusedTrailing: 0,
+    })
+    expect(receiver.received).toEqual([])
+    const named = receiverErrors.errors.filter((e) => e.name === 'InboundTooLarge')
+    expect(named).toHaveLength(1)
+    expect(named[0]!.message).toContain('length prefix longer than')
+  }, 60_000)
+
+  /**
+   * Trap 3 (Pitfall 3): once the budget listener aborts the stream, `lp.read()` rejects
+   * with the library's end-of-stream error, not with the reason. Without the local record
+   * checked first, every over-budget refusal would be counted as a truncation.
+   *
+   * The arrangement is the accumulation case's: prefixed `holdOpen` streams, 200 KiB each
+   * against a 256 KiB cap. The counters are read before teardown closes the held streams.
+   */
+  it('counts an accumulation it aborted itself as over budget, never as truncated', async () => {
+    const CAP = 256 * 1024
+    const PER_STREAM = 200 * 1024
+    const BUDGET = CAP * MAX_INBOUND_MESSAGES_IN_FLIGHT_PER_PEER
+    const [sender, receiver] = await Promise.all([peer(), peer({ maxMessageBytes: CAP })])
+    const to = await dial(sender, receiver)
+
+    const streams = Math.ceil((BUDGET * 3) / PER_STREAM)
+    for (let i = 0; i < streams; i++) await holdOpen(sender, to, PER_STREAM)
+
+    // Either count ends the wait, so a misclassification reads red at once, not at 20 s.
+    await settles(
+      () => receiver.transport.refusedOverBudget > 0 || receiver.transport.refusedTruncated > 0,
+      20_000,
+    )
+    // One object, so a red shows the truncation count that took the refusals instead.
+    const read = refusals(receiver)
+    expect({ ...read, refusedOverBudget: receiver.transport.refusedOverBudget > 0 }).toEqual({
+      refusedInbound: 0,
+      refusedOverBudget: true,
+      refusedTruncated: 0,
+      refusedTrailing: 0,
+    })
+  }, 60_000)
+
+  /**
+   * Trap 4: `lpStream` writes `maxLengthLength` into the options object it is given, so
+   * one object shared between reads, or between transports, would carry one read's
+   * settings into the next. Sequential sends to one receiver, then a 64 KiB-capped and a
+   * default receiver in the same process, each read with its own bound.
+   */
+  it('reads each framed stream with an options object of its own, which lpStream writes into', async () => {
+    const cap = 64 * 1024
+    const [sender, receiver, capped] = await Promise.all([
+      peer(),
+      peer(),
+      peer({ maxMessageBytes: cap }),
+    ])
+    const to = await dial(sender, receiver)
+    const toCapped = await dial(sender, capped)
+
+    const outcome = async (target: string, message: Uint8Array<ArrayBuffer>): Promise<unknown> =>
+      sender.transport.send(target, message).then(
+        () => null,
+        (cause: unknown) => cause,
+      )
+    const first = frame(1_024)
+    const second = frame(2_048)
+    const atCap = frame(cap)
+    const whole = frame(MAX_INBOUND_MESSAGE_BYTES)
+    const outcomes = [
+      await outcome(to, first),
+      await outcome(to, second),
+      await outcome(toCapped, atCap),
+      await outcome(to, whole),
+    ]
+    const counted = (p: Peer): number => Object.values(refusals(p)).reduce((s, n) => s + n, 0)
+    await settles(
+      () =>
+        (receiver.received.length === 3 && capped.received.length === 1) ||
+        counted(receiver) + counted(capped) > 0,
+      20_000,
+    )
+    // The counters first, so a red names the arm that refused a read.
+    const zero = { refusedInbound: 0, refusedOverBudget: 0, refusedTruncated: 0, refusedTrailing: 0 }
+    expect({ receiver: refusals(receiver), capped: refusals(capped) }).toEqual({
+      receiver: zero,
+      capped: zero,
+    })
+    expect(outcomes).toEqual([null, null, null, null])
+    expect(receiver.received.slice(0, 2)).toEqual([first, second])
+    expect(capped.received).toEqual([atCap])
+    expect(receiver.received).toHaveLength(3)
+    expect(Buffer.from(receiver.received[2]!).equals(Buffer.from(whole))).toBe(true)
+  }, 60_000)
+
+  /**
+   * Trap 5 (Pitfall 9): the reader returns at the declared length, not at the end of the
+   * stream. Closing only the write side afterwards leaves the read side open, and bytes the
+   * peer writes later land in a buffer whose budget was already released (probe P1:
+   * 4 195 306 bytes arrived after close, `readStatus=readable`).
+   *
+   * The observable is the receiver's own stream: once the frame is delivered, no stream on
+   * the fabric id from this sender may still read `readable`.
+   */
+  it('closes its read side after the frame, so a peer cannot keep writing past a released budget', async () => {
+    const [sender, receiver] = await Promise.all([peer(), peer()])
+    const to = await dial(sender, receiver)
+
+    const stream = await openRaw(sender, to, O2_RPC_PROTOCOL)
+    await writeOpen(stream, rawFrame(1000, 1000))
+    expect(await settles(() => receiver.received.length === 1, 10_000)).toBe(true)
+
+    const readable = (): number =>
+      receiver.libp2p
+        .getConnections(sender.libp2p.peerId)
+        .flatMap((c) => c.streams)
+        .filter((s) => s.protocol === O2_RPC_PROTOCOL && s.readStatus === 'readable').length
+    expect(await settles(() => readable() === 0, 2_000)).toBe(true)
+
+    // The sender keeps writing on the same stream. Bounded, because a write into a closed
+    // read side may be refused or may wait on a window that never opens.
+    await Promise.race([
+      writeOpen(stream, frame(4 * 1024 * 1024)).catch(() => {}),
+      new Promise((r) => setTimeout(r, 2_000)),
+    ])
+    await new Promise((r) => setTimeout(r, 250))
+    expect(receiver.received).toHaveLength(1)
+    expect(refusals(receiver)).toEqual({
+      refusedInbound: 0,
+      refusedOverBudget: 0,
+      refusedTruncated: 0,
+      refusedTrailing: 0,
+    })
+  }, 60_000)
+
+  /**
+   * D-05, one frame per direction: bytes that arrive with the frame, after its declared
+   * end, are refused by name and the frame is not delivered (probe P4: 49 152 bytes
+   * trailed). They are written in the SAME buffer as the frame, so they arrive in the
+   * frame's own `message` event; bytes written after the read side closed are trap 5's.
+   */
+  it('refuses a frame followed by more bytes on the same stream', async () => {
+    const [sender, receiver] = await Promise.all([peer(), peer()])
+    const to = await dial(sender, receiver)
+
+    const head = rawFrame(1000, 1000)
+    const bytes = new Uint8Array(head.byteLength + 1_024)
+    bytes.set(head, 0)
+    bytes.fill(0x5a, head.byteLength)
+    const stream = await openRaw(sender, to, O2_RPC_PROTOCOL)
+    stream.send(bytes)
+    await stream.close().catch(() => {})
+
+    await settles(
+      () =>
+        receiver.received.length > 0 ||
+        Object.values(refusals(receiver)).some((n) => n > 0),
+      5_000,
+    )
+    expect(refusals(receiver)).toEqual({
+      refusedInbound: 0,
+      refusedOverBudget: 0,
+      refusedTruncated: 0,
+      refusedTrailing: 1,
+    })
+    expect(receiver.received).toEqual([])
+
+    const small = frame(1_024)
+    await sender.transport.send(to, small)
+    expect(await settles(() => receiver.received.length === 1, 10_000)).toBe(true)
+    expect(receiver.received).toEqual([small])
+    expect(receiver.transport.refusedTrailing).toBe(1)
+  }, 60_000)
+})
+
+/**
+ * 47.1-GAPS G1 — every rejection of `send` is an `Error`, never a stream event.
+ *
+ * An enrolment request once failed with `rpc send … failed: [object Event]`. Several awaits
+ * in `send` wait on a stream event through `pEvent` with `rejectionEvents: ['close']`, and
+ * such a wait rejects with the `close` event itself when the stream closes first:
+ * `lpStream`'s write (47.1-01, measured) and `AbstractStream.close()`, which waits on `idle`
+ * and `drain` (read in `@libp2p/utils` 7.3.0, `abstract-stream.js`). The lane occurrence was
+ * under host load and was not reproduced, so these cases drive the two shapes directly: the
+ * dialled stream's `close` rejects with an event that carries an error, which is the shape
+ * of `@libp2p/interface`'s `StreamCloseEvent` (`events.js`), and the dial rejects with an
+ * event that carries none.
+ */
+describe('47.1-GAPS G1 — send rejects with an Error, never with a stream event', () => {
+  it('rejects with the error a close event carries, not with the event', async () => {
+    const [sender, receiver] = await Promise.all([peer(), peer()])
+    const to = await dial(sender, receiver)
+    const inner = new Error('the receiver reset the stream')
+    const original = sender.libp2p.dialProtocol.bind(sender.libp2p)
+    sender.libp2p.dialProtocol = (async (...args: Parameters<Libp2p['dialProtocol']>) => {
+      const stream = await original(...args)
+      stream.close = async (): Promise<void> =>
+        Promise.reject(Object.assign(new Event('close'), { error: inner }))
+      return stream
+    }) as Libp2p['dialProtocol']
+
+    const cause = await sender.transport.send(to, frame(1_024)).then(
+      () => null,
+      (c: unknown) => c,
+    )
+    expect(cause).toBe(inner)
+  }, 60_000)
+
+  it('names an event that carries no error, so an rpc failure never reads [object Event]', async () => {
+    const [sender, receiver] = await Promise.all([peer(), peer()])
+    const to = await dial(sender, receiver)
+    sender.libp2p.dialProtocol = (async () =>
+      Promise.reject(new Event('close'))) as unknown as Libp2p['dialProtocol']
+
+    const cause = await sender.transport.send(to, frame(1_024)).then(
+      () => null,
+      (c: unknown) => c,
+    )
+    expect(cause).toBeInstanceOf(Error)
+    expect((cause as Error).message).toContain("a 'close' event")
+
+    const rpc = new RpcEndpoint(sender.transport, { timeoutMs: 10_000 })
+    try {
+      const failure = await rpc.request(to, { probe: true }).then(
+        () => null,
+        (c: unknown) => c,
+      )
+      expect(failure).toBeInstanceOf(RpcFailure)
+      expect((failure as RpcFailure).message).not.toContain('[object Event]')
+      expect((failure as RpcFailure).message).toContain("a 'close' event")
+    } finally {
+      rpc.close()
+    }
+  }, 60_000)
+})
+
+/**
+ * NET-17 — the gate above runs on one js-libp2p family, not on two copies of its vocabulary.
+ *
+ * A single-package bump of a family member nests a second `@libp2p/interface` beside the
+ * members that ask for a newer one than the manifests pin (measured 2026-08-31 on dependabot's
+ * lone `identify` bump: 24 type errors). That is a different defect from the truncation the
+ * 2026-08-31 family bump was reverted for. Before Phase 47.1 the lock held two copies of
+ * `@libp2p/interface` (3.2.5 and 3.3.0) and two of `@libp2p/crypto` (5.1.22 and 5.1.23), nested
+ * under `packages/cloudflare`. This case reads the lock, not `node_modules`, so it states what
+ * `npm ci` installs on every host.
+ */
+describe('NET-17 — the gate runs on one js-libp2p family', () => {
+  it('resolves one @libp2p/interface and one @libp2p/crypto, at 5.2.0 or later, across the whole install', () => {
+    const lock = JSON.parse(
+      readFileSync(new URL('../../../package-lock.json', import.meta.url), 'utf8'),
+    ) as { packages: Record<string, { version?: string }> }
+    const versionsOf = (name: string): string[] => {
+      const found = new Set<string>()
+      for (const [key, entry] of Object.entries(lock.packages)) {
+        if (key.endsWith(`node_modules/${name}`) && entry.version !== undefined) {
+          found.add(entry.version)
+        }
+      }
+      return [...found].sort()
+    }
+    const iface = versionsOf('@libp2p/interface')
+    const crypto = versionsOf('@libp2p/crypto')
+    // 47.2-08: every moved family member asks for `@libp2p/utils ^7.4.6`, so a bump that leaves
+    // the exact 7.4.5 pins behind nests a second copy. TDL1 plants one in the lock.
+    const utils = versionsOf('@libp2p/utils')
+    expect(iface).toHaveLength(1)
+    expect(crypto).toHaveLength(1)
+    expect(utils).toHaveLength(1)
+    const [major = 0, minor = 0, patch = 0] = (crypto[0] ?? '0.0.0').split('.').map(Number)
+    expect(major * 1e6 + minor * 1e3 + patch).toBeGreaterThanOrEqual(5 * 1e6 + 2 * 1e3)
+  })
 })

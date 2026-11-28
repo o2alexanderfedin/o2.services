@@ -132,13 +132,31 @@ fi
 
 REPO_ROOT=$(git rev-parse --show-toplevel)
 
-# A worktree that was never installed into has no runner. Skip loudly rather than
-# failing the commit: this repository's own workflow creates worktrees per agent,
-# and a hook that blocks every commit in a fresh one would be removed within a day.
+# ## No runner is a REFUSAL since 2026-11-21 (#65, 47-GAPS A16), and it was a skip before
+#
+# This read *"skip loudly rather than failing the commit: … a hook that blocks every commit
+# in a fresh [worktree] would be removed within a day."* The skip was not loud where it
+# mattered. On 2026-11-20 this checkout had no `node_modules`, five planning commits went in
+# with no guard run, and they carried three ledger defects that surfaced only when the next
+# plan ran `npm ci` and every commit after it was refused until they were fixed. **An absent
+# toolchain read as "guards passed"**, and the cost fell on the next committer, which is the
+# shape this file's comment below already records for the old path filter.
+#
+# So a checkout with no runner refuses, and names both ways out: install it, or say why not.
+# A fresh worktree pays one `npm ci`, or one `O2_SKIP_GUARDS=1` whose reason the commit
+# message states. `git-flow-rules.node.test.ts` runs a copy of this hook against a
+# fake root with no `node_modules` and reads the refusal.
 if [ ! -x "$REPO_ROOT/node_modules/.bin/vitest" ]; then
-  echo "⏭️  no node_modules/.bin/vitest in $REPO_ROOT — skipping the cheap guards"
-  echo "   (run 'npm install' to enable them)"
-  exit 0
+  echo "" >&2
+  echo "❌ no node_modules/.bin/vitest in $REPO_ROOT — the cheap guards cannot run, so the commit is refused" >&2
+  echo "" >&2
+  echo "Either install the toolchain:" >&2
+  echo "  npm ci" >&2
+  echo "" >&2
+  echo "or commit without the guards, and give the reason in the commit message:" >&2
+  echo "  O2_SKIP_GUARDS=1 git commit …" >&2
+  echo "" >&2
+  exit 1
 fi
 
 # Run whenever anything is staged. `--diff-filter=ACMR` leaves out deletions, whose

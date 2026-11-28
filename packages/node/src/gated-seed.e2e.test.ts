@@ -614,7 +614,8 @@ describe('AUTH-02 — the door a browser tab actually meets is a seed, and it ca
     const refusal = seed.node.admissionDecisions.find((d) => d.peerId === strangerNode.peerId)
     expect(refusal, `no admission decision recorded for ${strangerNode.peerId}`).toBeDefined()
     expect(refusal?.admitted).toBe(false)
-    expect(refusal?.reason).toContain('is not admitted to this relay')
+    // The whole decision rides on the message, so a red names `attempts` and `ms` — B20.
+    expect(refusal?.reason, JSON.stringify(refusal)).toContain('is not admitted to this relay')
 
     const admitted = [...seed.node.admissionDecisions].reverse().find((d) => d.peerId === memberNode.peerId)
     expect(admitted?.admitted).toBe(true)
@@ -706,7 +707,8 @@ describe('AUTH-02 — the door a browser tab actually meets is a seed, and it ca
         const refusal = seed.node.admissionDecisions.find((d) => d.peerId === unenrolled)
         expect(refusal, `no admission decision recorded for ${name}'s unenrolled tab`).toBeDefined()
         expect(refusal?.admitted).toBe(false)
-        expect(refusal?.reason).toContain('is not admitted to this relay')
+        // The whole decision rides on the message, so a red names `attempts` and `ms` — B20.
+        expect(refusal?.reason, JSON.stringify(refusal)).toContain('is not admitted to this relay')
 
         // **The tautology, demonstrated rather than avoided.** Asked about itself, the tab
         // answers `[]` — and it will answer `[]` in arm B too.

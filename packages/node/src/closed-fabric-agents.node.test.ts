@@ -99,6 +99,7 @@ import { SEED_BYTES } from '@o2/libp2p'
 import { encodeRequest, parseResponse } from '@o2/net'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { FabricNode } from './fabric-node.ts'
+import { stopChild as stopSpawned } from './child-teardown.ts'
 
 const AGENT = fileURLToPath(new URL('./bin/agent.ts', import.meta.url))
 const SEED = fileURLToPath(new URL('./bin/seed.ts', import.meta.url))
@@ -250,17 +251,7 @@ async function stopAgent(agent: Agent): Promise<void> {
 
 async function stopChild(child: ChildProcess): Promise<void> {
   if (child.exitCode !== null || child.signalCode !== null) return
-  await new Promise<void>((resolve) => {
-    const timer = setTimeout(() => {
-      child.kill('SIGKILL')
-      resolve()
-    }, 10_000)
-    child.on('exit', () => {
-      clearTimeout(timer)
-      resolve()
-    })
-    child.kill('SIGTERM')
-  })
+  await stopSpawned(child)
 }
 
 /**

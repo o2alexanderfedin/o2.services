@@ -26,7 +26,9 @@
 
 import { ed25519 } from '@noble/curves/ed25519.js'
 import { NotEncodableError, encodeCanonical } from './canonical/encode.ts'
-import type { CanonicalValue } from './canonical/encode.ts'
+import type { CanonicalValue, EncodeError, EncodeResult } from './canonical/encode.ts'
+import { canonicalHostPatterns, describeHostListRefusal, isCanonicalHostList } from './reach-hosts.ts'
+import type { HostListRefusal } from './reach-hosts.ts'
 
 const HEX = '0123456789abcdef'
 
@@ -75,8 +77,24 @@ export function fromBase64Url(value: string): Uint8Array<ArrayBuffer> {
 /** An ed25519 public key, hex-encoded. Serves as a principal's identity. */
 export type PublicKeyHex = string
 
-/** What a delegation permits. Coarse on purpose — finer scopes can be added later. */
-export type Ability = 'execute' | 'read' | 'delegate'
+/**
+ * What a delegation permits. Coarse on purpose — finer scopes can be added later.
+ *
+ * `'reach'` (CAP-02, owner decision 2026-11-20) is the first ability whose scope is not the
+ * whole owner: a node operator grants a module network reach from the operator's own machine,
+ * and the link names which hosts (`hosts`) and which module or publisher (`subject`). Those two
+ * fields are meaningful only beside `'reach'` and are refused on any other link. The chain
+ * semantics over them — every link carries hosts, the granted set is the intersection over the
+ * links, link 0 names a subject — are verification policy in a separate verifier, not format,
+ * so {@link verifyChain} checks a reach chain with exactly the rules it applies to every chain.
+ */
+export type Ability = 'execute' | 'read' | 'delegate' | 'reach'
+
+/**
+ * Which module a reach grant covers: one module by its CID, or every module a publisher signs,
+ * by the publisher's key. Exactly one of the two keys, never both and never neither.
+ */
+export type ReachSubject = { readonly moduleCid: string } | { readonly publisher: PublicKeyHex }
 
 /** One link: `issuer` grants `audience` these abilities over this owner's data. */
 export interface Delegation {
@@ -86,11 +104,77 @@ export interface Delegation {
   readonly abilities: readonly Ability[]
   /** Unix milliseconds. Absolute rather than a duration so it cannot drift. */
   readonly expiresAt: number
+  /**
+   * CAP-02: the HTTPS hosts a reach grant covers, in CAP-03's canonical form (`reach-hosts.ts`):
+   * lower-case ASCII names, one leading `*.` wildcard over at least two labels, de-duplicated and
+   * sorted, non-empty. Inside the signature.
+   *
+   * **Optional, and the optionality is load-bearing.** Absent means no `hosts` key in the signed
+   * payload at all, so every delegation signed before this field existed still verifies byte for
+   * byte (pinned by a literal captured from this file at commit 120550c1). Meaningful only
+   * beside `'reach'`; present on any other link it is refused at signing and at parse. The
+   * `ownerId` of a reach link is the operator's own public key hex (owner decision).
+   */
+  readonly hosts?: readonly string[]
+  /**
+   * CAP-02: the module or publisher a reach grant covers. Inside the signature, optional for the
+   * same reason as {@link Delegation.hosts}, and meaningful only beside `'reach'`.
+   */
+  readonly subject?: ReachSubject
   readonly signature: string
+}
+
+/**
+ * Thrown by {@link delegate} and {@link delegateWith} rather than signing a link whose reach
+ * scope is malformed. Failing at mint time names the cause; signing it would hand the serving
+ * node a link its parser refuses, and the refusal would surface far from the mistake.
+ */
+export type DelegationScopeRefusal =
+  | { readonly kind: 'without-reach'; readonly field: 'hosts' | 'subject' }
+  | { readonly kind: 'hosts'; readonly refusal: HostListRefusal }
+  | { readonly kind: 'bad-subject' }
+
+export class DelegationScopeError extends Error {
+  readonly code = 'delegation-scope' as const
+  readonly reason: DelegationScopeRefusal
+  constructor(reason: DelegationScopeRefusal) {
+    super(
+      reason.kind === 'without-reach'
+        ? `a delegation carries ${reason.field} without the "reach" ability`
+        : reason.kind === 'hosts'
+          ? `a reach delegation's hosts are not canonical: ${describeHostListRefusal(reason.refusal)}`
+          : 'a reach delegation\'s subject is not exactly one of { moduleCid } or { publisher } with a non-empty string',
+    )
+    this.name = 'DelegationScopeError'
+    this.reason = reason
+  }
+}
+
+/**
+ * The signed payload's `subject`, written key by key rather than passed through. Each key that
+ * is present is encoded, so a `publisher` added in memory beside a `moduleCid` changes the bytes
+ * and fails verification rather than riding along unsigned.
+ */
+function subjectValue(subject: ReachSubject): CanonicalValue {
+  return {
+    ...('moduleCid' in subject ? { moduleCid: subject.moduleCid } : {}),
+    ...('publisher' in subject ? { publisher: subject.publisher } : {}),
+  }
 }
 
 /** The bytes a delegation's signature covers — everything except the signature. */
 function payloadOf(delegation: Omit<Delegation, 'signature'>): Uint8Array<ArrayBuffer> {
+  const encoded = encodedPayload(delegation)
+  if (!encoded.ok) throw new NotEncodableError('delegation', encoded.error)
+  return encoded.bytes
+}
+
+/**
+ * {@link payloadOf}'s bytes, or the encoder's refusal, never a throw. Signing throws on a link it
+ * cannot encode, because the caller built it; {@link verifyChain} refuses one by name, because it
+ * arrived from somebody else (47-GAPS B4). One value builder, so the two cannot drift.
+ */
+function encodedPayload(delegation: Omit<Delegation, 'signature'>): EncodeResult {
   const value: CanonicalValue = {
     issuer: delegation.issuer,
     audience: delegation.audience,
@@ -99,10 +183,67 @@ function payloadOf(delegation: Omit<Delegation, 'signature'>): Uint8Array<ArrayB
     // the same bytes, and therefore the same signature.
     abilities: [...delegation.abilities].sort(),
     expiresAt: delegation.expiresAt,
+    // CAP-02. Spread-omitted, so a link without them hashes exactly as it did before they
+    // existed. Sorted and de-duplicated but never validated here: verifyChain calls this above
+    // its try on unverified links. Validation belongs to signing, to the parser, and to
+    // verifyChain itself: the types before this is called, the canonical rule after the
+    // signature verifies (47-GAPS A9).
+    ...(delegation.hosts === undefined ? {} : { hosts: [...new Set(delegation.hosts)].sort() }),
+    ...(delegation.subject === undefined ? {} : { subject: subjectValue(delegation.subject) }),
   }
-  const encoded = encodeCanonical(value)
-  if (!encoded.ok) throw new NotEncodableError('delegation', encoded.error)
-  return encoded.bytes
+  return encodeCanonical(value)
+}
+
+/**
+ * The link both signing arms sign: every field written out, the reach scope validated and the
+ * host list replaced by its canonical form. Throws {@link DelegationScopeError} rather than
+ * signing a scope that is malformed or that rides on a link without `'reach'`. A caller's
+ * `hosts: undefined` does not become an own key. Every other field is carried as the caller
+ * gave it, in the caller's order, exactly as the `{ ...fields, issuer }` this replaced did.
+ */
+function unsignedLink(
+  fields: Omit<Delegation, 'signature' | 'issuer'>,
+  issuer: PublicKeyHex,
+): Omit<Delegation, 'signature'> {
+  const reach = fields.abilities.includes('reach')
+  let hosts: readonly string[] | undefined
+  if (fields.hosts !== undefined) {
+    if (!reach) throw new DelegationScopeError({ kind: 'without-reach', field: 'hosts' })
+    const canonical = canonicalHostPatterns(fields.hosts)
+    if (!canonical.ok) throw new DelegationScopeError({ kind: 'hosts', refusal: canonical.refusal })
+    hosts = canonical.patterns
+  }
+  let subject: ReachSubject | undefined
+  if (fields.subject !== undefined) {
+    if (!reach) throw new DelegationScopeError({ kind: 'without-reach', field: 'subject' })
+    subject = checkedSubject(fields.subject)
+  }
+  const { hosts: _givenHosts, subject: _givenSubject, ...rest } = fields
+  return {
+    ...rest,
+    ...(hosts === undefined ? {} : { hosts }),
+    ...(subject === undefined ? {} : { subject }),
+    issuer,
+  }
+}
+
+/** Exactly one of the two keys, each a non-empty string, rebuilt rather than passed through. */
+function checkedSubject(subject: ReachSubject): ReachSubject {
+  const value: unknown = subject
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) {
+    throw new DelegationScopeError({ kind: 'bad-subject' })
+  }
+  const keys = Object.keys(value)
+  const record = value as { readonly [k: string]: unknown }
+  if (keys.length === 1 && keys[0] === 'moduleCid') {
+    const moduleCid = record['moduleCid']
+    if (typeof moduleCid === 'string' && moduleCid.length > 0) return { moduleCid }
+  }
+  if (keys.length === 1 && keys[0] === 'publisher') {
+    const publisher = record['publisher']
+    if (typeof publisher === 'string' && publisher.length > 0) return { publisher }
+  }
+  throw new DelegationScopeError({ kind: 'bad-subject' })
 }
 
 /** Issue and sign one delegation. */
@@ -111,7 +252,7 @@ export function delegate(
   fields: Omit<Delegation, 'signature' | 'issuer'>,
 ): Delegation {
   const issuer = toHex(ed25519.getPublicKey(issuerPrivateKey))
-  const unsigned = { ...fields, issuer }
+  const unsigned = unsignedLink(fields, issuer)
   const signature = toHex(ed25519.sign(payloadOf(unsigned), issuerPrivateKey))
   return { ...unsigned, signature }
 }
@@ -124,7 +265,8 @@ export function delegate(
  * `PublicKeyHex`), so importing back would close a cycle. Declaring the shape here — in the
  * lower layer, where the signing actually happens — means a `UserSigner` satisfies it
  * structurally at every call site with no adapter and no cast, and it means this module
- * still has exactly three imports. If the two ever need to diverge, that is a signal the
+ * imports nothing of `enrollment.ts`'s layer. (CAP-02 added two import lines, both from
+ * `reach-hosts.ts`, which imports nothing, so they can close no cycle.) If the two ever need to diverge, that is a signal the
  * port was wrong rather than a reason to add the import.
  */
 export interface DelegationSigner {
@@ -198,7 +340,7 @@ export async function delegateWith(
   signer: DelegationSigner,
   fields: Omit<Delegation, 'signature' | 'issuer'>,
 ): Promise<Delegation> {
-  const unsigned = { ...fields, issuer: signer.userKey }
+  const unsigned = unsignedLink(fields, signer.userKey)
   const payload = payloadOf(unsigned)
   const signature = await signer.sign(payload)
   // A mispaired signer is the one failure this cannot detect later in any useful form —
@@ -225,6 +367,33 @@ export type ChainFailure =
   | { readonly kind: 'not-delegable'; readonly index: number }
   | { readonly kind: 'wrong-audience'; readonly expected: PublicKeyHex; readonly found: PublicKeyHex }
   | { readonly kind: 'too-deep'; readonly depth: number; readonly limit: number }
+  /**
+   * 47-GAPS A9 and A19. A link that is not a record (`field: 'link'`), or whose field has a type
+   * `payloadOf` cannot hash: `abilities` not a list of strings, `hosts` not a list of strings,
+   * or `subject` not a record of strings. A chain cast from JSON can carry any of these, and
+   * each one used to throw a `TypeError` out of {@link verifyChain}. Checked before the
+   * signature, because the payload cannot be built.
+   */
+  | { readonly kind: 'malformed-link'; readonly index: number; readonly field: 'link' | 'abilities' | 'hosts' | 'subject' }
+  /**
+   * 47-GAPS B4. A link the canonical encoder refuses: a non-finite `expiresAt`, or a field that
+   * is `undefined`. Its signature cannot be checked, because there are no bytes to check it over.
+   * Refused before the signature and by name, carrying the encoder's own reason, so it is never
+   * read as a forgery by the link's issuer.
+   */
+  | { readonly kind: 'not-encodable'; readonly index: number; readonly error: EncodeError }
+  /**
+   * 47-GAPS A9. A link that verifies but whose reach scope no constructor would have signed:
+   * `hosts` not in canonical form, `subject` not exactly one of `moduleCid` or `publisher` with a
+   * non-empty string, or either field on a link without `'reach'`. Checked after the signature,
+   * so a scope altered after signing still reads as `bad-signature`.
+   */
+  | {
+      readonly kind: 'bad-reach-scope'
+      readonly index: number
+      readonly field: 'hosts' | 'subject'
+      readonly problem: 'not-canonical' | 'without-reach'
+    }
 
 /**
  * The most links a chain may carry. Its length comes off the wire, so it is an input.
@@ -277,6 +446,24 @@ export function describeFailure(failure: ChainFailure): string {
       return `chain ends at ${failure.found}, but this node is ${failure.expected}`
     case 'too-deep':
       return `chain carries ${failure.depth} links, more than the ${failure.limit} allowed`
+    case 'malformed-link':
+      return failure.field === 'link'
+        ? `link ${failure.index} is not a record, so it cannot be verified`
+        : `link ${failure.index} has a ${failure.field} field of the wrong type, so it cannot be verified`
+    case 'not-encodable':
+      return (
+        `link ${failure.index} is refused by the canonical encoder (` +
+        (failure.error.kind === 'non-finite-float'
+          ? `non-finite-float at ${failure.error.path}: ${failure.error.value}`
+          : `codec-rejected: ${failure.error.detail}`) +
+        '), so its signature cannot be checked; this names the link, not its issuer'
+      )
+    case 'bad-reach-scope':
+      return failure.problem === 'without-reach'
+        ? `link ${failure.index} carries ${failure.field} without the "reach" ability`
+        : failure.field === 'hosts'
+          ? `link ${failure.index} carries hosts that are not in canonical form`
+          : `link ${failure.index} carries a subject that is not exactly one of { moduleCid } or { publisher } with a non-empty string`
   }
 }
 
@@ -295,14 +482,57 @@ export interface VerifyOptions {
   readonly now: number
 }
 
+function isListOfStrings(value: unknown): boolean {
+  return Array.isArray(value) && value.every((entry) => typeof entry === 'string')
+}
+
+/** The first field whose type `payloadOf` cannot hash, or `null`. Reads the link as `unknown`. */
+function malformedField(link: Delegation): 'abilities' | 'hosts' | 'subject' | null {
+  const fields: { readonly [k: string]: unknown } = link as unknown as { readonly [k: string]: unknown }
+  if (!isListOfStrings(fields['abilities'])) return 'abilities'
+  const hosts = fields['hosts']
+  if (hosts !== undefined && !isListOfStrings(hosts)) return 'hosts'
+  const subject = fields['subject']
+  if (subject === undefined) return null
+  if (subject === null || typeof subject !== 'object' || Array.isArray(subject)) return 'subject'
+  if (!Object.values(subject).every((value) => typeof value === 'string')) return 'subject'
+  return null
+}
+
+/** The reach-scope rule, on a link whose types {@link malformedField} has already passed. */
+function reachScopeRefusal(
+  link: Delegation,
+): { readonly field: 'hosts' | 'subject'; readonly problem: 'not-canonical' | 'without-reach' } | null {
+  const reach = link.abilities.includes('reach')
+  if (link.hosts !== undefined) {
+    if (!reach) return { field: 'hosts', problem: 'without-reach' }
+    if (!isCanonicalHostList(link.hosts)) return { field: 'hosts', problem: 'not-canonical' }
+  }
+  if (link.subject !== undefined) {
+    if (!reach) return { field: 'subject', problem: 'without-reach' }
+    const keys = Object.keys(link.subject)
+    const value = (link.subject as { readonly [k: string]: string })[keys[0] ?? '']
+    const oneKnownKey = keys.length === 1 && (keys[0] === 'moduleCid' || keys[0] === 'publisher')
+    if (!oneKnownKey || value === undefined || value.length === 0) {
+      return { field: 'subject', problem: 'not-canonical' }
+    }
+  }
+  return null
+}
+
 /**
  * Verify a delegation chain end to end.
  *
- * Checks, in order, that: the chain is non-empty; link 0 is issued by the owner; each
- * link is issued by the previous link's audience; every signature is valid; nothing
- * has expired; every link is scoped to this owner; the requested ability survives to
- * the end; and any link past the first was re-delegated by someone actually granted
- * `delegate`.
+ * Checks, in order, that: the chain is a non-empty list; every link is a record; link 0 is
+ * issued by the owner; each link is issued by the previous link's audience; every link is
+ * scoped to this owner; every field the signature covers has a type it can be hashed from;
+ * every signature is valid; every reach scope is canonical and rides on a link with
+ * `'reach'`; nothing has expired; the requested ability survives to the end; and any link
+ * past the first was re-delegated by someone actually granted `delegate`.
+ *
+ * Refuses rather than throws on a chain cast from JSON (47-GAPS A9, A19). A link the canonical
+ * encoder refuses, such as one with a non-finite `expiresAt`, is refused as `not-encodable` and
+ * no longer throws `NotEncodableError` (47-GAPS B4, owner ruling 2026-11-21).
  */
 export function verifyChain(chain: readonly Delegation[], options: VerifyOptions): ChainResult {
   const fail = (failure: ChainFailure): ChainResult => ({
@@ -311,7 +541,9 @@ export function verifyChain(chain: readonly Delegation[], options: VerifyOptions
     reason: describeFailure(failure),
   })
 
-  if (chain.length === 0) return fail({ kind: 'empty-chain' })
+  // 47-GAPS A19. A value that is not a list is no chain at all, and `chain.length` and
+  // `chain.reduce` would throw on it (or, for `{}`, read `undefined` and skip the loop).
+  if (!Array.isArray(chain) || chain.length === 0) return fail({ kind: 'empty-chain' })
 
   // Before any signature work: the length is attacker-supplied, and this is the cheapest
   // possible refusal. See MAX_CHAIN_DEPTH for why the bound exists and how it was sited.
@@ -323,6 +555,9 @@ export function verifyChain(chain: readonly Delegation[], options: VerifyOptions
 
   for (let i = 0; i < chain.length; i++) {
     const link = chain[i] as Delegation
+
+    // 47-GAPS A19. Before the first field read: `link.issuer` throws on a `null` link.
+    if (typeof link !== 'object' || link === null) return fail({ kind: 'malformed-link', index: i, field: 'link' })
 
     if (link.issuer !== expectedIssuer) {
       return fail(
@@ -336,19 +571,33 @@ export function verifyChain(chain: readonly Delegation[], options: VerifyOptions
       return fail({ kind: 'owner-mismatch', index: i, expected: options.ownerId, found: link.ownerId })
     }
 
+    // 47-GAPS A9, first half: the types `payloadOf` needs, so a malformed link is refused by
+    // name instead of throwing a `TypeError` out of a security check.
+    const malformed = malformedField(link)
+    if (malformed !== null) return fail({ kind: 'malformed-link', index: i, field: malformed })
+
     // Signature before anything derived from the contents is trusted.
     //
-    // The payload is built above the `try` — `payloadOf` throws `NotEncodableError`
-    // by design, and a link this package cannot encode is not a link whose signature
-    // was forged. Inside, that throw read as `bad-signature` against `link.issuer`.
-    const payload = payloadOf(link)
+    // The payload is built above the `try`: a link this package cannot encode is not a link
+    // whose signature was forged, and inside the `try` it read as `bad-signature` against
+    // `link.issuer`. 47-GAPS B4: refused by name here rather than thrown. It is a type check,
+    // so it sits with the others before the signature, as A19 orders them.
+    const payload = encodedPayload(link)
+    if (!payload.ok) return fail({ kind: 'not-encodable', index: i, error: payload.error })
     let valid = false
     try {
-      valid = ed25519.verify(fromHex(link.signature), payload, fromHex(link.issuer))
+      valid = ed25519.verify(fromHex(link.signature), payload.bytes, fromHex(link.issuer))
     } catch {
       valid = false
     }
     if (!valid) return fail({ kind: 'bad-signature', index: i, issuer: link.issuer })
+
+    // 47-GAPS A9, second half: the scope rule the parser and both signing arms apply. After the
+    // signature, so tampering still reads as `bad-signature`, and so `payloadOf`'s sort stays
+    // observable: a reordered host list verifies and is refused here, not there. Presence is NOT
+    // checked: a reach link with no hosts or no subject still verifies, as 47-13 needs.
+    const scope = reachScopeRefusal(link)
+    if (scope !== null) return fail({ kind: 'bad-reach-scope', index: i, ...scope })
 
     if (link.expiresAt <= options.now) {
       return fail({ kind: 'expired', index: i, expiresAt: link.expiresAt, now: options.now })

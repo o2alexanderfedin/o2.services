@@ -321,6 +321,10 @@ warnings:
       contention changing a LABEL; this is about the hygiene assertion having a repository-wide blast
       radius. Both failures are shared-tree artifacts, not Phase 19 regressions: the three attestation
       readings passed in the same runs.
+audit_acknowledged:
+  milestone: v2.1
+  at: 2026-11-27
+  status: human_needed
 ---
 
 # Phase 19: Quorum Composition & Owner-Domain Attestation — Verification Report

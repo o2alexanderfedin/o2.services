@@ -334,6 +334,21 @@ export async function reduceSovereignJob(
     // An owner whose shard did not agree contributed nothing, and that is a hole in the
     // dataset rather than a refusal — it is what the coverage report is for. Left out of
     // the attribution map so `reduceJob` never sees it.
+    //
+    // CAP-05: a `network-attested` shard is not a hole of that kind. It reaches this loop only
+    // if a node answered a sovereign task of a module that declared network reach. A node that
+    // composes CAP-01's guard refuses that task whole; the requestor does not. Such a shard is
+    // refused here by its class, as `reduceJob` refuses it. Skipping it would fall through to
+    // the `contributions.length === 0` refusal below, because `submitJob` makes a whole job
+    // network-reaching. That refusal would say an answered shard "produced no output", which
+    // is false (CAP-05; found by 47-09, fixed 2026-11-21).
+    if (shard.verification.status === 'network-attested') {
+      return refuse(
+        `owner-pinned shard ${String(shard.partitionIndex)} is network-attested: its module declared ` +
+          'network reach, so one node answered it and nothing compared that answer, and a sovereign ' +
+          'aggregate admits only an owner-attested map that agreed',
+      )
+    }
     if (shard.verification.status !== 'agreed') continue
 
     const attested = attestedOwnerOf(shard, owner)

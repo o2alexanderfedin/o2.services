@@ -238,6 +238,7 @@ The AGPL text is the Free Software Foundation's, unmodified. `LICENSING.md` and
   `DATA_LIMIT` 128 KiB, `MAX_RESERVATION_STORE_SIZE` 15 concurrent reservations.
   Protocols will not negotiate over a relayed connection unless registered with
   `runOnLimitedConnection: true`
+  **AMENDED 2026-11-21 (Phase 47.1)** — on `/o2/rpc/2.0.0` a message that the relay data limit cuts is refused as truncated, by name, and never delivered short; `/o2/rpc/1.0.0`, still offered until the hosted node is redeployed, keeps the old reading.
 - **WebRTC data path**: 16 KiB max message (hardcoded in js-libp2p); Chromium
   closes the channel above 256 KiB and does not reassemble Firefox's fragments.
   The browser mesh cannot carry bulk data — partials must stay small (§3.5) and

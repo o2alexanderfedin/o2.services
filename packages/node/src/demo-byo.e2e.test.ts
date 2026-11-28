@@ -4,8 +4,10 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { ed25519 } from '@noble/curves/ed25519.js'
-import { signName, toHex } from '@o2/core'
+import { delegate, signName, toHex } from '@o2/core'
+import type { Delegation } from '@o2/core'
 import { KERNEL_RECORD, KERNEL_TRUST_ANCHOR, kernelBytes, piKernelBytes } from '@o2/demo'
+import { CID } from 'multiformats/cid'
 import { chromium } from 'playwright'
 import type { Browser, BrowserContext, Page } from 'playwright'
 import { createServer } from 'vite'
@@ -13,6 +15,8 @@ import type { ViteDevServer } from 'vite'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { fixtureViteCacheDir, launchFixtureBrowser } from './e2e-browser-launch.ts'
 import { signInDemoTab } from './e2e-signin.ts'
+// Test-only relative import, the one `two-tabs.e2e.test.ts` takes.
+import { MODULE_FETCHES_ONCE } from '../../core/src/executor/fixtures.ts'
 import { FabricNode } from './fabric-node.ts'
 
 /**
@@ -61,6 +65,8 @@ import { FabricNode } from './fabric-node.ts'
 
 const ROOT = fileURLToPath(new URL('../../..', import.meta.url))
 const PAGE = 'packages/browser/demo/index.html'
+/** The test-only page `capability-harness.ts` installs `window.o2capability` on. */
+const HARNESS_PAGE = 'packages/browser/harness/capability.html'
 
 /** UI-SPEC's Y6 unavailable sentence, quoted so a reworded page reddens rather than passes. */
 const NO_PLACEMENT = 'No placement: no shard reached agreement.'
@@ -97,6 +103,8 @@ interface ByoHook {
   readonly partitions: readonly number[]
   readonly agreeing: readonly (readonly string[])[]
   readonly replicas: readonly number[]
+  /** 47-GAPS A20: each shard's verification class, as `TabJobReport.statuses`. */
+  readonly statuses: readonly string[]
   readonly verificationMultiplier: number
   readonly fetched: number
   readonly rejected: number
@@ -256,6 +264,9 @@ async function restoreDefaults(page: Page): Promise<void> {
   await page.fill('#byo-record-signature', KERNEL_RECORD.signature)
   await page.uncheck('#byo-sovereign')
   await page.fill('#byo-owner-id', '')
+  // 47-GAPS A21's reach pair, back to a record that declares nothing.
+  await page.uncheck('#byo-wants-network-reach')
+  await page.fill('#byo-wanted-hosts', '')
 }
 
 beforeAll(async () => {
@@ -366,6 +377,7 @@ describe('bring your own — the record is required, and the refusal is read rat
             .map((input) => [input.id, input.value]),
         ),
         sovereignChecked: (document.getElementById('byo-sovereign') as HTMLInputElement).checked,
+        reachChecked: (document.getElementById('byo-wants-network-reach') as HTMLInputElement).checked,
       }
     })
 
@@ -380,7 +392,8 @@ describe('bring your own — the record is required, and the refusal is read rat
     expect(shape.placeholders, 'a placeholder is standing in for a label').toEqual([])
     // A floor: an empty input set would satisfy both of the above. Nine as of 2026-08-17 —
     // the seven record fields, the owner id, and `#byo-gateway`, which AOT-05's fetch added.
-    expect(Object.keys(shape.values).length).toBe(9)
+    // Ten as of 2026-11-21: 47-GAPS A21 added `#byo-wanted-hosts` (its checkbox is not counted).
+    expect(Object.keys(shape.values).length).toBe(10)
 
     // **One primary, and now exactly one secondary — changed 2026-08-17 from "no other button
     // at all", and the reason the sentence changed is worth keeping.** It read that way so P5
@@ -413,6 +426,9 @@ describe('bring your own — the record is required, and the refusal is read rat
     // carries the argument; this line is what stops one being added quietly.
     expect(shape.values['byo-gateway']).toBe('')
     expect(shape.sovereignChecked).toBe(false)
+    // 47-GAPS A21: the form opens on a record that declares nothing.
+    expect(shape.values['byo-wanted-hosts']).toBe('')
+    expect(shape.reachChecked).toBe(false)
 
     // Y1, on screen and equal to the anchor a stock tab pins.
     const regions = await byoRegions(tabA)
@@ -1052,5 +1068,409 @@ describe('bring your own — a module pulled from a gateway, verified, and refus
     // The fetch reading survives the dispatch. It is its own text view precisely so a run
     // cannot overwrite what a visitor was told about where the module came from.
     expect(await tabC.textContent('#byo-fetch')).toContain('and verified them against')
+  }, 900_000)
+})
+
+/**
+ * 47-GAPS A21 — a declaring record entered through the form, run, and reported as declaring.
+ *
+ * The page pins an anchor whose private half nobody holds, so no harness can sign a record
+ * this page would accept, and an unpinned signer reads `untrusted-signer` whether or not the
+ * reach fields arrive. So this tab is restarted once, through `window.o2.start`, pinning a key
+ * this harness holds: one named intervention, the same one `two-tabs.e2e.test.ts` makes for
+ * every tab. Everything after it goes through the page's own inputs and its own handler.
+ *
+ * **Its own relay, and the reason was measured.** On this file's shared relay the first run
+ * found tabs A, B and C by rendezvous and placed shards on them; they pin the demo's anchor, so
+ * they refused (`not a pinned trust anchor`) while the two shards tab D ran itself came back
+ * `network-attested`. Its own relay pins the harness key and carries no other tab, so nothing
+ * here can refuse the record for its signer.
+ *
+ * Before A21 the form had no reach inputs and `recordOf` dropped both fields, so the record
+ * reached every executor without them and was refused as `bad-signature`. Now the record is
+ * read as declaring: every shard is `network-attested` and nothing is reported as a failure.
+ *
+ * **Amended 2026-11-22 (47-GAPS B7).** Since 47-13 a node with no reach grants refuses a
+ * declaring module by name, so tab D and the solo relay, which hold none, can no longer be the
+ * nodes that answer. The first case below reads exactly that refusal. The second adds one more
+ * peer on the solo relay: a granting tab started through the capability harness (the demo
+ * grants nothing, 47-18), pinned to the harness key, which tab D finds as a connected peer.
+ */
+describe('bring your own — a record that declares network reach, entered through the form', () => {
+  // Seed 55: distinct from every other fixture key in the repository (53 is this file's
+  // unpinned key, 54 is byo-surface.node.test.ts's).
+  const harnessPriv = new Uint8Array(32).fill(55)
+  const harnessPub = toHex(ed25519.getPublicKey(harnessPriv))
+  const HOSTS = ['*.cdn.example.org', 'api.example.org'] as const
+  let tabD: Page
+  let soloRelay: FabricNode | undefined
+  let soloAddr: string
+  const granting: FabricNode[] = []
+  const grantingTabs: GrantingTab[] = []
+
+  /**
+   * 47-GAPS B7 - a tab that grants network reach, started through the capability harness.
+   *
+   * The demo's `TabApi.start` has no `reachGrants` field and must not grow one (47-18: the
+   * demo grants nothing), so the granting tab is the harness page's real `BrowserNode`, in its
+   * own context, wired as `network-reach-composition.browser.test.ts` wires one: verified
+   * artifacts, a certificate, and an operator chain naming its node key, the kernel and
+   * {@link HOSTS}. A chain names the node key, so the tab starts once enrolled to learn it,
+   * stops, and starts again on the same identity with the chain. With `grant: false` the
+   * second start passes no `reachGrants`, the plant A21 is watched red with. Its port is its
+   * page `fetch`, and every https request in its context is routed here, recorded in `hits`
+   * and answered in-process. Duplicated from `two-tabs.e2e.test.ts` rather than imported, as
+   * `attestation-ui.e2e.test.ts` duplicates `showByo`: neither file's fixture can move the other's.
+   */
+  interface GrantingTab {
+    readonly context: BrowserContext
+    readonly page: Page
+    readonly peerId: string
+    readonly hits: string[]
+  }
+
+  const reachOperatorPriv = new Uint8Array(32).fill(58)
+  const reachOperatorPub = toHex(ed25519.getPublicKey(reachOperatorPriv))
+
+  /** A provider that issues certificates, so tabs enrolled at the same one pin the same issuer. */
+  async function startEnrolmentProvider(): Promise<FabricNode> {
+    const provider = await FabricNode.start({
+      relayAdmission: 'admits-any-peer',
+      startReporting: 'reports-its-own-start',
+      listen: ['/ip4/127.0.0.1/tcp/0/ws'],
+      trustAnchors: [],
+      issuesCertificates: 'issues-without-an-aggregate-budget',
+    })
+    granting.push(provider)
+    return provider
+  }
+
+  /**
+   * `shared`, when given, is the enrolment provider and stays up: 47-GAPS B14 enrols the
+   * submitter and two harness tabs at one provider, so each verifies the others' records against
+   * one pinned issuer. Without it the tab enrols at a provider of its own, stopped afterwards.
+   */
+  async function openGrantingTab(
+    name: string,
+    moduleCid: string,
+    grant: boolean,
+    hosts: readonly string[] = HOSTS,
+    shared?: FabricNode,
+  ): Promise<GrantingTab> {
+    const provider = shared ?? (await startEnrolmentProvider())
+    const providerAddr = provider.browserDialableAddrs[0]
+    if (providerAddr === undefined) throw new Error('the enrolment provider produced no browser-dialable address')
+    const context = await browser.newContext()
+    contexts.push(context)
+    const hits: string[] = []
+    await context.route(
+      (url) => url.protocol === 'https:',
+      async (route) => {
+        hits.push(route.request().url())
+        // The page is on http://localhost and the target is another origin, so without this a
+        // granted fetch would end as a CORS failure after the route had already counted it.
+        await route.fulfill({ status: 200, contentType: 'text/plain', headers: { 'access-control-allow-origin': '*' }, body: 'reached' })
+      },
+    )
+    const page = await context.newPage()
+    page.on('pageerror', (error) => {
+      process.stderr.write(`[${name}] page error: ${error.message}\n`)
+    })
+    await page.goto(`${baseUrl}${HARNESS_PAGE}`)
+    await page.waitForFunction(() => typeof window.o2capability !== 'undefined', null, { timeout: 60_000 })
+    const base = {
+      relayAddrs: [soloAddr],
+      blockstoreName: `o2-byo-${name}`,
+      trustAnchors: [harnessPub],
+      sovereignty: { ownerId: 'reach-harness', canExecuteSovereign: false },
+      enrollment: { userPrivateKey: [...new Uint8Array(32).fill(59)], providerAddr },
+      identityProtection: { kind: 'passphrase' as const, passphrase: 'demo-byo reach harness' },
+    }
+    const first = await page.evaluate(async (start) => {
+      const peerId = await window.o2capability.start({ ...start, whenSeedIsGone: 'mints-a-new-identity' })
+      const nodeKey = window.o2capability.certificate()?.nodeKey ?? null
+      await window.o2capability.stop()
+      return { peerId, nodeKey }
+    }, base)
+    if (first.nodeKey === null) throw new Error(`${name} holds no certificate after enrolling`)
+    const chains: readonly (readonly Delegation[])[] = [
+      [
+        delegate(reachOperatorPriv, {
+          audience: first.nodeKey,
+          ownerId: reachOperatorPub,
+          abilities: ['reach'],
+          expiresAt: Date.now() + 600_000,
+          hosts: [...hosts],
+          subject: { moduleCid },
+        }),
+      ],
+    ]
+    const second = await page.evaluate(
+      async ([start, grants]) => {
+        const peerId = await window.o2capability.start({
+          ...start,
+          whenSeedIsGone: 'refuses-to-start-without-its-seed',
+          ...(grants === null ? {} : { reachGrants: grants }),
+        })
+        return { peerId, nodeKey: window.o2capability.certificate()?.nodeKey ?? null, offers: window.o2capability.offersNetworkReach() }
+      },
+      [base, grant ? { operatorKey: reachOperatorPub, chains } : null] as const,
+    )
+    // The same identity on both starts, or the chain names a key this tab no longer holds.
+    expect(second.peerId).toBe(first.peerId)
+    expect(second.nodeKey).toBe(first.nodeKey)
+    expect(second.offers).toBe(grant)
+    if (shared === undefined) await provider.stop()
+    const tab = { context, page, peerId: second.peerId, hits }
+    grantingTabs.push(tab)
+    return tab
+  }
+
+  /**
+   * The declaring record, entered through the page's own inputs: the kernel over {@link HOSTS}
+   * unless a module tab D already holds and its hosts are named (47-GAPS B9(a)).
+   */
+  async function enterDeclaringRecord(
+    module: { readonly cid: string; readonly hosts: readonly string[] } = { cid: KERNEL_RECORD.cid.toString(), hosts: HOSTS },
+    page: Page = tabD,
+  ): Promise<void> {
+    const declaring = signName(harnessPriv, {
+      name: 'o2-byo-reach-fixture',
+      cid: CID.parse(module.cid),
+      version: 1,
+      expiresAt: Date.now() + 600_000,
+      wantsNetworkReach: true,
+      wantedHosts: [...module.hosts],
+    })
+    await page.fill('#byo-module-cid', module.cid)
+    await page.fill('#byo-record-name', declaring.name)
+    await page.fill('#byo-record-cid', declaring.cid.toString())
+    await page.fill('#byo-record-version', String(declaring.version))
+    await page.fill('#byo-record-expires', String(declaring.expiresAt))
+    await page.fill('#byo-record-signer', declaring.signer)
+    await page.fill('#byo-record-signature', declaring.signature)
+    await page.check('#byo-wants-network-reach')
+    await page.fill('#byo-wanted-hosts', module.hosts.join(', '))
+  }
+
+  /** `MODULE_FETCHES_ONCE`, put into tab D's store: a module that really fetches (47-GAPS B9(a)). */
+  const FETCHED_HOST = 'reach.o2.test'
+  async function putFetchingModule(): Promise<{ readonly cid: string; readonly hosts: readonly string[] }> {
+    const cid = await tabD.evaluate(async (bytes) => window.o2.putModule(bytes), [...MODULE_FETCHES_ONCE])
+    return { cid, hosts: [FETCHED_HOST] }
+  }
+
+  beforeAll(async () => {
+    soloRelay = await FabricNode.start({
+      relayAdmission: 'admits-any-peer',
+      startReporting: 'reports-its-own-start',
+      maxReservations: 16,
+      listen: ['/ip4/127.0.0.1/tcp/0/ws'],
+      trustAnchors: [harnessPub],
+    })
+    const address = soloRelay.browserDialableAddrs[0]
+    if (address === undefined) throw new Error('the solo relay produced no browser-dialable address')
+    soloAddr = address
+    tabD = await openPage('d', `?relay=${encodeURIComponent(soloAddr)}`)
+    await tabD.waitForFunction(
+      () => document.getElementById('state')?.dataset['tone'] === 'live',
+      null,
+      { timeout: 120_000 },
+    )
+    await tabD.evaluate(
+      async ([address, anchor]) => {
+        await window.o2.stop()
+        await window.o2.start({
+          relayAddrs: [address as string],
+          blockstoreName: 'o2-byo-reach',
+          trustAnchors: [anchor as string],
+        })
+      },
+      [soloAddr, harnessPub] as const,
+    )
+    await showByo(tabD)
+  }, 300_000)
+
+  afterAll(async () => {
+    for (const tab of grantingTabs) await tab.page.evaluate(async () => window.o2capability.stop()).catch(() => {})
+    for (const node of granting) await node.stop().catch(() => {})
+    await soloRelay?.stop().catch(() => {})
+  }, 120_000)
+
+  /**
+   * 47-GAPS B7, the paired negative - before any granting tab exists, every executor this
+   * dispatch reaches (tab D itself and the solo relay) verifies the record and holds no reach
+   * grants, so each refuses every shard by name as a capability mismatch. The route on tab D's
+   * context counts https requests.
+   *
+   * **Amended 2026-11-22 (plan 47-16, 47-GAPS B9(a)).** This case sent the kernel, which calls
+   * no `fetch`, so its zero request count could not fail. It now sends `MODULE_FETCHES_ONCE`,
+   * and the last case of this describe sends the same module to a granting tab and reads its
+   * request at that tab's route. Tab D and the solo relay have no fetch service, so the zero
+   * here is still structural, and the named refusal carries this case.
+   */
+  it('refuses a declaring module that fetches on nodes that hold no reach grants, by name, and fetches nothing', async () => {
+    const hits: string[] = []
+    await tabD.context().route(
+      (url) => url.protocol === 'https:',
+      async (route) => {
+        hits.push(route.request().url())
+        await route.fulfill({ status: 200, contentType: 'text/plain', body: 'reached' })
+      },
+    )
+    await enterDeclaringRecord(await putFetchingModule())
+    const elapsed = await dispatch(tabD, 600_000)
+    await tabD.context().unrouteAll()
+    const hook = await byoHook(tabD)
+    process.stderr.write(
+      `[B7-] ${elapsed}ms complete=${String(hook.complete)} statuses=${hook.statuses.join(',')} ` +
+        `failures=${hook.failures.map((f) => f.reason).join(' | ')}\n`,
+    )
+    expect(hook.complete).toBe(false)
+    expect(hook.statuses).not.toContain('network-attested')
+    expect(hook.failures.length).toBeGreaterThan(0)
+    for (const failure of hook.failures) {
+      expect(failure.reason).toContain('declares network reach, and this node does not offer it (no-reach-grants')
+      expect(failure.reason).toContain('capability mismatch')
+    }
+    expect(hits).toEqual([])
+  }, 900_000)
+
+  it('runs it as a declaring module, every shard network-attested and none a failure', async () => {
+    const g = await openGrantingTab('g', KERNEL_RECORD.cid.toString(), true)
+    const dAddrs = await tabD.evaluate(async () => window.o2.waitForWebrtcAddr(60_000))
+    const dPeer = await g.page.evaluate(async (address) => window.o2capability.dial(address), dAddrs[0] as string)
+    expect(dAddrs[0]?.endsWith(`/p2p/${dPeer}`)).toBe(true)
+    await enterDeclaringRecord()
+
+    const elapsed = await dispatch(tabD, 600_000)
+    const hook = await byoHook(tabD)
+    process.stderr.write(
+      `[A21] ${elapsed}ms complete=${String(hook.complete)} statuses=${hook.statuses.join(',')} ` +
+        `failures=${hook.failures.map((f) => f.reason).join(' | ')}\n`,
+    )
+    expect(hook.failures).toEqual([])
+    expect(hook.complete).toBe(true)
+    expect(hook.statuses.length).toBeGreaterThan(0)
+    for (const status of hook.statuses) expect(status).toBe('network-attested')
+
+    // A20 on this surface: the rows name the class and never say agreed.
+    const regions = await byoRegions(tabD)
+    for (const row of textOf(regions, 'byo/partitions').split('\n')) expect(row).toContain('network-attested')
+    expect(await tabD.textContent('#byo-report')).toContain('Every shard answered: true')
+    // 47-GAPS B7: the granting tab answered because it granted, and fetched nothing.
+    const gLog = await g.page.evaluate(() => window.o2capability.reachLog())
+    expect(gLog.some((line) => line.startsWith(`reach granted module=${KERNEL_RECORD.cid.toString()}`)), gLog.join(' | ')).toBe(true)
+    expect(g.hits).toEqual([])
+  }, 900_000)
+
+  it('names a host list that is not canonical before anything is dispatched', async () => {
+    await tabD.fill('#byo-wanted-hosts', 'api.example.org, *.cdn.example.org')
+    const refused = await control(tabD)
+    expect(refused.disabled).toBe(true)
+    expect(refused.reason).toContain('not in canonical form')
+    await tabD.uncheck('#byo-wants-network-reach')
+    await tabD.fill('#byo-wanted-hosts', 'api.example.org')
+    expect((await control(tabD)).reason).toContain('does not declare network reach')
+  }, 120_000)
+
+  /**
+   * 47-GAPS B9(a), the paired positive: the negative's fetching module, entered through the same
+   * form, reaches the route of a tab that grants it. The kernel's granting tab is stopped first,
+   * so it cannot take this module's shards and refuse them for a chain that names the kernel.
+   */
+  it('runs the same fetching module on a granting tab, and its route counts the request', async () => {
+    for (const tab of grantingTabs) await tab.page.evaluate(async () => window.o2capability.stop())
+    const fetching = await putFetchingModule()
+    const f = await openGrantingTab('f', fetching.cid, true, fetching.hosts)
+    const dAddrs = await tabD.evaluate(async () => window.o2.waitForWebrtcAddr(60_000))
+    expect(await f.page.evaluate(async (address) => window.o2capability.dial(address), dAddrs[0] as string)).toBeTruthy()
+    await enterDeclaringRecord(fetching)
+    const elapsed = await dispatch(tabD, 600_000)
+    const hook = await byoHook(tabD)
+    const fLog = await f.page.evaluate(() => window.o2capability.reachLog())
+    process.stderr.write(
+      `[B9a+] ${elapsed}ms complete=${String(hook.complete)} statuses=${hook.statuses.join(',')} hits=${f.hits.join(',')}\n` +
+        `[B9a+] reach log ${fLog.join(' | ')}\n`,
+    )
+    expect(f.hits.length, fLog.join(' | ')).toBeGreaterThan(0)
+    expect(f.hits).toContain(`https://${FETCHED_HOST}/one`)
+    expect(fLog.some((line) => line.startsWith(`reach granted module=${fetching.cid}`))).toBe(true)
+    expect(hook.statuses).toContain('network-attested')
+  }, 900_000)
+
+  /**
+   * 47-GAPS B14: the demo's discovery passes `requiredFeatures: requiredFeaturesFor(record)` on
+   * every surface (47-18), so for a declaring record a tab that does not advertise
+   * `network-reach` drops out of the discovered pool, and a tab that grants stays.
+   *
+   * Tab D cannot carry this. It holds no certificate, so its lookup declines before it asks
+   * (`asked: false`) and never reaches `requiredFeatures`; and every granting tab above enrolled
+   * at a provider of its own, so no two of them pin one issuer. This case opens its own
+   * submitter, tab E, and enrols E, a granting harness tab and a plain harness tab at ONE
+   * provider, so E verifies both tabs' records against the issuer it pinned. Both harness tabs
+   * hold the kernel before anything runs, so both answer `providers` for it, and the feature is
+   * the one thing that separates them. `qualified` is the lookup's own answer, read before the
+   * page filters the peers a caller named, so it does not depend on `peerIds`.
+   */
+  it('[47-GAPS B14] drops a tab that does not advertise network reach from the discovered pool, and keeps a granting one', async () => {
+    for (const tab of grantingTabs) await tab.page.evaluate(async () => window.o2capability.stop()).catch(() => {})
+    const provider = await startEnrolmentProvider()
+    const providerAddr = provider.browserDialableAddrs[0]
+    if (providerAddr === undefined) throw new Error('the B14 enrolment provider produced no browser-dialable address')
+
+    const tabE = await openPage('e', `?relay=${encodeURIComponent(soloAddr)}`)
+    await tabE.waitForFunction(() => document.getElementById('state')?.dataset['tone'] === 'live', null, {
+      timeout: 120_000,
+    })
+    const eId = await tabE.evaluate(
+      async ([address, anchor, enrolAt, userKey]) => {
+        await window.o2.stop()
+        return window.o2.start({
+          relayAddrs: [address as string],
+          blockstoreName: 'o2-byo-b14',
+          trustAnchors: [anchor as string],
+          enrollment: { userPrivateKey: userKey as number[], providerAddr: enrolAt as string },
+        })
+      },
+      [soloAddr, harnessPub, providerAddr, [...new Uint8Array(32).fill(59)]] as const,
+    )
+
+    const kernel = KERNEL_RECORD.cid.toString()
+    const g = await openGrantingTab('g14', kernel, true, HOSTS, provider)
+    const plain = await openGrantingTab('p14', kernel, false, HOSTS, provider)
+    const plainNodeKey = await plain.page.evaluate(() => window.o2capability.certificate()?.nodeKey ?? null)
+    if (plainNodeKey === null) throw new Error('the plain tab holds no certificate')
+    for (const tab of [g, plain]) {
+      expect(await tab.page.evaluate(async (bytes) => window.o2capability.putBytes(bytes), [...kernelBytes])).toBe(kernel)
+    }
+    const eAddrs = await tabE.evaluate(async () => window.o2.waitForWebrtcAddr(60_000))
+    for (const tab of [g, plain]) {
+      expect(await tab.page.evaluate(async (address) => window.o2capability.dial(address), eAddrs[0] as string)).toBe(eId)
+    }
+
+    await showByo(tabE)
+    await enterDeclaringRecord(undefined, tabE)
+    const elapsed = await dispatch(tabE, 600_000)
+    const lookup = await tabE.evaluate(() => window.o2.lastCandidates())
+    process.stderr.write(
+      `[B14] ${elapsed}ms granting=${g.peerId} plain=${plain.peerId} plainKey=${plainNodeKey} ` +
+        `lastCandidates=${JSON.stringify(lookup)}\n`,
+    )
+
+    // The lookup ran to completion. Either named absence (no pinned issuer, no answer inside
+    // the deadline) would make an exclusion below mean something else.
+    expect(lookup, 'the page ran no candidate lookup').not.toBeNull()
+    const found = lookup as NonNullable<typeof lookup>
+    expect(found.asked).toBe(true)
+    expect(found.declined).toBeNull()
+    expect(found.inputCid).toBe(kernel)
+    // Both tabs hold the module, so both were candidates before the feature was read.
+    expect(found.providers).toBeGreaterThanOrEqual(2)
+    // The reading: the granting tab stays, the plain tab is dropped by name for the feature.
+    expect(found.qualified).toContain(g.peerId)
+    expect(found.qualified).not.toContain(plain.peerId)
+    expect(found.excluded).toContain(`${plainNodeKey} lacks required engine features: network-reach`)
+    expect(found.qualified).not.toContain(eId)
   }, 900_000)
 })

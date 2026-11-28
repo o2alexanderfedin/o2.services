@@ -1,3 +1,10 @@
+---
+audit_acknowledged:
+  milestone: v2.1
+  at: 2026-11-27
+  status: unknown
+---
+
 # The worker pool took the lease fixture's trigger margin
 
 **2026-09-05.** `packages/node/src/lease-expiry.e2e.test.ts` (CHURN-04) failed intermittently

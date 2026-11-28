@@ -42,6 +42,12 @@
  *    **This class is the non-hibernating one**, and that is a scope statement rather than a
  *    limitation discovered later: `ARCHITECTURE.md:506` scopes the hibernation-aware adapter as
  *    its own task, and Phase 30 owns it. Nothing here should be read as covering it.
+ *    **CORRECTED 2026-11-22 (Phase 47, 47-GAPS B15):** the non-hibernating listener that lived
+ *    here, `acceptWebSocket` (`binaryType`, then `socket.accept()`, then `addEventListener`),
+ *    was deleted as the superseded path. It had no production caller; the deployed listener is
+ *    `acceptInboundSocket` in `hibernatable-socket.ts`. This class is now constructed only by
+ *    `HibernatableSockets.adopt`. It still carries no hibernation logic of its own: the
+ *    registry does.
  */
 
 import { AbstractMultiaddrConnection } from '@libp2p/utils'
@@ -72,9 +78,18 @@ type SendableBytes = Parameters<AbstractMultiaddrConnection['sendData']>[0]
  *
  * **`bufferedAmount` is absent from this declaration on purpose**, and that absence is the
  * measurement rather than an omission — see requirement 3 in the module note.
+ *
+ * **AMENDED 2026-11-22 (47-GAPS B15):** since `acceptWebSocket` was deleted, no production code
+ * calls `accept`, `addEventListener` or sets `binaryType`. They are kept on purpose. `accept`
+ * and `addEventListener` are what `hibernatable-socket.test.ts` proves the adopt path never
+ * touches, and `binaryType` is the open deploy-gated question in `hibernatable-socket.ts`.
  */
 export interface CloudflareWebSocket {
-  /** Must be set to `'arraybuffer'` on the REAL socket — see {@link acceptWebSocket}. */
+  /**
+   * The spike set this to `'arraybuffer'` on the REAL socket before `socket.accept()`. That
+   * setter was the deleted `acceptWebSocket` (47-GAPS B15, 2026-11-22). Whether the hibernation
+   * path must set it is open and deploy-gated: see `hibernatable-socket.ts`.
+   */
   binaryType: string
   accept: () => void
   send: (data: ArrayBuffer) => void
@@ -186,48 +201,4 @@ export class CloudflareWebSocketConnection extends AbstractMultiaddrConnection {
   async sendClose(_options?: AbortOptions): Promise<void> {
     this.#socket.close(1000)
   }
-}
-
-/**
- * Accept an inbound socket and wire it to a connection — the whole listener, in one call.
- *
- * **`binaryType` is set on the REAL socket before `accept()`**, which is the second thing the
- * spike got wrong and recorded. An adapter that reported `'arraybuffer'` through a Proxy while
- * the underlying socket was left alone made libp2p refuse every frame with `Incorrect binary
- * type`. Cloudflare accepts the assignment and then delivers genuine `ArrayBuffer` frames; the
- * platform was never the problem.
- *
- * **What this deliberately does NOT do is call the upgrader.** `upgradeInbound` must not be
- * awaited before the 101 response is returned — no byte moves until the response is sent, so
- * awaiting deadlocks by construction, and `@libp2p/websockets`' own listener does not await it
- * either. Keeping the upgrade at the caller is what makes that ordering the caller's visible
- * decision instead of a rule buried in here.
- */
-export function acceptWebSocket(
-  socket: CloudflareWebSocket,
-  init: Omit<CloudflareWebSocketConnectionInit, 'socket'>,
-): CloudflareWebSocketConnection {
-  socket.binaryType = 'arraybuffer'
-  socket.accept()
-  const connection = new CloudflareWebSocketConnection({ ...init, socket })
-
-  socket.addEventListener('message', (event: unknown) => {
-    const data = (event as { readonly data?: unknown }).data
-    if (data instanceof ArrayBuffer) {
-      connection.onData(new Uint8Array(data))
-      return
-    }
-    // A text frame on a libp2p connection is not a protocol this node speaks. Resetting is
-    // louder than ignoring, and ignoring would leave the peer waiting for a reply to something
-    // that was never read.
-    connection.onRemoteReset()
-  })
-  socket.addEventListener('close', () => {
-    connection.onRemoteCloseWrite()
-  })
-  socket.addEventListener('error', () => {
-    connection.onTransportClosed(new Error('the inbound WebSocket reported an error'))
-  })
-
-  return connection
 }

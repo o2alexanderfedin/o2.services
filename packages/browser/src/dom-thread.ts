@@ -7,6 +7,7 @@
  * untrusted guest is one decision in `@o2/core` rather than two constants drifting.
  */
 
+import { isThreadStarted } from '@o2/core'
 import type { ComputeThread, WorkerTaskRequest, WorkerTaskResponse } from '@o2/core'
 
 /** Builds the Worker. Injected so this stays bundler-agnostic. */
@@ -20,7 +21,13 @@ export function domThread(createWorker: WorkerFactory): ComputeThread {
     },
     onResponse: (handler: (response: WorkerTaskResponse) => void) => {
       worker.addEventListener('message', (event: MessageEvent<WorkerTaskResponse>) => {
-        handler(event.data)
+        if (!isThreadStarted(event.data)) handler(event.data)
+      })
+    },
+    // 47-GAPS B32: the entry's start report, kept off `onResponse` because it answers no task.
+    onStart: (handler: () => void) => {
+      worker.addEventListener('message', (event: MessageEvent<unknown>) => {
+        if (isThreadStarted(event.data)) handler()
       })
     },
     onError: (handler: (reason: string) => void) => {

@@ -163,6 +163,10 @@ deferred:
   - truth: "`records` / `providers` answers are gated on the certificate"
     addressed_in: "Not scheduled — filed as a deferred idea"
     evidence: "24-CONTEXT.md `<deferred>`: 'Gating `records` / `providers` answers on the certificate… closing it is a new decision.' Recorded here so it is not read as covered."
+audit_acknowledged:
+  milestone: v2.1
+  at: 2026-11-27
+  status: human_needed
 ---
 
 # Phase 24: Certificate-Gated Admission — Verification Report

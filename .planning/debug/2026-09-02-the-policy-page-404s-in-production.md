@@ -1,3 +1,10 @@
+---
+audit_acknowledged:
+  milestone: v2.1
+  at: 2026-11-27
+  status: unknown
+---
+
 # The disclosure's second page 404s on the live site
 
 **Found while planning Phase 36; confirmed against the deployed site 2026-09-02.** Not a

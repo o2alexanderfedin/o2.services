@@ -84,6 +84,10 @@ human_verification:
       This verifier applied the 2026-08-04 ruling because the owner routed criterion 3's cost
       clause to criterion 8 and criterion 8 is MET on that ruling — but the ruling is the owner's
       to confirm, not a verifier's to assume.
+audit_acknowledged:
+  milestone: v2.1
+  at: 2026-11-27
+  status: human_needed
 ---
 
 # Phase 17: Node Identity & Enrollment — Verification Report

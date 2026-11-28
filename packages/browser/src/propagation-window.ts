@@ -83,6 +83,18 @@ export const PROPAGATION_WINDOW_MS = 29_880
  * milliseconds. A band sited at 22 ms would redden on a busy afternoon, which is a host
  * working rather than a figure going stale.
  *
+ * **CORRECTED 2026-11-23 (47-GAPS B19) — the paragraph above was not true of the harness it
+ * describes.** The switch starts before `BrowserNode.start` (`demo/main.ts`), and the readiness
+ * check passes only once `start` resolves, so the flip landed a whole tab start-up after the
+ * last tab's poll, not just after it. On 2026-09-02 that start-up was ~100 ms and hid inside the
+ * figure; by 2026-11-23 it was ~650 ms on a quiet run (the same on `e6772dfb`, before Phase 47
+ * touched the browser node) and 2–4 s on a loaded one, which read 26 076 and 27 968 ms and
+ * went red with the poll unchanged. The harness now waits for the last-started tab to complete
+ * a fresh read and writes at once, which makes the sentence above true by construction: six
+ * runs at load 9–29 read 29 965–29 989 ms, and a planted 3 s delay before the flip read
+ * 26 312 ms on the old harness and 29 977 on the new. The literal is unchanged — 29 880 sits
+ * about 100 ms under those readings, inside the band.
+ *
  * ±1 500 ms is 5 % of the interval, and it still catches what this guard exists for: a window
  * that has stopped tracking the poll — because the interval moved, because a second mechanism
  * arrived, or because the poll stopped happening — is wrong by seconds or by the whole

@@ -25,6 +25,10 @@ warnings:
   - "capability-authorizer.ts:17-23 ships a false mechanism claim naming a non-existent function."
   - "15-CONTEXT.md:107-108 cites purity.node.test.ts:167-174 as keeping the Executor port narrow. Verified false — those lines assert '@o2/core has no dependency edge to any adapter package'. No test in this repository asserts the Executor port carries no chain."
   - "deferred-items.md's five stale comments: four still stand (browser-node-contract.node.test.ts:26, mutation-ledger.ts:141, sovereign-block-refusal.node.test.ts:54, serve-agent-hooks.node.test.ts:135)."
+audit_acknowledged:
+  milestone: v2.1
+  at: 2026-11-27
+  status: human_needed
 ---
 
 # Phase 15: Capability-Chained Dispatch — Verification Report

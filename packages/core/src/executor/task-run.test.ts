@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import { encodeCanonical } from '../canonical/encode.ts'
-import { MODULE_METERED, MODULE_WRITES_PARTITION, moduleEchoWithMemory } from './fixtures.ts'
-import { runTask, runTaskAndPost } from './task-run.ts'
+import { fetchRequestBytes, MODULE_FETCHES_ONCE, MODULE_METERED, MODULE_WRITES_PARTITION, moduleEchoWithMemory } from './fixtures.ts'
+import { encodeGuestFetchResponse } from './guest-fetch.ts'
+import { cachedReplayCount, runTask, runTaskAndPost } from './task-run.ts'
 import type { WorkerTaskRequest, WorkerTaskResponse } from './task-run.ts'
 
 /**
@@ -101,6 +102,9 @@ describe('runTaskAndPost — a response that could not be posted comes back as a
     // what the platform said about it.
     expect(substitute.reason).toContain('could not be posted back to the calling thread')
     expect(substitute.reason).toContain('could not be cloned')
+    // 47.2-04 ruling (2026-11-26): the guest did not cause a reply that could not cross, so
+    // the thread files it against the node.
+    expect(substitute.failure).toBe('node')
   })
 
   it('carries nothing but the correlation id, the arm, and the reason', async () => {
@@ -123,8 +127,9 @@ describe('runTaskAndPost — a response that could not be posted comes back as a
     if (substitute === undefined) throw new Error('no substitute was posted')
     // The substitute must be cloneable by construction, or it fails for the same
     // reason the first one did and the thread goes quiet after all. Two numbers, a
-    // boolean and a string — none of the guest's bytes come along.
-    expect(Object.keys(substitute).sort()).toEqual(['id', 'ok', 'reason'])
+    // boolean and a string — none of the guest's bytes come along. 2026-11-26, 47.2-04: plus
+    // `failure`, a second string, which the ruling on a reply that cannot be sent back adds.
+    expect(Object.keys(substitute).sort()).toEqual(['failure', 'id', 'ok', 'reason'])
     for (const value of Object.values(substitute)) {
       expect(['number', 'boolean', 'string']).toContain(typeof value)
     }
@@ -172,7 +177,7 @@ describe('runTask — the thread counts the guest’s host calls and memory and 
     // The metered fixture: 7 host calls, memory grown from 1 page to 3.
     const response = await runTask({ ...SUCCEEDS, moduleBytes: MODULE_METERED })
     expect(response.ok).toBe(true)
-    if (!response.ok) return
+    if (response.ok !== true) return
     expect(response.hostCalls).toBe(7)
     expect(response.peakMemoryPages).toBe(3)
   })
@@ -190,5 +195,59 @@ describe('runTask — the thread holds a declared maximum to the cap', () => {
     const refused = await runTask({ ...SUCCEEDS, moduleBytes: MODULE_METERED, maxMemoryPages: 2 })
     expect(refused.ok).toBe(false)
     if (!refused.ok) expect(refused.reason).toMatch(/^memory-over-cap: .*cap of 2 pages/)
+  })
+})
+
+describe('runTask - CAP-04, one run of a replay sequence on the thread', () => {
+  it('refuses a fetch log whose request 0 differs by one byte, naming not-replay-stable', async () => {
+    const logged = fetchRequestBytes('https://reach.o2.test/one')
+    const differing = logged.slice()
+    differing[differing.length - 2] = (differing[differing.length - 2] ?? 0) ^ 0x01
+    const response = encodeGuestFetchResponse({ status: 200, headers: {}, body: new Uint8Array(0) })
+    const before = cachedReplayCount()
+    const answered = await runTask({
+      ...SUCCEEDS,
+      moduleBytes: MODULE_FETCHES_ONCE,
+      fetchLog: [{ request: differing, response }],
+      replay: 9_001,
+    })
+    expect(answered).toStrictEqual({
+      id: 9,
+      ok: false,
+      reason: 'not-replay-stable: on replay the guest sent a different request 0 than it sent before',
+    })
+    // A final response retires the sequence's compiled Module.
+    expect(cachedReplayCount()).toBe(before)
+  })
+
+  it('refuses by name a re-post whose Module this thread no longer holds (47-GAPS A18)', async () => {
+    // A re-post carries no module bytes. With no Module cached under its replay id there is
+    // nothing to run, and compiling the empty bytes would report a malformed module instead.
+    const before = cachedReplayCount()
+    const answered = await runTask({
+      ...SUCCEEDS,
+      moduleBytes: new Uint8Array(0),
+      fetchLog: [],
+      replay: 9_002,
+      reuseModule: true,
+    })
+    expect(answered).toStrictEqual({
+      id: 9,
+      ok: false,
+      reason:
+        'the compute thread no longer holds the compiled module for replay 9002, ' +
+        'and a re-post carries no module bytes to compile it from again',
+      // 47.2-04 ruling (2026-11-26): the guest did not cause a lost cache entry.
+      failure: 'node',
+    })
+    expect(cachedReplayCount()).toBe(before)
+  })
+})
+
+describe('47.2-04 ruling — a thread reply names only the conditions the guest did not cause', () => {
+  it('files a module that does not compile with no failure key, so the caller reads it as the task', async () => {
+    const answered = await runTask(REQUEST)
+    expect(answered.ok).toBe(false)
+    expect('failure' in answered).toBe(false)
   })
 })

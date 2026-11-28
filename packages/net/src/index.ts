@@ -17,6 +17,9 @@ export type { AgentRequest, AgentResponse } from './protocol.ts'
 // second, more lenient parser beside it is exactly how a persisted certificate would
 // come to be trusted on terms the wire would have refused.
 export { decodeNodeRecords, encodeNodeRecords, parseCertificate } from './protocol.ts'
+// CAP-04 (47-18) - `bin/agent.ts --reach-grants <path>` reads its file through these.
+export { decodeReachGrantsFile, describeReachGrantsFileFailure, foldListedHost, listedHostGrantRefusal } from './protocol.ts'
+export type { ReachGrantsFile, ReachGrantsFileFailure, ReachGrantsFileResult } from './protocol.ts'
 
 // Enrollment over the fabric's own protocol — AUTH-01, AUTH-04.
 export { enrolOverRpc, UNREACHABLE_PROVIDER } from './enrol-client.ts'
@@ -46,6 +49,7 @@ export {
   declinedWhilePaused,
   pauseMisreported,
   pausedRefusal,
+  refusesWhileStopping,
   serveAgent,
 } from './agent.ts'
 export type {
@@ -120,7 +124,7 @@ export type { AdmissionOptions, LocalAdmission } from './discovery.ts'
 // SCHED-01's requestor half — a data CID and a peer list become dispatchable
 // candidates. The bridge `discoverExecutors` never had: it answers in node keys and
 // a transport is addressed by peer ids.
-export { discoverCandidates } from './discover-candidates.ts'
+export { discoverCandidates, requiredFeaturesFor } from './discover-candidates.ts'
 export type { CandidateOptions, CandidateSet } from './discover-candidates.ts'
 
 // DATA-02 — one addressing contract, checked against every Blockstore adapter.
@@ -136,6 +140,29 @@ export { CountingExecutor } from './counting-executor.ts'
 // Egress control — DATA-04, DATA-05.
 export { EgressGuard, EgressRefusal } from './egress.ts'
 export type { EgressEntry, EgressHold, EgressManifest } from './egress.ts'
+// CAP-04 - the one fetch service. `FetchService` is reached by its construction in both
+// factories' bodies (`fabric-node.ts`, `browser-node.ts`); the two describe functions stay
+// module exports, off this barrel, because no production code outside the module calls them.
+export { DEFAULT_FETCH_TIMEOUT_MS, FetchService } from './fetch-service.ts'
+export type { AddressPin, AddressPinner, FetchPort, FetchRefusal, FetchScope, PinnedAddress } from './fetch-service.ts'
+// APP-02 (o2 #61) - the host-runtime protocol v1 and the node side of one runtime port. No
+// in-tree entry point constructs `HostRuntime`: it is library surface for an embedder, first
+// consumed by o2alexanderfedin/photo-compression#19, so it is an `OPEN_FINDINGS` row. The three
+// codec functions (`parseHostRuntimeRequest`, `encodeHostRuntimeReply`,
+// `describeHostRuntimeRefusal`) stay module exports, off this barrel (47-GAPS B16, 2026-11-22):
+// they parse requests and encode replies, which is the node side, and only `HostRuntime` calls
+// them. A provider does the opposite and has imported none of them.
+export { HOST_RUNTIME_MAX_IN_FLIGHT, HOST_RUNTIME_PROTOCOL_VERSION } from './host-runtime-protocol.ts'
+export type {
+  HostRuntimeOp,
+  HostRuntimeOutbound,
+  HostRuntimeParse,
+  HostRuntimePort,
+  HostRuntimeRefusal,
+  HostRuntimeRequest,
+} from './host-runtime-protocol.ts'
+export { HostRuntime, HostedRuntimes } from './host-runtime.ts'
+export type { HostRuntimeNode, HostRuntimeProvider } from './host-runtime.ts'
 export { takeSovereignHold, withholdingFrom } from './sovereign-egress.ts'
 export type { EgressDisposition, SovereignEgressOptions, SovereignCids } from './sovereign-egress.ts'
 export { sliceManifest, submitJobWithEgress } from './submit-with-egress.ts'
@@ -164,7 +191,8 @@ export type { Rendezvous, RendezvousOptions } from './rendezvous.ts'
 // `isFunnelCountry` and `isFunnelNetworkClass` because `@o2/cloudflare` reads two headers and
 // must check them against the ranges declared here rather than against a second copy. The four
 // remaining predicates stay module-private: `parseFunnelReport` uses them and nothing else
-// does.
+// does. AMENDED 2026-11-23 (47-GAPS B23): a fourth callable, `funnelRuntimeLabel`. The browser
+// tier's `FunnelReporter.hostedRuntime` calls it, so it has a caller outside the Worker.
 export {
   FUNNEL_CELL_BOUNDS,
   FUNNEL_CONNECTION_CLASSES,
@@ -175,11 +203,16 @@ export {
   FUNNEL_POPULATION,
   FUNNEL_QUESTIONS,
   FUNNEL_RECORD_CEILING_BYTES,
+  FUNNEL_RUNTIME_KEYS_MAX,
+  FUNNEL_RUNTIME_NAME_MAX_CHARS,
+  FUNNEL_RUNTIME_OVERFLOW_KEY,
+  FUNNEL_RUNTIME_VERSION_MAX_CHARS,
   FUNNEL_SCHEMA_DIGEST,
   FUNNEL_SCHEMA_FROZEN_AT,
   FUNNEL_STAGES,
   FUNNEL_UNKNOWN_COUNTRY,
   FUNNEL_WEBRTC_STAGES,
+  funnelRuntimeLabel,
   isFunnelCountry,
   isFunnelNetworkClass,
   MEASURED_STORAGE_WALL_BYTES,
@@ -193,6 +226,9 @@ export type {
   FunnelPopulation,
   FunnelQuestion,
   FunnelReport,
+  FunnelRuntimeLabel,
+  FunnelRuntimeReport,
   FunnelStage,
+  FunnelStageReport,
   FunnelTotals,
 } from './funnel-schema.ts'

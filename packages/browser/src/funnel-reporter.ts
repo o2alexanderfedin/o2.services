@@ -55,13 +55,14 @@
 // is already a dependency of this package and is already imported by `browser-node.ts`, and it
 // is what knows that the legacy `/wss` shorthand and the modern `/tls/ws` pair mean one thing.
 import { multiaddr } from '@multiformats/multiaddr'
-import { FUNNEL_STAGES } from '@o2/net'
+import { FUNNEL_STAGES, HostedRuntimes, funnelRuntimeLabel } from '@o2/net'
 import type {
   FunnelConnectionClass,
   FunnelNetworkClass,
   FunnelPopulation,
   FunnelReport,
   FunnelStage,
+  HostRuntimeProvider,
 } from '@o2/net'
 
 /**
@@ -147,6 +148,11 @@ export class FunnelReporter {
   readonly #sent = new Set<FunnelStage>()
   /** Reports composed before arming, held so their hour is the hour they happened. */
   readonly #held: FunnelReport[] = []
+  /**
+   * `name|version` pairs already reported this visit, after the cap. In memory only. At most
+   * {@link HostedRuntimes.LIMIT}, which is the number a node keeps at one time.
+   */
+  readonly #runtimesSent = new Set<string>()
   #armed: boolean
   #furthest: FunnelStage | null = null
   #terminalSent = false
@@ -258,6 +264,26 @@ export class FunnelReporter {
     })
   }
 
+  /**
+   * Record that this visit's node hosts a runtime — 47-GAPS B23, owner ruling 2026-11-23.
+   *
+   * Sends the runtime's own self-declared name and version, each cut to the funnel's cap by
+   * `funnelRuntimeLabel`, and nothing else about it. A value outside the label alphabet is
+   * refused there, and then nothing is sent. Each pair is sent once a visit. After
+   * {@link HostedRuntimes.LIMIT} pairs the visit sends no more, so the hold stays bounded.
+   *
+   * It goes through the same hold as a stage report, so consent gates it: before `arm()` it is
+   * held, and a visitor who never consents sends none.
+   */
+  hostedRuntime(provider: HostRuntimeProvider): boolean {
+    const label = funnelRuntimeLabel(provider)
+    if (label === null) return false
+    const pair = `${label.runtimeName}|${label.runtimeVersion}`
+    if (this.#runtimesSent.has(pair) || this.#runtimesSent.size >= HostedRuntimes.LIMIT) return false
+    this.#runtimesSent.add(pair)
+    return this.#offer({ kind: 'runtime', population: this.#population, ...label })
+  }
+
   #isFurther(stage: FunnelStage): boolean {
     if (this.#furthest === null) return true
     return FUNNEL_STAGES.indexOf(stage) > FUNNEL_STAGES.indexOf(this.#furthest)
@@ -271,7 +297,9 @@ export class FunnelReporter {
    * Send it, or hold it until this reporter is both armed and targeted.
    *
    * The hold is bounded by construction and needs no eviction: `enter` is once-per-stage and
-   * `stalled` is once-per-visit, so at most seven reports can ever be in it.
+   * `stalled` is once-per-visit, so at most seven reports can ever be in it. AMENDED
+   * 2026-11-23 (47-GAPS B23): `hostedRuntime` adds at most `HostedRuntimes.LIMIT` (16), so the
+   * bound is now 23.
    */
   #offer(report: FunnelReport): boolean {
     if (!this.#armed || this.#send === null) {

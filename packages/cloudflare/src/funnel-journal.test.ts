@@ -19,6 +19,10 @@ import {
   FUNNEL_CONNECTION_CLASSES,
   FUNNEL_NETWORK_CLASSES,
   FUNNEL_RECORD_CEILING_BYTES,
+  FUNNEL_RUNTIME_KEYS_MAX,
+  FUNNEL_RUNTIME_NAME_MAX_CHARS,
+  FUNNEL_RUNTIME_OVERFLOW_KEY,
+  FUNNEL_RUNTIME_VERSION_MAX_CHARS,
   FUNNEL_SCHEMA_DIGEST,
   FUNNEL_STAGES,
 } from '@o2/net'
@@ -230,7 +234,13 @@ describe('the encoded record stays inside the ceiling the schema derives', () =>
         }
       }
     }
-    return { ...totals, entered, stalledAt, byStageHour, webrtcAttempts, webrtcOutcomes }
+    // 47-GAPS B23: every capped pair at the longest key the caps admit, and the overflow cell.
+    const byRuntime: Record<string, number> = { [FUNNEL_RUNTIME_OVERFLOW_KEY]: 4_294_967_295 }
+    for (let index = 0; index < FUNNEL_RUNTIME_KEYS_MAX; index += 1) {
+      const name = String(index).padStart(FUNNEL_RUNTIME_NAME_MAX_CHARS, 'n')
+      byRuntime[`${name}|${'v'.repeat(FUNNEL_RUNTIME_VERSION_MAX_CHARS)}`] = 4_294_967_295
+    }
+    return { ...totals, entered, stalledAt, byStageHour, webrtcAttempts, webrtcOutcomes, byRuntime }
   }
 
   it('a saturated record is every cell the schema admits, and no more', () => {
@@ -240,10 +250,12 @@ describe('the encoded record stays inside the ceiling the schema derives', () =>
       Object.keys(record.stalledAt).length +
       Object.keys(record.byStageHour).length +
       Object.keys(record.webrtcAttempts).length +
-      Object.keys(record.webrtcOutcomes).length
-    // 13 676, the literal. The floor for the ceiling case below: a "saturated" record that was
-    // actually small would pass any ceiling at all.
-    expect(cells).toBe(13_676)
+      Object.keys(record.webrtcOutcomes).length +
+      Object.keys(record.byRuntime).length
+    // 13 741, the literal (13 676 until 2026-11-23; 47-GAPS B23 added 65 `byRuntime` cells).
+    // The floor for the ceiling case below: a "saturated" record that was actually small would
+    // pass any ceiling at all.
+    expect(cells).toBe(13_741)
     expect(FUNNEL_CELL_BOUNDS.reduce((total, bound) => total + bound.cells, 0)).toBe(cells)
   })
 
@@ -318,5 +330,68 @@ describe('one report moves one drop counter and no other', () => {
     )
     expect(after.webrtcOutcomes['DE|cellular|control-only']).toBe(1)
     expect(after.webrtcOutcomes['DE|cellular|relayed']).toBeUndefined()
+  })
+})
+
+/**
+ * 47-GAPS B23, owner ruling 2026-11-23: a hosted runtime is counted by its capped name and
+ * version, in a map of its own, and never crossed with a stage, an hour or a country.
+ */
+describe('a runtime report moves byRuntime and nothing else', () => {
+  const runtime = (runtimeName: string, runtimeVersion = '1') =>
+    ({ kind: 'runtime', population: 'opted-in-only', runtimeName, runtimeVersion }) as const
+
+  it('counts the pair, and moves no stage counter, hour cell or WebRTC cell', () => {
+    const after = accrueFunnelReport(emptyFunnelJournal('opted-in-only'), runtime('o2-reference'), DIMS)
+    expect(after.byRuntime).toEqual({ 'o2-reference|1': 1 })
+    for (const stage of FUNNEL_STAGES) {
+      expect(after.entered[stage]).toBe(0)
+      expect(after.stalledAt[stage]).toBe(0)
+    }
+    expect(after.byStageHour).toEqual({})
+    expect(after.webrtcAttempts).toEqual({})
+    expect(after.webrtcOutcomes).toEqual({})
+    // The edge's country is not stored beside it.
+    expect(JSON.stringify(after.byRuntime)).not.toContain('DE')
+  })
+
+  it('folds a new pair past the cap into the overflow cell, and never evicts', () => {
+    let totals = emptyFunnelJournal('opted-in-only')
+    for (let index = 0; index < FUNNEL_RUNTIME_KEYS_MAX; index += 1) {
+      totals = accrueFunnelReport(totals, runtime(`r${String(index)}`), DIMS)
+    }
+    expect(Object.keys(totals.byRuntime)).toHaveLength(64)
+    totals = accrueFunnelReport(totals, runtime('one-too-many'), DIMS)
+    totals = accrueFunnelReport(totals, runtime('r0'), DIMS)
+    expect(totals.byRuntime['one-too-many|1']).toBeUndefined()
+    expect(totals.byRuntime[FUNNEL_RUNTIME_OVERFLOW_KEY]).toBe(1)
+    // A pair already held still counts in its own cell.
+    expect(totals.byRuntime['r0|1']).toBe(2)
+    expect(Object.keys(totals.byRuntime)).toHaveLength(65)
+  })
+
+  it('reads a record banked before 2026-11-23, which has no byRuntime map, and banks onto it', async () => {
+    const storage = new FakeDurableObjectStorage()
+    const store = new DoDatastore(storage)
+    const { byRuntime: _absent, ...before } = moved()
+    await store.put(FUNNEL_JOURNAL_KEY, new TextEncoder().encode(JSON.stringify(before)))
+
+    const read = await readFunnelJournal(store, 'opted-in-only')
+    expect(read.byRuntime).toEqual({})
+    expect(read.entered).toEqual(before.entered)
+    const banked = accrueFunnelReport(read, runtime('o2-reference'), DIMS)
+    await writeFunnelJournal(store, banked, 'opted-in-only')
+    expect((await readFunnelJournal(new DoDatastore(storage), 'opted-in-only')).byRuntime).toEqual({
+      'o2-reference|1': 1,
+    })
+  })
+
+  it('refuses a lower byRuntime cell, as it refuses every other lower counter', async () => {
+    const store = new DoDatastore(new FakeDurableObjectStorage())
+    const once = accrueFunnelReport(emptyFunnelJournal('opted-in-only'), runtime('o2-reference'), DIMS)
+    await writeFunnelJournal(store, once, 'opted-in-only')
+    await expect(
+      writeFunnelJournal(store, { ...once, byRuntime: {} }, 'opted-in-only'),
+    ).rejects.toBeInstanceOf(FunnelJournalRollbackError)
   })
 })

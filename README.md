@@ -174,7 +174,7 @@ closing the milestone did not take it. No invitation has been sent to the tester
 cohort; that is unspent. See `.planning/milestones/v2.0-SHIPPED.md`.
 
 Requirements ledger, counted from `.planning/REQUIREMENTS.md`'s own checkboxes:
-**123 closed, 13 open.**
+**131 closed, 13 open.**
 
 v1.1 ("Wire What Was Built", shipped 2026-08-18 at 15 of 15 phases) was measured
 against how many of v1.0's capabilities were built but never called by a runnable
@@ -307,6 +307,28 @@ the combination.
 
 Select a project explicitly (`vitest run --project node`). A bare path filter fans
 out across all five and is far slower than it looks.
+
+**The `e2e` lane needs coturn (`turnserver`).** `turn-end-to-end` and
+`turn-fallback` start a loopback coturn and fail, not skip, when it is absent. Build
+it with one command, which installs nothing system-wide and needs no sudo:
+
+```bash
+bash scripts/build-coturn.sh
+```
+
+It downloads coturn 4.19.2, OpenSSL 4.1.0 and libevent 2.1.13-stable, checks each
+tarball against a pinned SHA-256 before it extracts it (a mismatch stops the script
+and names the file), and builds `turnserver` into `.cache/coturn`, which git
+ignores. Its temporary files stay under `.cache/` too (coturn's configure is edited
+off its hard-coded `/var/tmp`). A second run exits at once when the
+prefix already holds 4.19.2. The specs look in `.cache/coturn/bin` before `PATH`,
+so no `PATH` edit is needed; a host with `turnserver` already on `PATH` (for example
+from `brew install coturn`) keeps working without the script.
+
+The script needs `curl`, `make`, a C compiler, `perl` and **`pkg-config`**.
+Measured on macOS x86_64 on 2026-11-26: with no `pkg-config` on `PATH`, coturn's
+configure stops with `ERROR: pkg-config not found`, so the script checks for it
+first and refuses by name. Linux is unmeasured.
 
 Multi-node tests come in three shapes: in-process over a memory transport for
 determinism, real OS processes spawned via `spawn(process.execPath, …)` for

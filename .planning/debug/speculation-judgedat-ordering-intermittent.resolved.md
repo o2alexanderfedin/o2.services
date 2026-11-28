@@ -1,3 +1,10 @@
+---
+audit_acknowledged:
+  milestone: v2.1
+  at: 2026-11-27
+  status: unknown
+---
+
 # The judgement/dispatch ordering assertion compared two different clock sources
 
 **2026-09-14.** `packages/node/src/speculation-agents.node.test.ts` (CHURN-02, criterion 3) failed

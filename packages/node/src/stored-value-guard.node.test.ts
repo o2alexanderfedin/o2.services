@@ -709,14 +709,14 @@ const REGISTER: readonly StoreEntry[] = [
   {
     file: 'packages/core/src/job/submit.ts',
     media: [],
-    persists: 2,
+    persists: 3,
     named: 0,
     secretShaped: 0,
     holds: [
       {
         value: 'canonical-encoded shard descriptors and partial results',
         kind: 'not-a-secret',
-        why: 'job structure and outputs; the sovereign path additionally records their CIDs so egress can refuse them',
+        why: 'job structure and outputs; the sovereign path additionally records their CIDs so egress can refuse them. The third write (2026-11-21, 47-04 `62d44c1c`) stores a network-attested shard output so its resultCid resolves. It is the same kind of value, and it is never checkpointed',
       },
     ],
   },
@@ -833,6 +833,20 @@ const REGISTER: readonly StoreEntry[] = [
     ],
   },
   {
+    file: 'packages/net/src/host-runtime.ts',
+    media: [],
+    persists: 1,
+    named: 0,
+    secretShaped: 0,
+    holds: [
+      {
+        value: 'a block a host-runtime app put through its port',
+        kind: 'not-a-secret',
+        why: "APP-02 `block.put`: the app's own bytes, written into the node's content-addressed blockstore and bounded by the node message size",
+      },
+    ],
+  },
+  {
     file: 'packages/net/src/reduce-job.ts',
     media: [],
     persists: 1,
@@ -904,6 +918,20 @@ const REGISTER: readonly StoreEntry[] = [
         value: 'nothing \u2014 it reads the copy it is asked to check, from a path or from stdin',
         kind: 'not-a-secret',
         why: 'a reader, exactly as `commit-scope.ts` is: it is in the register because it reaches the medium and a reader must be able to see that it does not write. It is the send-time checker for recruitment copy that never enters the tree, so writing anything would be the defect',
+      },
+    ],
+  },
+  {
+    file: 'packages/node/src/browser-lane-peers.ts',
+    media: ['filesystem'],
+    persists: 0,
+    named: 0,
+    secretShaped: 0,
+    holds: [
+      {
+        value: 'nothing it writes itself — it makes and removes the temporary directory each browser-lane peer runs in',
+        kind: 'not-a-secret',
+        why: 'test support for 47-GAPS A4: `mkdtemp` and `rm` are its only filesystem calls, and what lands inside the directory is written by `FabricNode`, which this register already describes. Its importers are `vitest.config.ts` and one browser spec, never production',
       },
     ],
   },
@@ -1074,6 +1102,22 @@ const REGISTER: readonly StoreEntry[] = [
     ],
   },
   {
+    // 47-GAPS B24, 2026-11-23: `bin/agent.ts`'s user-key reader, moved here so `bin/seed.ts`
+    // enrols through the same one. It reads; it writes nothing.
+    file: 'packages/node/src/user-seed-file.ts',
+    media: ['filesystem'],
+    persists: 0,
+    named: 0,
+    secretShaped: 0,
+    holds: [
+      {
+        value: 'nothing — it reads the user key FILE an operator places, and hands the bytes to enrolment',
+        kind: 'not-a-secret',
+        why: 'a reader; in the register because it reaches the medium. The file it reads is a credential the operator places, not a value this module writes',
+      },
+    ],
+  },
+  {
     file: 'packages/node/src/sovereign-cids.ts',
     media: ['filesystem'],
     persists: 1,
@@ -1126,13 +1170,47 @@ const REGISTER: readonly StoreEntry[] = [
  * What it holds is numbers, plus one public key per row *in the key name*, and the register
  * entry states what that key is and is not. Closing condition, checkable: none — a provider that
  * throttles keeps a history, so this is a permanent member.
+ *
+ * **52 -> 53 on 2026-11-21 (Phase 47, 47-GAPS A4), a reader-shaped entry, and
+ * {@link PERSIST_SITE_CEILING} is unmoved at the same commit**, which is the pairing the 50 -> 51
+ * paragraph above accepts. `packages/node/src/browser-lane-peers.ts` starts real `FabricNode`s
+ * for the browser lane in a temporary directory of its own, so the walk finds it reaching the
+ * filesystem; its only calls are `mkdtemp` and `rm`, and it declares `persists: 0`. The full
+ * node lane named it, verbatim: *"+ packages/node/src/browser-lane-peers.ts media=[filesystem]
+ * persists=0 named=0 secret=0"*. Closing condition, checkable: none; it is test support.
+ *
+ * **53 -> 54 on 2026-11-22 (Phase 47, plan 47-14, APP-02), a store, and
+ * {@link PERSIST_SITE_CEILING} moves with it.** `packages/net/src/host-runtime.ts` answers a
+ * runtime's `block.put` with `node.blockstore.put`, so the walk finds one write site there. It
+ * writes into the node's existing content-addressed blockstore, and it holds the app's own bytes,
+ * not a secret. The full node lane named it, verbatim: *"+ packages/net/src/host-runtime.ts
+ * media=[] persists=1 named=0 secret=0"*. Closing condition, checkable: none; a host that offers
+ * `block.put` writes a block.
+ *
+ * **54 -> 55 on 2026-11-23 (Phase 47, 47-GAPS B24), a reader-shaped entry, and
+ * {@link PERSIST_SITE_CEILING} is unmoved at the same commit**, the pairing the 52 -> 53
+ * paragraph above accepts. `packages/node/src/user-seed-file.ts` is `bin/agent.ts`'s user-key
+ * reader, moved out so `bin/seed.ts` enrols through the same one (owner ruling: relays and seeds
+ * hold certificates). Its only call is `readFile`, and it declares `persists: 0`. The full node
+ * lane named it, verbatim: *"+ packages/node/src/user-seed-file.ts media=[filesystem]
+ * persists=0 named=0 secret=0"*. No new store arrived: the read was already in `bin/agent.ts`.
+ * Closing condition, checkable: none; both binaries read a user key.
  */
-const STORE_CEILING = 52
+const STORE_CEILING = 55
 // **73 -> 75 on 2026-09-09, and the two sites are the pair named in the block above.** Both are
 // in `hosted-enrolment.ts`'s `flush`: one `put` for the aggregate issuance row and one for the
 // asking user key's. They move together with `STORE_CEILING` because this is a store arriving
 // and not a reader — see that block for why a rate limit that forgets on eviction is not one.
-const PERSIST_SITE_CEILING = 75
+// **75 -> 76 on 2026-11-21 (Phase 47, plan 47-04 `62d44c1c`).** The site is
+// `packages/core/src/job/submit.ts`'s `blockstore.put` for a network-attested shard output.
+// Without it a `complete: true` job returned result CIDs that resolved to nothing. It is the
+// same kind of value as the file's two existing writes (partial results, not a secret) and is
+// never checkpointed. `STORE_CEILING` does not move, because no new store arrived: this is a
+// third write into the same requestor blockstore.
+// **76 -> 77 on 2026-11-22 (Phase 47, plan 47-14, APP-02).** The site is
+// `packages/net/src/host-runtime.ts`'s `node.blockstore.put` for a runtime's `block.put`; see the
+// 53 -> 54 paragraph on `STORE_CEILING`, which moves at the same commit.
+const PERSIST_SITE_CEILING = 77
 
 /** The register, rendered the same way the walk is, so one `toEqual` compares both. */
 function declared(): readonly string[] {

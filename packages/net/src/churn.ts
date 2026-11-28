@@ -117,6 +117,9 @@ export interface ShardWork {
  *
  * A rejected promise counts as `node`, because an exception escaping a transport is
  * what an unreachable peer looks like from here.
+ *
+ * A failed `exec` is `task` unless its outcome says `node`, read from the typed `failure`
+ * key and never from the reason text (47-GAPS B37, 47.2-04, 2026-11-26).
  */
 export type DispatchOutcome =
   | { readonly ok: true; readonly resultCid: string }
@@ -191,7 +194,10 @@ export function remoteDispatch(options: RemoteDispatchOptions): ShardDispatch {
       }
     }
     if (!response.outcome.ok) {
-      return { ok: false, kind: 'task', reason: response.outcome.reason }
+      // 47-GAPS B37, 47.2-04: the kind is read from the typed key and never from the reason.
+      // `'node'` is the executing node's own condition; absent or anything else stays `task`.
+      const kind = response.outcome.failure === 'node' ? 'node' : 'task'
+      return { ok: false, kind, reason: response.outcome.reason }
     }
 
     // Store the result so it is retrievable by CID like any other block — and so the

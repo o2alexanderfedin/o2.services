@@ -130,8 +130,32 @@ export interface Mutation {
    * and nothing below the `e2e` project can observe a template string. Without this
    * the script would run `--project node` over an `*.e2e.test.ts`, match no files,
    * and report a failure that has nothing to do with the mutation.
+   *
+   * **Widened 2026-11-22 (47-GAPS B8).** Phase 47.1 moved every spec that starts an agent
+   * into the `agents` lane (`AGENT_SPECS` in `vitest.config.ts`), and 21-08 moved `tools/**`
+   * into `aot`. Entries caught there still ran in `node`, matched no file, and read
+   * `wrong-signature` from `No test files found` (M27, M52 and M68 were seen doing so). An
+   * entry whose `caughtBy` spans two lanes names both, and the script passes one
+   * `--project` per lane. `mutation-guard.node.test.ts` holds each entry's lanes equal to
+   * the lanes of its `caughtBy` files.
    */
-  readonly project?: 'node' | 'e2e'
+  readonly project?: MutationLane | readonly MutationLane[]
+}
+
+/**
+ * A vitest project a `caughtBy` file can run in.
+ *
+ * **`browser` added 2026-11-22 (47-24, 47-GAPS B11(f)).** The script passes `--project browser`
+ * like any other lane, and that project runs each file on chromium, firefox and webkit, so one
+ * run reads all three engines. Until then a plant on `browser-node.ts` was read by hand and its
+ * readings kept in 47-GAPS.md (B10's AR1-AR4 browser counts, B12's NG1).
+ */
+export type MutationLane = 'node' | 'e2e' | 'agents' | 'aot' | 'browser'
+
+/** An entry's lanes as a list, with the `node` default applied. */
+export function lanesOf(entry: Pick<Mutation, 'project'>): readonly MutationLane[] {
+  const project = entry.project ?? 'node'
+  return typeof project === 'string' ? [project] : project
 }
 
 /**
@@ -233,12 +257,25 @@ export const MUTATIONS: readonly Mutation[] = [
       'is told, and the receiver logs the reason. The entry is here to keep that closed, ' +
       'not to commemorate that it once was not. Re-indented on 2026-07-30 when the ' +
       "accumulation budget's `try`/`finally` wrapped the loop; same line, two spaces " +
-      'deeper, and the find text was moved with it rather than dropped.',
+      'deeper, and the find text was moved with it rather than dropped. RE-SITED ' +
+      '2026-11-21 by Phase 47.1: the default dial now negotiates `/o2/rpc/2.0.0`, so the ' +
+      "old line is no longer on the default path (V1a guards it); this entry now plants " +
+      "into `readFramed`'s one `stream.abort(refusal)` line, shared by every oversized " +
+      'arm. Planted that day: the reset case went red with the signature below, and the ' +
+      'log case and the shipped-default case went red with it. SIGNATURE MOVED 2026-11-21 by ' +
+      '47.1-04, on the bumped family (`@libp2p/utils` 7.4.5): the reset case no longer sees ' +
+      'this plant. Its 1 MiB send against a 128 KiB cap is refused by the overflow arm, and ' +
+      'on 7.4.5 the library aborts the stream itself on a `StreamBufferError`, so the sender ' +
+      'is told with or without this line. The declared-length arm still needs it. Planted ' +
+      'that day by the mutation script: four cases went red and the reset case stayed green. ' +
+      'They were the shipped-default case, whose sender is no longer told (the signature ' +
+      'below), the log case (`expected false to be true`), the before-body refusal, and ' +
+      'trap 2. The key stays a rendered assertion, for the reason the original one was.',
     file: 'packages/libp2p/src/libp2p-transport.ts',
-    find: '        stream.abort(error)\n',
+    find: '        stream.abort(refusal)\n',
     replace: '',
     caughtBy: ['packages/node/src/transport-bounds.node.test.ts'],
-    signature: "expected 'resolved' not to be 'resolved'",
+    signature: "expected 'resolved' to be 'rejected'",
     signatureSource: 'rendered-at-runtime',
   },
   {
@@ -248,15 +285,19 @@ export const MUTATIONS: readonly Mutation[] = [
       'readable and stops it binding at any size a test ships, which is the shape a ' +
       '"temporarily raise this while I debug" edit leaves behind. It is deliberately not ' +
       'a deletion: a deleted `if` fails to compile-check as obviously wrong, while a ' +
-      'loosened one looks like a tuning decision.',
+      'loosened one looks like a tuning decision. RE-SITED 2026-11-21 by Phase 47.1: the ' +
+      'default dial now negotiates `/o2/rpc/2.0.0`, so the old `if` is no longer on the ' +
+      "default path (V1b guards it); this entry now multiplies `readFramed`'s " +
+      '`maxDataLength`. Planted that day, `admission.node.test.ts` stayed GREEN and is no ' +
+      'longer listed: at its 64 KiB cap the oversized block still overflows the read ' +
+      'buffer, which is also `InboundTooLarge`, so its count of 1 holds. What goes red is ' +
+      'the case that asserts the refusal names the declared length: the shipped-default ' +
+      'case (the title below) and the log case at a 256 KiB cap.',
     file: 'packages/libp2p/src/libp2p-transport.ts',
-    find: 'if (total > max) {',
-    replace: 'if (total > max * 100) {',
-    caughtBy: [
-      'packages/node/src/transport-bounds.node.test.ts',
-      'packages/node/src/admission.node.test.ts',
-    ],
-    signature: 'a node started with a small maxMessageBytes refuses a frame a default node accepts',
+    find: 'maxDataLength: max,',
+    replace: 'maxDataLength: max * 100,',
+    caughtBy: ['packages/node/src/transport-bounds.node.test.ts'],
+    signature: 'enforces the shipped default with no override anywhere',
     signatureSource: 'test-title',
   },
   {
@@ -267,12 +308,397 @@ export const MUTATIONS: readonly Mutation[] = [
       'and every message stays legal, so `refusedInbound` reads 0 while the accumulations ' +
       'add up — measured on 2026-07-30 at 65 MB retained against an 8 MiB budget for 32 ' +
       'streams, and the reproduction that opened this bug measured 263 MB at the shipped ' +
-      'cap. It is the one line, so deleting it is the honest mutation.',
+      'cap. It is the one line, so deleting it is the honest mutation. RE-SITED ' +
+      '2026-11-21 by Phase 47.1: the default dial now negotiates `/o2/rpc/2.0.0`, so the ' +
+      "old line is no longer on the default path (V1c guards it); this entry now deletes " +
+      "the charge in `readFramed`'s `message` listener. Planted that day: the case below " +
+      'and the budget-frees-up case went red, and the heap case read 54.9 / 58.5 / 56.9 MB ' +
+      'retained against its 40 MiB line.',
+    file: 'packages/libp2p/src/libp2p-transport.ts',
+    find: '      budget.charge(evt.data.byteLength)\n',
+    replace: '',
+    caughtBy: ['packages/node/src/transport-bounds.node.test.ts'],
+    signature: 'refuses accumulation past the budget while every single message stays in limit',
+    signatureSource: 'test-title',
+  },
+  {
+    id: 'V1a',
+    why:
+      "NET-16 / D-07: the old `/o2/rpc/1.0.0` reader's abort past the cap, which M3a " +
+      'guarded until Phase 47.1 re-sited it. Every default node still offers the old id ' +
+      'for an older build (the hosted node until its redeploy), so this line still runs. ' +
+      'Planted 2026-11-21: the old-id twin of the reset case went red, the sender ' +
+      'resolving instead of being told. Retires with the old id (D-08).',
+    file: 'packages/libp2p/src/libp2p-transport.ts',
+    find: '        stream.abort(error)\n',
+    replace: '',
+    caughtBy: ['packages/node/src/transport-bounds.node.test.ts'],
+    signature: 'resets an old-id stream past an overridden cap, so the sender is told',
+    signatureSource: 'test-title',
+  },
+  {
+    id: 'V1b',
+    why:
+      "NET-16 / D-07: the old `/o2/rpc/1.0.0` reader's cap, which M3b guarded until Phase " +
+      '47.1 re-sited it. Planted 2026-11-21 (multiplied by 100): the old-id shipped-default ' +
+      'case and the old-id reset case both went red, neither receiver counting a refusal. ' +
+      'Retires with the old id (D-08).',
+    file: 'packages/libp2p/src/libp2p-transport.ts',
+    find: 'if (total > max) {',
+    replace: 'if (total > max * 100) {',
+    caughtBy: ['packages/node/src/transport-bounds.node.test.ts'],
+    signature: 'refuses 8 MiB + 1 on the old id at the shipped default, delivering nothing',
+    signatureSource: 'test-title',
+  },
+  {
+    id: 'V1c',
+    why:
+      "NET-16 / D-07: the old `/o2/rpc/1.0.0` reader's per-peer budget charge, which M13 " +
+      'guarded until Phase 47.1 re-sited it. Planted 2026-11-21: the old-id accumulation ' +
+      'twin went red, no read refused over budget. Retires with the old id (D-08).',
     file: 'packages/libp2p/src/libp2p-transport.ts',
     find: '      budget.charge(flat.byteLength)\n',
     replace: '',
     caughtBy: ['packages/node/src/transport-bounds.node.test.ts'],
-    signature: 'refuses accumulation past the budget while every single message stays in limit',
+    signature: 'refuses old-id accumulation past the budget while every message stays in limit',
+    signatureSource: 'test-title',
+  },
+  {
+    id: 'NF1',
+    why:
+      'NET-16 / D-03: the count of framed messages refused as truncated. Without it the ' +
+      "relay's cut on `/o2/rpc/2.0.0` is still refused and never delivered, but nothing " +
+      'reads that it happened, which is the old id\'s silence in a new place. Planted ' +
+      '2026-11-21 (the handler line deleted): the 63 KiB and the 64 KiB relayed cases both ' +
+      'went red with "timed out waiting for a to refuse the cut echo as truncated". ' +
+      'Planted again the same day by 47.1-02: the five direct truncation cases in ' +
+      '`transport-bounds.node.test.ts` (short body, half prefix, empty stream, sender reset, ' +
+      'read deadline) all went red with `refusedTruncated` at 0.',
+    file: 'packages/libp2p/src/libp2p-transport.ts',
+    find: '            else if (cause instanceof InboundTruncated) transport.#refusedTruncated += 1\n',
+    replace: '',
+    caughtBy: ['packages/node/src/relayed-budget.node.test.ts', 'packages/node/src/transport-bounds.node.test.ts'],
+    signature: 'refuses the 63 KiB echo as truncated when the relay cuts it, and delivers nothing short',
+    signatureSource: 'test-title',
+  },
+  {
+    id: 'NF2',
+    why:
+      'NET-16 / D-02: the mapping of the library\'s oversized-declaration error to this ' +
+      "project's `InboundTooLarge`. The bound and its name are ours, not the library's. " +
+      'Planted 2026-11-21 by Phase 47.1 (the arm deleted, so the error falls through to the ' +
+      'truncation arm): the before-body case at a 256 KiB cap went red with the truncation ' +
+      'counter at 1 and `refusedInbound` at 0, which is the proof that the name comes from ' +
+      'the mapping. The log case and the shipped-default case went red too.',
+    file: 'packages/libp2p/src/libp2p-transport.ts',
+    find:
+      "      } else if (name === 'InvalidDataLengthError') {\n" +
+      '        refusal = new InboundTooLarge(\n' +
+      '          `inbound message from ${from} declares ${String(declared)} bytes, over the ${max}-byte bound — stream aborted`,\n' +
+      '        )\n',
+    replace: '',
+    caughtBy: ['packages/node/src/transport-bounds.node.test.ts'],
+    signature: 'refuses a declared length one over the bound before reading its body',
+    signatureSource: 'test-title',
+  },
+  {
+    id: 'NF3',
+    why:
+      'NET-16 / D-02: `maxDataLength` is what refuses a declared length after the prefix and ' +
+      'before the body. M3b loosens it; this deletes it, so the library default applies. ' +
+      'Planted 2026-11-21 by Phase 47.1: the before-body case went red with every counter at ' +
+      '0, because the reader waited for a body that was never sent. The log case and the ' +
+      'shipped-default case went red too.',
+    file: 'packages/libp2p/src/libp2p-transport.ts',
+    find: '        maxDataLength: max,\n',
+    replace: '',
+    caughtBy: ['packages/node/src/transport-bounds.node.test.ts'],
+    signature: 'refuses a declared length one over the bound before reading its body',
+    signatureSource: 'test-title',
+  },
+  {
+    id: 'NF4',
+    why:
+      'NET-16 / T-47.1-04: the read deadline on a framed read. Without the signal a peer that ' +
+      'opens a frame and never finishes it holds its share of the budget for as long as it ' +
+      'likes. Planted 2026-11-21 by Phase 47.1: only the deadline case went red, with ' +
+      '`refusedTruncated` still 0 after 5 s against a 1 s deadline.',
+    file: 'packages/libp2p/src/libp2p-transport.ts',
+    find: 'frame = await lp.read({ signal })',
+    replace: 'frame = await lp.read()',
+    caughtBy: ['packages/node/src/transport-bounds.node.test.ts'],
+    signature: 'refuses a frame not finished within the read deadline, as truncated',
+    signatureSource: 'test-title',
+  },
+  {
+    id: 'NF5',
+    why:
+      'NET-16 / D-06: the dial order, new id first, which is what makes two current nodes ' +
+      'speak the length-prefixed framing. With the old id first every pair would settle on ' +
+      'the stream-end framing and its silent relay cut, and every exchange would still ' +
+      'succeed. Planted 2026-11-21 by 47.1-02 (the two ids swapped): the tracer case read ' +
+      '`/o2/rpc/1.0.0` where it expects `/o2/rpc/2.0.0`; the log case and the shipped-default ' +
+      'case went red too, because the old reader names a reached length. The old-only ' +
+      'interop case stayed green, as it should.',
+    file: 'packages/libp2p/src/libp2p-transport.ts',
+    find: 'return [O2_RPC_PROTOCOL, O2_RPC_PROTOCOL_V1]',
+    replace: 'return [O2_RPC_PROTOCOL_V1, O2_RPC_PROTOCOL]',
+    caughtBy: ['packages/node/src/transport-bounds.node.test.ts'],
+    signature: 'a default pair negotiates /o2/rpc/2.0.0 and delivers a message byte-identical, refusing nothing',
+    signatureSource: 'test-title',
+  },
+  {
+    id: 'NF6',
+    why:
+      'NET-16 / D-06, T-47.1-07: the old id in a default node\'s list, which both registers ' +
+      'its handler and lets the node dial it. Without it a peer of an older build, the ' +
+      'deployed hosted node until its redeploy, can no longer talk to a current node. ' +
+      'Planted 2026-11-21 by 47.1-02 (the old id dropped): the interop case failed with ' +
+      '"Protocol selection failed - could not negotiate /o2/rpc/2.0.0"; the old-id cases ' +
+      'that V1a, V1b and V1c plant into went red with it.',
+    file: 'packages/libp2p/src/libp2p-transport.ts',
+    find: 'return [O2_RPC_PROTOCOL, O2_RPC_PROTOCOL_V1]',
+    replace: 'return [O2_RPC_PROTOCOL]',
+    caughtBy: ['packages/node/src/transport-bounds.node.test.ts'],
+    signature: 'a /o2/rpc/1.0.0-only peer and a default peer answer each other’s requests in both directions',
+    signatureSource: 'test-title',
+  },
+  {
+    id: 'NF7',
+    why:
+      'NET-16 / D-16, T-47.1-08: an app endpoint reads and writes length-prefixed frames on ' +
+      'its own id. Planted 2026-11-21 by 47.1-02 (the app id treated as a stream-end id): a ' +
+      'raw framed request on the app id went unserved and the case failed with "timed out ' +
+      'waiting for the raw framed request to be served". The first APP-01 case stayed green, ' +
+      'because two planted endpoints agree with each other: only a raw frame can see this.',
+    file: 'packages/libp2p/src/libp2p-transport.ts',
+    find: 'protocols.includes(O2_RPC_PROTOCOL_V1) ? O2_RPC_PROTOCOL_V1 : null',
+    replace:
+      'protocols.includes(O2_RPC_PROTOCOL_V1) ? O2_RPC_PROTOCOL_V1 : ' +
+      'protocols[0] === O2_RPC_PROTOCOL ? null : (protocols[0] ?? null)',
+    caughtBy: ['packages/node/src/app-endpoint.node.test.ts'],
+    signature: 'NET-16 — an app endpoint frames on its own id and registers no second one',
+    signatureSource: 'test-title',
+  },
+  {
+    id: 'NF8',
+    why:
+      'NET-16 / D-03: the declared length, not the bytes that arrived, decides where a frame ' +
+      'ends. A reader that takes the smaller of the two delivers a cut frame as if it were ' +
+      'whole, which is the old id\'s weakness on the new one. Planted 2026-11-21 by 47.1-02: ' +
+      'a valid request frame whose prefix declared ten bytes more than were sent was served, ' +
+      'and the app case read "expected 3 to be 2" on the handled count.',
+    file: 'packages/libp2p/src/libp2p-transport.ts',
+    find: 'const length = varint.decode(buf)',
+    replace: 'const length = Math.min(varint.decode(buf), arrived - buf.byteLength)',
+    caughtBy: ['packages/node/src/app-endpoint.node.test.ts'],
+    signature: 'NET-16 — an app endpoint frames on its own id and registers no second one',
+    signatureSource: 'test-title',
+  },
+  {
+    id: 'NF9',
+    why:
+      'NET-16 / D-19 trap 1 (47.1-RESEARCH Pitfall 1): `maxBufferSize` raised to the bound ' +
+      "plus its prefix. Without it the library's 4 194 304-byte read buffer applies, half " +
+      'the shipped 8 MiB bound, and a legal message above 4 MiB is refused. Planted ' +
+      '2026-11-21 by 47.1-03 (the property deleted): the 8 MiB case went red, refused by the ' +
+      "overflow arm (7.3.0's plain `Error`, `Read buffer overflow`), which logged " +
+      '"overflowed the 8388612-byte read buffer — stream aborted". RE-OBSERVED 2026-11-21 ' +
+      'by 47.1-04 on `@libp2p/utils` 7.4.5, where the 7.3.0 arm is gone and the overflow is ' +
+      'a `StreamBufferError`: the 8 MiB case went red with `expected StreamResetError: The ' +
+      'stream has been res… to be null`, and the trap 4 case went red with it.',
+    file: 'packages/libp2p/src/libp2p-transport.ts',
+    find: '        maxBufferSize: max + prefixMax,\n',
+    replace: '',
+    caughtBy: ['packages/node/src/transport-bounds.node.test.ts'],
+    signature: 'delivers exactly MAX_INBOUND_MESSAGE_BYTES at the shipped default',
+    signatureSource: 'test-title',
+  },
+  {
+    id: 'NF10',
+    why:
+      'NET-16 / D-19 trap 2 (47.1-RESEARCH Pitfall 2): the length guard in the ' +
+      '`lengthDecoder`. The varint decoder throws `RangeError` for an incomplete prefix and ' +
+      "for an endless one alike, and `lpStream` reads every `RangeError` as 'read another " +
+      "byte'. Planted 2026-11-21 by 47.1-03 (the guard deleted, the decode kept): 64 KiB of " +
+      '`0x80` was not refused within 2 s, and the case read `refusedInbound` 0 where it ' +
+      'expects 1.',
+    file: 'packages/libp2p/src/libp2p-transport.ts',
+    find:
+      '          if (buf.byteLength > prefixMax) {\n' +
+      '            throw new InboundTooLarge(\n' +
+      '              `inbound message from ${from} has a length prefix longer than the ${prefixMax} bytes a ${max}-byte bound needs — stream aborted`,\n' +
+      '            )\n' +
+      '          }\n',
+    replace: '',
+    caughtBy: ['packages/node/src/transport-bounds.node.test.ts'],
+    signature: 'refuses a length prefix longer than the bound can need',
+    signatureSource: 'test-title',
+  },
+  {
+    id: 'NF11',
+    why:
+      'NET-16 / D-19 trap 3 (47.1-RESEARCH Pitfall 3): our own budget abort, recorded in ' +
+      '`ours` and checked ahead of every other arm. Once this node aborts the stream, ' +
+      "`lp.read()` rejects with the library's end-of-stream error, not the reason. Planted " +
+      '2026-11-21 by 47.1-03 (arm 1 deleted): the accumulation case read `refusedOverBudget` ' +
+      '0 and `refusedTruncated` 10.',
+    file: 'packages/libp2p/src/libp2p-transport.ts',
+    find: '    } catch (cause) {\n      if (ours !== null) throw ours\n',
+    replace: '    } catch (cause) {\n',
+    caughtBy: ['packages/node/src/transport-bounds.node.test.ts'],
+    signature: 'counts an accumulation it aborted itself as over budget, never as truncated',
+    signatureSource: 'test-title',
+  },
+  {
+    id: 'NF12',
+    why:
+      'NET-16 / D-19 trap 4: a fresh options literal per framed read. `lpStream` writes ' +
+      '`maxLengthLength` into the object it is given, so a shared object would carry one ' +
+      "read's settings into the next, and a frozen one makes the library throw. Planted " +
+      '2026-11-21 by 47.1-03 (the literal wrapped in `Object.freeze`): every framed read was ' +
+      'refused, and the trap 4 case read `refusedTruncated` 3 on the default receiver and 1 on ' +
+      'the capped one. All six D-19 cases went red with it. The find spans the whole literal ' +
+      'because the plant changes both of its ends.',
+    file: 'packages/libp2p/src/libp2p-transport.ts',
+    find:
+      '      const lp = lpStream(stream, {\n' +
+      '        maxDataLength: max,\n' +
+      '        maxBufferSize: max + prefixMax,\n' +
+      '        lengthDecoder: (buf) => {\n' +
+      '          if (buf.byteLength > prefixMax) {\n' +
+      '            throw new InboundTooLarge(\n' +
+      '              `inbound message from ${from} has a length prefix longer than the ${prefixMax} bytes a ${max}-byte bound needs — stream aborted`,\n' +
+      '            )\n' +
+      '          }\n' +
+      '          const length = varint.decode(buf)\n' +
+      '          declared = length\n' +
+      '          return length\n' +
+      '        },\n' +
+      '      })\n',
+    replace:
+      '      const lp = lpStream(stream, Object.freeze({\n' +
+      '        maxDataLength: max,\n' +
+      '        maxBufferSize: max + prefixMax,\n' +
+      '        lengthDecoder: (buf) => {\n' +
+      '          if (buf.byteLength > prefixMax) {\n' +
+      '            throw new InboundTooLarge(\n' +
+      '              `inbound message from ${from} has a length prefix longer than the ${prefixMax} bytes a ${max}-byte bound needs — stream aborted`,\n' +
+      '            )\n' +
+      '          }\n' +
+      '          const length = varint.decode(buf)\n' +
+      '          declared = length\n' +
+      '          return length\n' +
+      '        },\n' +
+      '      }))\n',
+    caughtBy: ['packages/node/src/transport-bounds.node.test.ts'],
+    signature: 'reads each framed stream with an options object of its own, which lpStream writes into',
+    signatureSource: 'test-title',
+  },
+  {
+    id: 'NF13',
+    why:
+      'NET-16 / D-19 trap 5 (47.1-RESEARCH Pitfall 9): `closeRead()` right after the frame. ' +
+      'The reader returns at the declared length, and closing only the write side leaves the ' +
+      'read side open, so bytes the peer writes later land in a buffer whose budget was ' +
+      'released. Planted 2026-11-21 by 47.1-03 (the call deleted): the trap 5 case went red ' +
+      "on its observable, the receiver's own stream still reading `readable` 2 s after the " +
+      'frame was delivered. The trailing-bytes case stayed green, as it should: its bytes ' +
+      "arrive in the frame's own event.",
+    file: 'packages/libp2p/src/libp2p-transport.ts',
+    find: '      await stream.closeRead({ signal })\n',
+    replace: '',
+    caughtBy: ['packages/node/src/transport-bounds.node.test.ts'],
+    signature: 'closes its read side after the frame, so a peer cannot keep writing past a released budget',
+    signatureSource: 'test-title',
+  },
+  {
+    id: 'NF14',
+    why:
+      'NET-16 / D-05: one frame per direction. Bytes that arrived with the frame, after its ' +
+      'declared end, are refused by name and the frame is not delivered. Planted 2026-11-21 ' +
+      'by 47.1-03 (the check disabled): the frame was delivered and the case read ' +
+      '`refusedTrailing` 0 where it expects 1.',
+    file: 'packages/libp2p/src/libp2p-transport.ts',
+    find: '    if (extra > 0) {\n',
+    replace: '    if (false) {\n',
+    caughtBy: ['packages/node/src/transport-bounds.node.test.ts'],
+    signature: 'refuses a frame followed by more bytes on the same stream',
+    signatureSource: 'test-title',
+  },
+  {
+    id: 'NF15',
+    why:
+      '47.1-GAPS G1: the one exit of `send` that turns a stream event into an `Error`. ' +
+      "`AbstractStream.close()` and `lpStream`'s write both wait through `pEvent` with " +
+      "`rejectionEvents: ['close']`, so a stream that closes first rejects with the event, " +
+      'and an rpc failure read `[object Event]`. Planted 2026-11-21 by 47.1-03 (the ' +
+      'conversion replaced by a bare rethrow): both G1 cases went red, the first with ' +
+      '"expected Event { type: \'close\', … } to be Error: the receiver reset the stream".',
+    file: 'packages/libp2p/src/libp2p-transport.ts',
+    find: '      throw writeFailure(cause)\n',
+    replace: '      throw cause\n',
+    caughtBy: ['packages/node/src/transport-bounds.node.test.ts'],
+    signature: 'rejects with the error a close event carries, not with the event',
+    signatureSource: 'test-title',
+  },
+  {
+    id: 'NF16',
+    why:
+      "47.1-GAPS G2: `PeerVerifier`'s `#stopped` guard on `peer:connect`, kept by ruling as " +
+      'defence in depth after `main-event` 1.0.5 fixed `removeEventListener`. No real emitter ' +
+      'can show it any more, so the case hands the verifier one that keeps every listener. ' +
+      'Planted 2026-11-21 (the guard deleted from `#onConnect`): the unserved peer got a ' +
+      'verdict after stop, "expected { ok: false, failure: { …(3) }, …(1) } to be undefined".',
+    file: 'packages/libp2p/src/peer-verifier.ts',
+    find: 'kept by ruling. See {@link stop}.\n    if (this.#stopped) return\n',
+    replace: 'kept by ruling. See {@link stop}.\n',
+    caughtBy: ['packages/node/src/peer-verifier.node.test.ts'],
+    signature: 'ignores events after stop even when the emitter never removes a listener',
+    signatureSource: 'test-title',
+  },
+  {
+    id: 'NF17',
+    why:
+      "47.1-GAPS G2: the same guard on `peer:disconnect`. Planted 2026-11-21 (the guard " +
+      "deleted from `#onDisconnect`): a disconnect sent after stop dropped the served peer's " +
+      'verdict, "expected undefined to be true".',
+    file: 'packages/libp2p/src/peer-verifier.ts',
+    find: '  readonly #onDisconnect = (event: CustomEvent<PeerId>): void => {\n    if (this.#stopped) return\n',
+    replace: '  readonly #onDisconnect = (event: CustomEvent<PeerId>): void => {\n',
+    caughtBy: ['packages/node/src/peer-verifier.node.test.ts'],
+    signature: 'ignores events after stop even when the emitter never removes a listener',
+    signatureSource: 'test-title',
+  },
+  {
+    id: 'NF18',
+    why:
+      "47.1-GAPS G3(b): AOT-05's quiet pair needs one profile left at V8's default caching " +
+      'window. Re-sited 2026-11-21 on 125 x 500 with in-run ratio bounds. Planted the same day ' +
+      '(the timer-disabling flag passed to `quiet-default` as well): the uncached case read ' +
+      '"entry 57368 B / reading 476265 B: expected 0.12045394895698823 to be greater than 16", ' +
+      'and the pair case read "expected 0.8532644641113666 to be greater than 100".',
+    file: 'packages/node/src/code-cache.e2e.test.ts',
+    find: "  quietDefault = await launchProfile('quiet-default')\n",
+    replace: "  quietDefault = await launchProfile('quiet-default', DISABLE_QUIESCENCE_TIMER)\n",
+    caughtBy: ['packages/node/src/code-cache.e2e.test.ts'],
+    project: 'e2e',
+    signature: 'default quiescence window, reproducing the residual',
+    signatureSource: 'test-title',
+  },
+  {
+    id: 'NF19',
+    why:
+      '47.1-GAPS G3(b): the flag that makes the quiet pair a reading of one variable. A ' +
+      '`--js-flags` that were silently dropped would make both profiles agree. Planted ' +
+      '2026-11-21 (the flag removed from `quiet-disabled`): both read 72 B and the pair case ' +
+      'went red with "quiet-disabled 72 B / quiet-default 72 B: expected 1 to be greater than 100".',
+    file: 'packages/node/src/code-cache.e2e.test.ts',
+    find: "  quietDisabled = await launchProfile('quiet-disabled', DISABLE_QUIESCENCE_TIMER)\n",
+    replace: "  quietDisabled = await launchProfile('quiet-disabled')\n",
+    caughtBy: ['packages/node/src/code-cache.e2e.test.ts'],
+    project: 'e2e',
+    signature: 'caches that same shape once the quiescence timer is disabled — the governing variable',
     signatureSource: 'test-title',
   },
   {
@@ -769,6 +1195,7 @@ export const MUTATIONS: readonly Mutation[] = [
     caughtBy: ['packages/node/src/signed-artifact.node.test.ts'],
     signature: "expected 'agreed' to be 'insufficient'",
     signatureSource: 'rendered-at-runtime',
+    project: 'agents',
   },
   {
     id: 'M28',
@@ -1090,6 +1517,7 @@ export const MUTATIONS: readonly Mutation[] = [
     caughtBy: ['packages/node/src/quorum-agents.node.test.ts'],
     signature: "expected 'composed' to be 'not-composed'",
     signatureSource: 'rendered-at-runtime',
+    project: 'agents',
   },
   {
     id: 'M41',
@@ -1167,6 +1595,7 @@ export const MUTATIONS: readonly Mutation[] = [
     caughtBy: ['packages/node/src/quorum-agents.node.test.ts'],
     signature: "expected 'single-issuer' to be 'owner-domain'",
     signatureSource: 'rendered-at-runtime',
+    project: 'agents',
   },
   {
     id: 'M81',
@@ -1248,6 +1677,7 @@ export const MUTATIONS: readonly Mutation[] = [
     caughtBy: ['packages/node/src/quorum-agents.node.test.ts'],
     signature: "expected 'agreed' to be 'insufficient'",
     signatureSource: 'rendered-at-runtime',
+    project: 'agents',
   },
   {
     id: 'M44',
@@ -1267,6 +1697,7 @@ export const MUTATIONS: readonly Mutation[] = [
     caughtBy: ['packages/node/src/quorum-agents.node.test.ts'],
     signature: "expected 'insufficient' to be 'agreed'",
     signatureSource: 'rendered-at-runtime',
+    project: 'agents',
   },
   {
     id: 'M45',
@@ -1303,6 +1734,7 @@ export const MUTATIONS: readonly Mutation[] = [
     signature:
       'degrades to owner-domain on the default dial, is refused in the composer’s words on the strict one, and leaves a redundancy-1 job untouched by either',
     signatureSource: 'test-title',
+    project: 'agents',
   },
   {
     id: 'M46',
@@ -1397,6 +1829,7 @@ export const MUTATIONS: readonly Mutation[] = [
     signature:
       'VER-08/09/10 — a result signed in one process verifies in another > carries a real attestation from every replica, verifiable against the provider key alone',
     signatureSource: 'test-title',
+    project: 'agents',
   },
   {
     id: 'M51',
@@ -1409,8 +1842,11 @@ export const MUTATIONS: readonly Mutation[] = [
       'textual for the reason `M28` records: a census cannot tell a composed wrapper from a ' +
       'decorative one, so the check is that the call survives comment-stripping in this exact file.',
     file: 'packages/node/src/fabric-node.ts',
-    find: 'const signing = attestResults(executor, attestor)',
-    replace: 'const signing = executor',
+    // `find` re-cut 2026-11-23 (47-REVIEW WR-03): the executor is now wrapped by
+    // `refusesWhileStopping` inside the signing layer; the plant still drops the signing layer.
+    // Re-observed: EXIT=1, `Tests  1 failed | 28 passed (29)`, this title. Restored; `cmp` 0.
+    find: 'const signing = attestResults(refusesWhileStopping(executor, () => !lifecycle.stopping), attestor)',
+    replace: 'const signing = refusesWhileStopping(executor, () => !lifecycle.stopping)',
     caughtBy: ['packages/node/src/trust-anchors.node.test.ts'],
     signature: 'packages/node/src/fabric-node.ts composes attestResults',
     signatureSource: 'rendered-at-runtime',
@@ -1431,6 +1867,7 @@ export const MUTATIONS: readonly Mutation[] = [
     signature:
       'VER-08/09/10 — a result signed in one process verifies in another > carries a real attestation from every replica, verifiable against the provider key alone',
     signatureSource: 'test-title',
+    project: 'agents',
   },
   {
     id: 'M53',
@@ -1671,6 +2108,7 @@ export const MUTATIONS: readonly Mutation[] = [
     caughtBy: ['tools/aot/lift.node.test.ts'],
     signature: 'gives up on a wedged inspect in the time it was given, not in a hardcoded minute',
     signatureSource: 'test-title',
+    project: 'aot',
   },
   {
     id: 'M64',
@@ -1781,6 +2219,7 @@ export const MUTATIONS: readonly Mutation[] = [
     caughtBy: ['packages/node/src/relay-admission.node.test.ts'],
     signature: 'and none when told an issuer nobody holds',
     signatureSource: 'test-title',
+    project: 'agents',
   },
   {
     id: 'P1',
@@ -2490,9 +2929,24 @@ export const MUTATIONS: readonly Mutation[] = [
     file: 'packages/net/src/rpc.ts',
     find: '      if (entry === undefined) return // late or duplicate reply',
     replace: "      if (entry === undefined) throw new Error('late reply')",
-    caughtBy: ['packages/node/src/late-combine.node.test.ts'],
-    signature: "expected [ 'Error: late reply' ] to deeply equal []",
+    caughtBy: ['packages/node/src/late-combine.node.test.ts', 'packages/net/src/rpc.test.ts'],
+    // RE-READ 2026-11-22 (47-GAPS B8), the first run in the `agents` lane since 47.1 moved
+    // `late-combine.node.test.ts` there. The same case goes red on the same assertion, and
+    // the rendered array holds one late reply per late duplicate: two readings gave
+    // `[ 'Error: late reply', …(1) ]` and `[ 'Error: late reply', …(2) ]`. So the signature
+    // is the prefix every count renders, not the one-reply form.
+    //
+    // WIDENED 2026-11-22 (47-22, 47-GAPS B9(b)). R1 survived once at load ~23: both
+    // late-combine cases skipped on their host-starvation preconditions (`2 skipped`, exit 0).
+    // MR-04 skipped AFTER its late reply arrived, because its rejection reading was the last
+    // line of the case; that reading now runs before the timing skips. And `rpc.test.ts`
+    // gained a case with no process and no clock race (the request times out, then its reply
+    // is delivered), which renders `expected [ 'Error: late reply' ] to deeply equal []` on
+    // every run, observed by hand in the node lane and on all three browser engines. The
+    // browser lane is not in `project`: the reading taken through the script is node + agents.
+    signature: "expected [ 'Error: late reply'",
     signatureSource: 'rendered-at-runtime',
+    project: ['node', 'agents'],
   },
   {
     id: 'D1',
@@ -2622,6 +3076,7 @@ export const MUTATIONS: readonly Mutation[] = [
     // observed both requirement sentences in one diff; the pair is `B1`/`B2`'s shape.
     signature: 'the speculation multiplier is read from the job',
     signatureSource: 'test-title',
+    project: 'agents',
   },
   {
     id: 'X2',
@@ -2638,6 +3093,7 @@ export const MUTATIONS: readonly Mutation[] = [
     caughtBy: ['packages/node/src/speculation-agents.node.test.ts'],
     signature: 'the re-dispatch count is read from the job',
     signatureSource: 'test-title',
+    project: 'agents',
   },
   {
     id: 'O1',
@@ -2665,6 +3121,7 @@ export const MUTATIONS: readonly Mutation[] = [
     // across processes, at `expect(thin.covered).toBe(1)`.
     signature: 'refuses to count an owner who delivered one shard of four — the per-owner gate',
     signatureSource: 'test-title',
+    project: ['node', 'agents'],
   },
   {
     id: 'O2',
@@ -2704,10 +3161,19 @@ export const MUTATIONS: readonly Mutation[] = [
       'incomplete — including a pre-existing Phase 19 case, which means the tree already held an ' +
       'independent guard against this collapse.',
     file: 'packages/core/src/job/submit.ts',
-    find:
-      '      complete: shards.every(\n' +
-      "        (s) => s.verification.status === 'agreed' && !s.degraded && !s.disagreed,\n" +
-      '      ),',
+    // `find` updated by 47-04 (2026-11-20) to the edited expression, which now also counts a
+    // network-attested shard (CAP-05); `replace` and `signature` unchanged. Re-observed
+    // 2026-11-22 (47-21) on this `find`: EXIT=1, `Tests  10 failed | 114 passed (124)`; this
+    // case among them, `expected true to be false`, so the signature holds. The tenth is
+    // CAP-05's `ends insufficient with every attempt counted when every executor fails, and the
+    // job is not complete`. Restored by the surgical inverse; `cmp` exit 0; re-run 124 passed.
+    // `find` updated again 2026-11-23 (47-GAPS B18) to the expression that no longer admits a
+    // sovereign network-attested shard; `replace` and `signature` unchanged. See B18a.
+    // `find` updated again 2026-11-23 (47-REVIEW WR-04): the expression moved into the exported
+    // `jobCompleteOver`, and the call site is what this plant replaces. Re-observed on the new
+    // `find`: EXIT=1, `Tests  10 failed | 116 passed (126)`, this case among them, `expected
+    // true to be false`. Restored by the surgical inverse; `cmp` exit 0.
+    find: '      complete: jobCompleteOver(shards, spec.shards),',
     replace: "      complete: coverage === 'defines-no-owners' ? true : coverage.complete,",
     caughtBy: ['packages/core/src/job/submit.test.ts'],
     // Re-executed 2026-08-05: 8 failed, 89 passed — the three 20-08 recorded plus five
@@ -2775,6 +3241,7 @@ export const MUTATIONS: readonly Mutation[] = [
     // text, which is a string literal in the catching file, so this is the checkable arm.
     signature: 'this job reported the no-owners sentinel; it defines four sovereign shards across ',
     signatureSource: 'test-title',
+    project: 'agents',
   },
   {
     id: 'O7',
@@ -2798,6 +3265,7 @@ export const MUTATIONS: readonly Mutation[] = [
     // /covered: \d+\/\d+ owners/`, with the sentence below on every rung of the stdout.
     signature: 'covered: 0/0 owners — PARTIAL (no owners were expected)',
     signatureSource: 'test-title',
+    project: 'agents',
   },
   {
     id: 'K1',
@@ -2821,6 +3289,7 @@ export const MUTATIONS: readonly Mutation[] = [
     // `expected [ +0, 1, 2, 3, 4, 5, 6, 7 ] to deeply equal [ 4, 5, 6, 7 ]`.
     signature: 'resumes from a CID and dispatches ONLY the shards the checkpoint does not name',
     signatureSource: 'test-title',
+    project: ['node', 'agents'],
   },
   {
     id: 'K2',
@@ -2958,6 +3427,7 @@ export const MUTATIONS: readonly Mutation[] = [
     // by any of them, including one produced by load.
     signature: "expected 'block-missing' to be 'malformed'",
     signatureSource: 'rendered-at-runtime',
+    project: 'agents',
   },
   {
     id: 'J1',
@@ -3040,6 +3510,7 @@ export const MUTATIONS: readonly Mutation[] = [
     // stopped reading who was holding the certificate.
     signature: 'refuses a peer presenting a certificate issued to a different peer, and admits the peer that certificate names',
     signatureSource: 'test-title',
+    project: 'agents',
   },
   {
     id: 'M69',
@@ -3130,6 +3601,7 @@ export const MUTATIONS: readonly Mutation[] = [
     // both directions are covered and neither is the other's restatement.
     signature: 'a relay-capable peer is standing in this fabric with an OPEN posture and is not the control',
     signatureSource: 'test-title',
+    project: 'agents',
   },
   {
     id: 'G2',
@@ -3167,6 +3639,7 @@ export const MUTATIONS: readonly Mutation[] = [
     // truncated, and no statement about the gate. That is the difference this entry protects.
     signature: '(a) THE GATE ANSWERED ADMIT for',
     signatureSource: 'test-title',
+    project: 'agents',
   },
   {
     id: 'M72',
@@ -3193,6 +3666,7 @@ export const MUTATIONS: readonly Mutation[] = [
     // `cmp` against the pre-plant snapshot returned 0, sha256 back to 2826344a.
     signature: 'the origin published no enrollmentProvider',
     signatureSource: 'test-title',
+    project: ['node', 'e2e'],
   },
   {
     id: 'M73',
@@ -3249,6 +3723,7 @@ export const MUTATIONS: readonly Mutation[] = [
     // `cmp` exit 0.
     signature: 'What left this device:',
     signatureSource: 'test-title',
+    project: 'e2e',
   },
   {
     id: 'M75',
@@ -3611,6 +4086,7 @@ export const MUTATIONS: readonly Mutation[] = [
     // red. Restored by the surgical inverse; `cmp` exit 0.
     signature: "aggregates two owners\u2019 locally-computed partials into the sum of their row sizes",
     signatureSource: 'test-title',
+    project: 'agents',
   },
   {
     id: 'SB2',
@@ -3624,6 +4100,7 @@ export const MUTATIONS: readonly Mutation[] = [
     // red. Restored by the surgical inverse; `cmp` exit 0.
     signature: "aggregates two owners\u2019 locally-computed partials into the sum of their row sizes",
     signatureSource: 'test-title',
+    project: 'agents',
   },
   {
     id: 'SB3',
@@ -3637,6 +4114,7 @@ export const MUTATIONS: readonly Mutation[] = [
     // red. Restored by the surgical inverse; `cmp` exit 0.
     signature: "aggregates two owners\u2019 locally-computed partials into the sum of their row sizes",
     signatureSource: 'test-title',
+    project: 'agents',
   },
   {
     id: 'SB4',
@@ -3650,6 +4128,7 @@ export const MUTATIONS: readonly Mutation[] = [
     // red. Restored by the surgical inverse; `cmp` exit 0.
     signature: "aggregates two owners\u2019 locally-computed partials into the sum of their row sizes",
     signatureSource: 'test-title',
+    project: 'agents',
   },
   {
     id: 'XW1',
@@ -3764,6 +4243,243 @@ export const MUTATIONS: readonly Mutation[] = [
     signature: 'refuses a sovereign task whose module declares network reach, before inner.execute runs',
     signatureSource: 'test-title',
   },
+  // NR3-NR9 (47-20): the CAP-03 and CAP-02 guards. Before adding them, the ledger was searched
+  // for each site's text (`wantedHosts`, `delegation.hosts`, `intersectHostPatterns`,
+  // `label !== 'public'`, `refuseDeclaredReach`): no earlier entry planted any of these lines.
+  {
+    id: 'NR3',
+    why:
+      'CAP-03 (47-02). The wire codec must carry `wantedHosts`. A frame that drops it arrives as a ' +
+      'record that declares no host, so every request a granted module makes is refused as ' +
+      'undeclared; and a later, more relaxed parser would read the record as unscoped.',
+    file: 'packages/net/src/protocol.ts',
+    find: '    ...(record.wantedHosts === undefined ? {} : { wantedHosts: [...record.wantedHosts] }),',
+    replace: '    ...(record.wantedHosts === undefined || true ? {} : { wantedHosts: [...record.wantedHosts] }),',
+    caughtBy: ['packages/net/src/protocol.test.ts'],
+    // Observed 2026-11-22: EXIT=1, `Tests  2 failed | 39 passed (41)`. This case read
+    // `expected undefined to deeply equal [ 'api.example.com' ]`, and the malformed-list case
+    // (`refuses the WHOLE frame for a malformed host list ...`) read the same shape. Restored by
+    // the surgical inverse; `cmp` exit 0; re-run 41 passed.
+    signature: 'carries a DECLARED HOST LIST across the wire so it still verifies, and a swapped host is a forgery',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
+  {
+    id: 'NR4',
+    why:
+      'CAP-03 (47-02). The JSON line `encodeNameRecord` writes must carry `wantedHosts`. A file ' +
+      'that drops it decodes to a record whose payload no longer matches its signature, or, read ' +
+      'by a lenient reader, to a module that declares no host.',
+    file: 'packages/core/src/naming.ts',
+    find: '      ...(record.wantedHosts === undefined ? {} : { wantedHosts: [...record.wantedHosts] }),',
+    replace: '      ...(record.wantedHosts === undefined || true ? {} : { wantedHosts: [...record.wantedHosts] }),',
+    caughtBy: ['packages/core/src/naming.test.ts'],
+    // Observed 2026-11-22: EXIT=1, `Tests  1 failed | 47 passed (48)`,
+    // `expected undefined to deeply equal [ '*.cdn.example.com', …(1) ]`. Restored by the
+    // surgical inverse; `cmp` exit 0; re-run 48 passed.
+    signature: 'round-trips the list through the JSON line so it still verifies, and refuses every non-canonical rewrite whole',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
+  {
+    id: 'NR5',
+    why:
+      'CAP-03 (47-02). The declared hosts must be inside the signed payload. Leaving them out ' +
+      'means anyone holding a signed record can add, alter or strip a host and the record still ' +
+      'verifies, so the host list stops being the publisher\'s statement.',
+    file: 'packages/core/src/naming.ts',
+    find: '    ...(record.wantedHosts === undefined ? {} : { wantedHosts: [...new Set(record.wantedHosts)].sort() }),',
+    replace:
+      '    ...(record.wantedHosts === undefined || true ? {} : { wantedHosts: [...new Set(record.wantedHosts)].sort() }),',
+    caughtBy: ['packages/core/src/naming.test.ts'],
+    // Observed 2026-11-22: EXIT=1, `Tests  2 failed | 46 passed (48)`. This case read
+    // `expected true to be false`; `[47-GAPS A3] refuses, by name and without throwing, ...`
+    // read `expected 'bad-signature' to be 'ok'`. Restored by the surgical inverse; `cmp`
+    // exit 0; re-run 48 passed.
+    signature:
+      'refuses the signed set reordered as not canonical, and a host altered, added or stripped after signing as bad-signature',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
+  {
+    id: 'NR6',
+    why:
+      'CAP-02 (47-07). A reach link\'s `hosts` must be inside the signed payload. Leaving them out ' +
+      'lets any holder of a link widen the hosts it grants without breaking the signature, which ' +
+      'is the grant itself rewritten by its recipient.',
+    file: 'packages/core/src/capability.ts',
+    find: '    ...(delegation.hosts === undefined ? {} : { hosts: [...new Set(delegation.hosts)].sort() }),',
+    replace: '    ...(delegation.hosts === undefined || true ? {} : { hosts: [...new Set(delegation.hosts)].sort() }),',
+    caughtBy: ['packages/core/src/capability.test.ts'],
+    // Observed 2026-11-22: EXIT=1, `Tests  2 failed | 36 passed (38)`. This case read
+    // `expected 'host altered: ok' to be 'host altered: bad-signature'`; `[47-GAPS A9] refuses
+    // a malformed hosts, ...` read `expected 'bad-signature' to be 'ok'`. Restored by the
+    // surgical inverse; `cmp` exit 0; re-run 38 passed.
+    signature: 'refuses a link whose hosts or subject were altered, added or stripped after signing, as bad-signature',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
+  {
+    id: 'NR7',
+    why:
+      'CAP-02 (47-13), Pitfall 2. The granted set is the intersection of every link\'s hosts. ' +
+      'Taking the last link\'s hosts alone lets an onward link widen what the operator granted: ' +
+      'a fleet given `a` grants its node `a` and `b`.',
+    file: 'packages/core/src/executor/reach-grant.ts',
+    find: '    granted = granted === null ? link.hosts : intersectHostPatterns(granted, link.hosts)',
+    replace: '    granted = link.hosts',
+    caughtBy: ['packages/core/src/capability.test.ts'],
+    // Observed 2026-11-22: EXIT=1, `Tests  1 failed | 53 passed (54)` over capability.test.ts and
+    // network-reach-guard.test.ts; only capability.test.ts went red,
+    // `expected [ 'a.example.com', 'b.example.com' ] to deeply equal [ 'a.example.com' ]`.
+    // Restored by the surgical inverse; `cmp` exit 0; re-run 54 passed. The plan's first form
+    // (keep link 0's hosts, ignore onward links) SURVIVED both files, 54 passed: no case has an
+    // onward link narrow the hosts. Not entered; 47-GAPS row B17. (2026-11-22, 47-21: B17 closed;
+    // the narrowing case is in capability.test.ts and the link-0 plant is NR10.)
+    signature: 'an onward link cannot widen: operator -> fleet grants a, fleet -> node lists a and b, and only a is granted',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
+  {
+    id: 'NR8',
+    why:
+      'CAP-02 (47-13), Pitfall 5. A grant applies only to a task labelled public. Testing for ' +
+      'not-sovereign instead grants reach to a task with no label at all, and an absent label is ' +
+      'never public.',
+    file: 'packages/core/src/executor/reach-grant.ts',
+    find: "      if (task.label !== 'public') {",
+    replace: "      if (task.label === 'sovereign') {",
+    caughtBy: ['packages/core/src/executor/network-reach-guard.test.ts'],
+    // Observed 2026-11-22: EXIT=1, `Tests  1 failed | 15 passed (16)`. Only the unlabelled row
+    // of the not-public table went red, `expected 1 to be +0` (inner ran once); the sovereign
+    // row stayed green, as expected. The title is a template, so the signature is its rendered
+    // text. Restored by the surgical inverse; `cmp` exit 0; re-run 16 passed.
+    signature: 'refuses a declaring task labelled nothing as not-public, and inner never runs',
+    signatureSource: 'rendered-at-runtime',
+    project: 'node',
+  },
+  {
+    id: 'NR9',
+    why:
+      'CAP-02 (47-16). A node that runs unsigned artifacts has no verified record to decide a ' +
+      'grant from, so it refuses every declaring task by name. Passing `inner` straight through ' +
+      'on that branch leaves the guest to fail at instantiation with no reason the requestor or ' +
+      'the reach log can read.',
+    file: 'packages/node/src/fabric-node.ts',
+    find: 'refuseDeclaredReach(inner, {',
+    replace: '((i: Executor, _o: unknown): Executor => i)(inner, {',
+    caughtBy: ['packages/node/src/reach-fetch.node.test.ts'],
+    // Observed 2026-11-22: EXIT=1, `Tests  1 failed | 62 passed (63)`, real 27.08 s,
+    // `expected 'instantiation failed: WebAssembly.ins…' to be 'network reach refused on
+    // 12D3KooWNMUu…'`. The title is built from a row table, so the signature is its rendered
+    // text. Restored by the surgical inverse; `cmp` exit 0; re-run 63 passed.
+    signature: 'refuses a node that runs unsigned artifacts as reach-not-offered (unsigned-artifacts), by name',
+    signatureSource: 'rendered-at-runtime',
+    project: 'node',
+  },
+  {
+    id: 'NR10',
+    why:
+      'CAP-02 (47-13), 47-GAPS B17. The other direction of NR7. Keeping link 0\'s hosts and ' +
+      'ignoring every onward link lets a node reach a host its fleet chose not to pass on: the ' +
+      'operator grants the fleet `a` and `b`, the fleet grants the node `a`, and the node gets `b` too.',
+    file: 'packages/core/src/executor/reach-grant.ts',
+    // Same `find` as NR7, a different defect (M43/M44 precedent for two entries on one line).
+    find: '    granted = granted === null ? link.hosts : intersectHostPatterns(granted, link.hosts)',
+    replace: '    granted = granted === null ? link.hosts : granted',
+    caughtBy: ['packages/core/src/capability.test.ts'],
+    // Observed 2026-11-22 (47-21): EXIT=1, `Tests  1 failed | 54 passed (55)` over
+    // capability.test.ts and network-reach-guard.test.ts; only the B17 case went red,
+    // `expected [ 'a.example.com', 'b.example.com' ] to deeply equal [ 'a.example.com' ]`.
+    // Restored by the surgical inverse; `cmp` exit 0; re-run 55 passed. Before the B17 case
+    // existed this plant survived both files, 54 passed (47-20).
+    signature: 'an onward link narrows: operator -> fleet grants a and b, fleet -> node lists a, and b is refused',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
+  // RF1, RF4, RF5 and NA1 (47-21): the CAP-04 and CAP-05 guards. The plan named them NF1-NF5
+  // and NA1, but `NF1`-`NF19` already name Phase 47.1's framing entries, so the fetch entries
+  // are `RF<n>` with the plan's number kept. The plan's NF2 (the `isGranted` refusal) is FS2
+  // and its NF3 (the `admitOutbound` call) is FS3: same lines, already planted, no duplicate.
+  {
+    id: 'RF1',
+    why:
+      'CAP-04 (47-12). The fetch service fetches over HTTPS only. Without the scheme check a ' +
+      'plain-HTTP request leaves the node in the clear, and a granted host can be reached over a ' +
+      'downgraded scheme that anyone on the path can read and rewrite.',
+    file: 'packages/net/src/fetch-service.ts',
+    find: "    if (url.protocol !== 'https:') return",
+    replace: "    if (false as boolean && url.protocol !== 'https:') return",
+    caughtBy: ['packages/net/src/fetch-service.test.ts'],
+    // Observed 2026-11-22: EXIT=1, `Tests  2 failed | 30 passed (32)`. The http and the ftp
+    // rows of the refusal-arm table went red, `Error: expected a refusal, got
+    // {"kind":"response","response":{"status":200,...}}` (the recording port answered; it is
+    // a stub, nothing left the host). The title is a template, so the signature is the http
+    // row's rendered text. Restored by the surgical inverse; `cmp` exit 0; re-run 32 passed.
+    signature: 'refuses an http URL: the port is never called and the manifest gains nothing',
+    signatureSource: 'rendered-at-runtime',
+    project: 'node',
+  },
+  {
+    id: 'RF4',
+    why:
+      'CAP-04 (47-09), Pitfall 6a. Whether a run is complete is decided from the host\'s fetch ' +
+      'state, never from whether the sentinel escaped. A guest that catches the sentinel returns ' +
+      'normally with a fetch still pending, and deciding from how it ended reports its catch value ' +
+      'as the answer.',
+    file: 'packages/core/src/executor/wasm.ts',
+    find: '    if (fetching !== undefined) {',
+    replace: '    if (fetching !== undefined && failed !== null) {',
+    caughtBy: ['packages/core/src/executor/wasm.test.ts'],
+    // Observed 2026-11-22: EXIT=1, `Tests  2 failed | 62 passed (64)`. This case read
+    // `expected 7 not to be 7`; `ends the task on a session refusal with its reason, and never
+    // runs the guest again` read `expected true to be false`. Restored by the surgical inverse;
+    // `cmp` exit 0; re-run 64 passed.
+    signature: 'returns the logged response to a guest that swallows the sentinel, never its catch value',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
+  {
+    id: 'RF5',
+    why:
+      'CAP-04 (47-10), Pitfall 7. The deadline is armed once per task. Re-arming it on every ' +
+      'replay post lets a guest that fetches again and again outlive its bound, one fetch that ' +
+      'fits at a time. (M12, on the `setTimeout` in `execute`, makes the deadline inert; ' +
+      'this one adds a second arming in `#fetchFor`.)',
+    file: 'packages/core/src/executor/worker-executor.ts',
+    find: '        thread.post({ ...replaying.request, moduleBytes: NO_MODULE_BYTES, reuseModule: true, fetchLog: [...replaying.log] })',
+    replace:
+      '        clearTimeout(waiting.timer), ((waiting as { timer: unknown }).timer = setTimeout(() => this.#expire(id), this.#deadlineMs)), ' +
+      'thread.post({ ...replaying.request, moduleBytes: NO_MODULE_BYTES, reuseModule: true, fetchLog: [...replaying.log] })',
+    caughtBy: ['packages/core/src/executor/worker-executor.test.ts'],
+    // Observed 2026-11-22: EXIT=1, `Tests  1 failed | 23 passed (24)`, `expected { ok: true,
+    // output: { …(3) }, …(5) } to strictly equal { ok: false, …(1) }`. The plan named the
+    // slow-session case (`bounds the whole task by one deadline, armed once, ...`); it stayed
+    // green, because the re-arm happens after the one slow await. Restored by the surgical
+    // inverse; `cmp` exit 0; re-run 24 passed.
+    signature: 'keeps the one deadline across re-posts, so two fetches that each fit cannot outlive it together',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
+  {
+    id: 'NA1',
+    why:
+      'CAP-05 (47-04). A network-attested answer ends its shard. Falling through to the agreed ' +
+      'check re-places the shard, so a module that reaches the network runs again on another ' +
+      'executor: a second fetch, and an answer that can never agree because it is never compared.',
+    file: 'packages/core/src/job/submit.ts',
+    find: "          if (verification.status === 'network-attested') {",
+    replace: "          if (false as boolean && verification.status === 'network-attested') {",
+    caughtBy: ['packages/core/src/job/submit.test.ts'],
+    // Observed 2026-11-22: EXIT=1, `Tests  6 failed | 118 passed (124)`, real 3.86 s. This
+    // case read `expected 6 to be 2`; five more CAP-05 cases went red (re-placement,
+    // late answer, speculation, commit-reveal, checkpoint). Restored by the surgical inverse;
+    // `cmp` exit 0; re-run 124 passed.
+    signature:
+      'runs a declaring module on one executor per shard and returns network-attested, complete, beside a control that agrees at 3',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
   {
     id: 'KDF1',
     why:
@@ -3789,6 +4505,650 @@ export const MUTATIONS: readonly Mutation[] = [
       'defaults than at the cheap parameters, by a MEDIAN ratio taken inside one run',
     signatureSource: 'test-title',
   },
+  // ── CAP-04, plan 47-12, and 47-GAPS A15 (o2 #63) ──────────────────────────────────────
+  //
+  // Every entry below was planted on 2026-11-22 against the committed tree, alone, with the
+  // listed file run under `--project node`, and restored by the surgical inverse of the plant;
+  // `cmp` against a snapshot taken immediately before planting exited 0 each time.
+  {
+    id: 'RA1',
+    why:
+      'A15, the name-only check. With the public-only rule gone, a granted name whose DNS answer is ' +
+      '127.0.0.1, 10/8, 169.254/16, ::1 or fc00::/7 is connected to: the operator’s own loopback ' +
+      'and LAN services become reachable by whoever controls the name or the local resolver, ' +
+      'which is the defect o2 #63 names. Rules on names cannot close it; this line does.',
+    file: 'packages/node/src/reach-address.ts',
+    find: '      if (rule !== null) return { ok: false, address: answer.address, rule: `not publicly routable: ${rule}` }',
+    replace:
+      '      if (rule !== null && false) return { ok: false, address: answer.address, rule: `not publicly routable: ${rule}` }',
+    caughtBy: ['packages/node/src/reach-fetch.node.test.ts'],
+    // Observed: EXIT=1, `Tests  7 failed | 21 passed (28)` - the six per-address refusals and
+    // the refusal-recorded case, whose line read `fetch answered host=reach.o2.test ...`.
+    signature:
+      'records the refusal before egress: one operator line with the host, the address and the rule, and no manifest entry',
+    signatureSource: 'test-title',
+  },
+  {
+    id: 'RA2',
+    why:
+      'A15, the operator listing. A listed host may resolve only to what is listed. Without this ' +
+      'check a name that answers one listed address and one private address is allowed, so a listing ' +
+      'meant to open one intranet address opens every address the name can be made to resolve to.',
+    file: 'packages/node/src/reach-address.ts',
+    find: '        if (!allowed.some((list) => list.check(answer.address, family))) {',
+    replace: '        if (false as boolean && !allowed.some((list) => list.check(answer.address, family))) {',
+    caughtBy: ['packages/node/src/reach-fetch.node.test.ts'],
+    // Observed: EXIT=1, `Tests  1 failed | 27 passed (28)`.
+    signature: 'refuses when any one resolved address is outside the listing, even if another is inside it',
+    signatureSource: 'test-title',
+  },
+  {
+    id: 'RA3',
+    why:
+      'A15, rebinding. The check is worth nothing if the connect uses a second answer: a resolver that ' +
+      'answers a listed address first and a private one second walks straight past it. The pinner ' +
+      'returns the address it checked, from the one question it asked.',
+    file: 'packages/node/src/reach-address.ts',
+    find: '    const target: PinnedAddress = { address: first.address, family: isIP(first.address) === 6 ? 6 : 4 }',
+    replace:
+      '    const again = (await resolve(bare))[0] ?? first\n' +
+      '    const target: PinnedAddress = { address: again.address, family: isIP(again.address) === 6 ? 6 : 4 }',
+    caughtBy: ['packages/node/src/reach-fetch.node.test.ts'],
+    // Observed: EXIT=1, `Tests  1 failed | 27 passed (28)`. The harness port refuses any target
+    // but 127.0.0.1, so the second answer (127.0.0.2) got no socket while the case went red.
+    signature:
+      'a rebinding resolver cannot slip its second answer through: one question, and the socket goes to the first, checked answer',
+    signatureSource: 'test-title',
+  },
+  {
+    id: 'RA4',
+    why:
+      'A15, connect to what was checked. A port that connects by name hands the name back to the ' +
+      'system resolver at connect time, which is the check-then-resolve-again window rebinding needs. ' +
+      'The checked address is the socket host; the name is only the TLS server name.',
+    file: 'packages/node/src/reach-address.ts',
+    find: '          host: target.address,',
+    replace: '          host: url.hostname,',
+    caughtBy: ['packages/node/src/reach-fetch.node.test.ts'],
+    // Observed: EXIT=1, `Tests  6 failed | 22 passed (28)`, with `getaddrinfo ENOTFOUND
+    // reach.o2.test` on the production-port case: under the plant the system resolver was asked.
+    signature:
+      'the production port resolves nothing: it reaches a name no resolver knows, through the address it is given, and refuses a null target',
+    signatureSource: 'test-title',
+  },
+  {
+    id: 'FS1',
+    why:
+      'A15 at the service. Skipping the pinner passes a null target and no address check at all on ' +
+      'the Node tier, so the service would be back to checking names only, and an address refusal ' +
+      'could never reach the operator log with its audience split.',
+    file: 'packages/net/src/fetch-service.ts',
+    find: "    if (this.#pin !== 'browser-resolves-names') {",
+    replace: "    if (false as boolean && this.#pin !== 'browser-resolves-names') {",
+    caughtBy: ['packages/net/src/fetch-service.test.ts'],
+    // Observed: EXIT=1, `Tests  3 failed | 28 passed (31)`.
+    signature:
+      'asks the pinner once per request and hands the port the address it checked, so a second answer is never asked for',
+    signatureSource: 'test-title',
+  },
+  {
+    id: 'FS2',
+    why:
+      'CAP-04, the operator’s grant. Without the granted check a host the module declares is ' +
+      'fetched whether or not the operator granted it, so a module publisher alone decides what a ' +
+      'node reaches - the decision this phase gives to the operator.',
+    file: 'packages/net/src/fetch-service.ts',
+    find: "    if (!scope.isGranted(host)) return this.#refuse({ ...base, kind: 'host-not-granted' })",
+    replace: "    if (false) return this.#refuse({ ...base, kind: 'host-not-granted' })",
+    caughtBy: ['packages/net/src/fetch-service.test.ts'],
+    // Observed: EXIT=1, `Tests  2 failed | 29 passed (31)`.
+    signature: 'refuses a host the module declares and the operator did not grant, before the port and the manifest',
+    signatureSource: 'test-title',
+  },
+  {
+    id: 'FS3',
+    why:
+      'CAP-04, the one audit trail. A request that leaves without `admitOutbound` is neither scanned ' +
+      'for sovereign payloads nor in the manifest, which is the "complete by construction" claim ' +
+      'egress.ts makes about every exit.',
+    file: 'packages/net/src/fetch-service.ts',
+    find: '    const violation = this.#egress.admitOutbound(`https://${host}`, bytes)',
+    replace: '    const violation = null as string | null',
+    caughtBy: ['packages/node/src/reach-fetch.node.test.ts'],
+    // Observed: EXIT=1, `Tests  1 failed | 7 passed (8)` (planted at the Task 1 tree):
+    // `expected [] to deeply equal [ { …(2) } ]`.
+    signature: 'sends a granted request through the service over a real TLS socket, and the manifest records it',
+    signatureSource: 'test-title',
+  },
+  {
+    id: 'FR1',
+    why:
+      'CAP-04, who may offer reach. A node with no certificate cannot sign what it fetched, so a ' +
+      'network-attested result from it would name nobody. Dropping the certificate condition builds ' +
+      'the fetch service on an unenrolled node and lets it offer reach it cannot attest.',
+    file: 'packages/node/src/fabric-node.ts',
+    // `find` re-cut 2026-11-23 (47-REVIEW WR-01): a fourth condition now follows the certificate
+    // line. Re-observed on the new cut: EXIT=1, `Tests  2 failed | 62 passed (64)`, this title
+    // with `expected true to be false`, plus the unenrolled not-offered row. Restored; `cmp` 0.
+    find: '      certificate !== null &&\n      sovereignCids',
+    replace: '      true &&\n      sovereignCids',
+    caughtBy: ['packages/node/src/reach-fetch.node.test.ts'],
+    // Observed: EXIT=1, `Tests  1 failed | 27 passed (28)`, `expected true to be false`. First
+    // planted as the whole condition line; re-cut onto the certificate line alone because the
+    // opt-out literal may not appear in this file (`trust-anchors.node.test.ts`), and re-run.
+    signature: 'does not offer it on a node that holds no certificate',
+    signatureSource: 'test-title',
+  },
+  {
+    id: 'RA5',
+    why:
+      'A15, the production port honours its signal. Without the abort listener a silent server holds ' +
+      'the socket open after the task gave up on it, and the service learns of the timeout only from ' +
+      'its own race; the port is the Node default, so this is every Node-tier fetch.',
+    file: 'packages/node/src/reach-address.ts',
+    find: "      signal?.addEventListener('abort', onAbort, { once: true })",
+    replace: '      void onAbort',
+    caughtBy: ['packages/node/src/reach-fetch.node.test.ts'],
+    // Observed: EXIT=1, `Tests  1 failed | 32 passed (33)`, `the port did not settle within one
+    // event-loop turn of the abort: expected false to be true`.
+    signature: 'the production port settles within one event-loop turn of an abort',
+    signatureSource: 'test-title',
+  },
+  {
+    id: 'FR2',
+    why:
+      'A15, the factory wiring. RA1-RA4 plant the module; this plants the node. A factory that drops ' +
+      'the operator listing leaves every listed intranet host refused as non-public and every ' +
+      'malformed listing unreported, and nothing in the module itself can see it.',
+    file: 'packages/node/src/fabric-node.ts',
+    find: '              ...(reach.addresses === undefined ? {} : { addresses: reach.addresses }),',
+    replace: '              ...({} as { addresses?: Record<string, readonly string[]> }),',
+    caughtBy: ['packages/node/src/reach-fetch.node.test.ts'],
+    // Observed: EXIT=1, `Tests  1 failed | 32 passed (33)`: the start resolved instead of
+    // rejecting (printed as `PrettyFormatPluginError: $$typeof not set` over the node object).
+    signature: 'refuses to start with a malformed address listing, by name',
+    signatureSource: 'test-title',
+  },
+  {
+    id: 'FS4',
+    why:
+      'CAP-04, the timeout bounds the task whatever the port does. Without the race a port that ' +
+      'ignores `init.signal` holds a guest`s task until its deadline, and the timeout the service ' +
+      'promises is only as good as each tier`s port.',
+    file: 'packages/net/src/fetch-service.ts',
+    find: '      response = await untilAborted(this.#port(url.href, init, target), signal)',
+    replace: '      response = await this.#port(url.href, init, target)',
+    caughtBy: ['packages/net/src/fetch-service.test.ts'],
+    // Observed: EXIT=1, `Tests  1 failed | 31 passed (32)`, `Error: Test timed out in 5000ms.`
+    signature: 'a port that ignores the signal still cannot hold the task past its timeout',
+    signatureSource: 'test-title',
+  },
+  // ── AR1-AR3, 47-GAPS B10 (2026-11-22): an app endpoint is released, after its replies ──
+  //
+  // Each was planted and watched red at real nodes, restored by the surgical inverse and
+  // checked with `cmp`. The same plants on `browser-node.ts` and on `host-runtime.ts` were
+  // read in the browser lane too: AR1 9 of 21 red, AR2 3 of 21, AR3 3 of 21, AR4 3 of 21, AR5
+  // not run there, each count summed over chromium, firefox and webkit. That lane was not a
+  // `MutationLane` then, so those readings are recorded in 47-GAPS.md, row B10. AR4 and AR5 split
+  // AR1's two lines, because `Libp2pTransport.stop()` also unhandles the id.
+  //
+  // 2026-11-22 (47-24, 47-GAPS B11(f)): the browser lane is a `MutationLane` now, and AR1b,
+  // AR3b, AR4b and AR5b below plant the same lines on `browser-node.ts` through the script. AR5b
+  // is the browser reading B10 never took.
+  {
+    id: 'AR1',
+    why:
+      'B10, the id goes back to libp2p. A release that drains and closes but never deregisters ' +
+      'the protocol leaves the id handled by a stopped transport: a peer still negotiates it and ' +
+      'its message reaches nothing, and a reopen on the same id fails because libp2p already ' +
+      'holds a handler for it, so a second host runtime on the node cannot open the id at all.',
+    file: 'packages/node/src/fabric-node.ts',
+    find:
+      '        await this.libp2p.unhandle(protocol).catch(() => {})\n' +
+      '        await draining\n' +
+      '        rpc.close()\n' +
+      '        await entry.transport?.stop().catch(() => {})\n',
+    replace: '        await draining\n        rpc.close()\n',
+    caughtBy: ['packages/node/src/app-endpoint.node.test.ts', 'packages/node/src/host-runtime.node.test.ts'],
+    // Observed: EXIT=1, `Tests  4 failed | 14 passed (18)`, `AssertionError: expected [
+    // '/ipfs/id/1.0.0', …(8) ] to not include '/spic/rpc/1.0.0'` and `Error: timed out waiting
+    // for the id to be unhandled`; the second-host case read `expected { v: 1, id: 2, ok: false,
+    // …(2) } to match object { ok: true }`.
+    signature: 'after a release a peer dialing the id fails send-failed at once',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
+  {
+    id: 'AR2',
+    why:
+      'B10, a closed host gives its ids back. A close that refuses and settles everything but ' +
+      'skips the release keeps every app id the port opened held until the node stops, which is ' +
+      'the defect B10 reports: a second runtime on the node, or the same runtime reconnecting, ' +
+      'is refused already-open.',
+    file: 'packages/net/src/host-runtime.ts',
+    find: 'opened.map((protocol) => this.#node.releaseAppEndpoint(protocol).catch(() => {})),',
+    replace: 'opened.map(async () => {}),',
+    caughtBy: ['packages/node/src/host-runtime.node.test.ts'],
+    // Observed: EXIT=1, `Tests  2 failed | 5 passed (7)`, the close case `expected [
+    // '/ipfs/id/1.0.0', …(7) ] to not include '/spic/rpc/1.0.0'`, the second-host case
+    // `expected { v: 1, id: 2, ok: false, …(2) } to match object { ok: true }`.
+    signature: 'a second host on the same node opens the same app id after the first closes',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
+  {
+    id: 'AR3',
+    why:
+      'B10, replies in flight go out before the endpoint closes. Closing before the drain ' +
+      'resolves is the order 47-14 first wrote: the handler reply to a request taken before the ' +
+      'release is dropped by the closed endpoint, and the refusal the bound would send is dropped ' +
+      'too, so the remote peer learns nothing until its own 30 s timeout.',
+    file: 'packages/node/src/fabric-node.ts',
+    find: '        await draining\n        rpc.close()\n        await entry.transport',
+    replace: '        rpc.close()\n        await draining\n        await entry.transport',
+    caughtBy: ['packages/node/src/app-endpoint.node.test.ts'],
+    // Observed: EXIT=1, `Tests  1 failed | 17 passed (18)`, the case failed at 30150 ms with
+    // `RpcFailure: rpc to 12D3KooW... timed out after 30000ms`. The host-runtime close case
+    // stayed green under this plant: its reply leaves before the unhandle resolves, so this
+    // case alone carries the order.
+    signature: 'a release sends the reply to a request in flight',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
+  {
+    id: 'AR4',
+    why:
+      'B10, the app transport leaves the shared limits. A release that unhandles and closes but ' +
+      'never stops the transport looks complete, since the id is gone and a reopen works, yet ' +
+      'every release leaves one more attachment on the limits the fabric shares, so the last ' +
+      'transport to leave never clears the gates and the inbound backlog keyed on peer ids.',
+    file: 'packages/node/src/fabric-node.ts',
+    find: '        rpc.close()\n        await entry.transport?.stop().catch(() => {})\n',
+    replace: '        rpc.close()\n',
+    caughtBy: ['packages/node/src/app-endpoint.node.test.ts'],
+    // Observed: EXIT=1, `Tests  1 failed | 17 passed (18)`, `AssertionError: expected 3 to be 2
+    // // Object.is equality`. Green before the limits assertion was added (18 of 18).
+    signature: 'after a release a peer dialing the id fails send-failed at once',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
+  {
+    id: 'AR5',
+    why:
+      'B10, the id stops being offered before the drain waits. Without the explicit unhandle the ' +
+      'id is unhandled only when the transport stops, after the drain, so for the whole bound ' +
+      'new peers still negotiate an id that is going away, and a reply that was about to be sent ' +
+      'is answered with the refusal instead.',
+    file: 'packages/node/src/fabric-node.ts',
+    find: '        await this.libp2p.unhandle(protocol).catch(() => {})\n',
+    replace: '',
+    caughtBy: ['packages/node/src/app-endpoint.node.test.ts'],
+    // Observed: EXIT=1, `Tests  1 failed | 17 passed (18)`, `AssertionError: expected { Object
+    // (error) } to deeply equal { answered: 'slow' }`.
+    signature: 'answers one past its bound and one that arrives meanwhile by name',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
+  // ── SD1-SD3, 47-GAPS B11 (c) and (d) (2026-11-22, 47-24): `stop` drains app endpoints ──
+  //
+  // `stop` releases each app endpoint through `releaseAppEndpoint`, with a 1000 ms bound, and
+  // joins a release already running. SD1 and SD2 are planted on both factories: the node lane
+  // reads `fabric-node.ts`, the browser lane (`SD1b`, `SD2b`) reads `browser-node.ts`. Each was
+  // planted by hand first, watched red, restored by the surgical inverse and checked with `cmp`.
+  {
+    id: 'SD1',
+    why:
+      'B11(c), a stop lets the replies in flight out. Closing each app endpoint at once, as stop ' +
+      'did before, drops the reply to a request its handler is about to answer: the connection ' +
+      'goes with the node, and the remote peer learns nothing until its own 30 s timeout.',
+    file: 'packages/node/src/fabric-node.ts',
+    find: '        await this.releaseAppEndpoint(protocol, { drainWithinMs: APP_STOP_DRAIN_WITHIN_MS }).catch(() => {})\n',
+    replace: '        app.rpc.close()\n        await app.transport?.stop().catch(() => {})\n',
+    caughtBy: ['packages/node/src/app-endpoint.node.test.ts'],
+    // Observed: EXIT=1, `Tests  2 failed | 11 passed (13)`. The B11c case failed at 30162 ms:
+    // `expected RpcFailure: rpc to 12D3KooW... timed out after 30000ms to be null`, the old
+    // stop's cost measured. The B11d case read `expected [ 'stop', 'release' ] to deeply equal
+    // [ 'release', 'stop' ]`.
+    signature: 'stop sends the reply to an app request in flight',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
+  {
+    id: 'SD2',
+    why:
+      'B11(d), a stop joins a release already running. A stop that skips an endpoint whose release ' +
+      'has begun stops the fabric transport and libp2p under a drain that is still waiting, and ' +
+      'resolves before that release has: a caller that awaited stop still has a drain timer and a ' +
+      'live handler on a stopped node.',
+    file: 'packages/node/src/fabric-node.ts',
+    find: '        if (app.rpc === null) return\n',
+    replace: '        if (app.rpc === null || app.released !== null) return\n',
+    caughtBy: ['packages/node/src/app-endpoint.node.test.ts'],
+    // Observed: EXIT=1, `Tests  1 failed | 12 passed (13)`, `expected [ 'stop', 'release' ] to
+    // deeply equal [ 'release', 'stop' ]`.
+    signature: 'stop joins a release already running and resolves after it',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
+  {
+    id: 'SD3',
+    why:
+      'B11(d), an open that races stop. Without the check after the transport starts, an app ' +
+      'endpoint whose open was in flight when stop began is handed out on a node that is stopping, ' +
+      'with a transport nothing will stop.',
+    file: 'packages/node/src/fabric-node.ts',
+    find:
+      '      // 47-GAPS B11: `stop` began while the transport started. The catch below stops it.\n' +
+      '      if (this.#lifecycle.stopping) throw new Error(`the node is stopping, so no app endpoint opens on ${protocol}`)\n',
+    replace: '      // 47-GAPS B11: `stop` began while the transport started. The catch below stops it.\n',
+    caughtBy: ['packages/node/src/app-endpoint.node.test.ts'],
+    // `find` re-cut 2026-11-23 (47-REVIEW WR-03): `#stopping` became the shared lifecycle cell.
+    // Re-observed: EXIT=1, `Tests  1 failed | 15 passed (16)`, the B11d case. Restored; `cmp` 0.
+    // Observed: EXIT=1, `Tests  1 failed | 12 passed (13)`, `expected null to be an instance of
+    // Error`: the open resolved.
+    signature: 'an open during stop is refused, and a release after stop is a no-op',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
+  {
+    id: 'SD1b',
+    why: 'SD1 on the tab tier: `browser-node.ts` carries the same stop body.',
+    file: 'packages/browser/src/browser-node.ts',
+    find: '        await this.releaseAppEndpoint(protocol, { drainWithinMs: APP_STOP_DRAIN_WITHIN_MS }).catch(() => {})\n',
+    replace: '        app.rpc.close()\n        await app.transport?.stop().catch(() => {})\n',
+    caughtBy: ['packages/browser/src/app-endpoint.browser.test.ts'],
+    // Observed by hand: EXIT=1, `Tests  6 failed | 21 passed (27)`, the B11c and B11d cases on
+    // chromium, firefox and webkit; B11c at about 15 300 ms, the lane request's own timeout.
+    signature: 'stop sends the reply to an app request in flight',
+    signatureSource: 'test-title',
+    project: 'browser',
+  },
+  {
+    id: 'SD2b',
+    why: 'SD2 on the tab tier: `browser-node.ts` carries the same stop body.',
+    file: 'packages/browser/src/browser-node.ts',
+    find: '        if (app.rpc === null) return\n',
+    replace: '        if (app.rpc === null || app.released !== null) return\n',
+    caughtBy: ['packages/browser/src/app-endpoint.browser.test.ts'],
+    // Observed by hand: EXIT=1, `Tests  3 failed | 24 passed (27)`, the B11d case on each engine.
+    signature: 'stop joins a release already running and resolves after it',
+    signatureSource: 'test-title',
+    project: 'browser',
+  },
+  {
+    id: 'SD4',
+    why:
+      'B11(c), the fabric keeps answering while the app drain holds the stop. Closing the fabric ' +
+      'endpoint first, as stop did before the drain existed, drops every fabric request that ' +
+      'arrives during the drain, so a peer asking for records or an exec waits out its own 30 s ' +
+      'timeout for a node that is still up.',
+    file: 'packages/node/src/fabric-node.ts',
+    find: '  async stop(): Promise<void> {\n    // APP-01:',
+    replace: '  async stop(): Promise<void> {\n    this.rpc.close()\n    // APP-01:',
+    caughtBy: ['packages/node/src/app-endpoint.node.test.ts'],
+    // Observed (the tree before the fix was this plant): EXIT=1, `Tests  1 failed | 3 passed |
+    // 11 skipped (15)`, `47-GAPS B11 fabric request during the app drain: RpcFailure: rpc to
+    // 12D3KooW... timed out after 30000ms in 30001 ms`. After the fix: answered in 11 ms.
+    signature: '[B11c] the fabric keeps answering while stop drains an app endpoint',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
+  {
+    id: 'AR1b',
+    why: 'AR1 on the tab tier: `browser-node.ts` carries the same release body.',
+    file: 'packages/browser/src/browser-node.ts',
+    find:
+      '        await this.libp2p.unhandle(protocol).catch(() => {})\n' +
+      '        await draining\n' +
+      '        rpc.close()\n' +
+      '        await entry.transport?.stop().catch(() => {})\n',
+    replace: '        await draining\n        rpc.close()\n',
+    caughtBy: ['packages/browser/src/app-endpoint.browser.test.ts'],
+    // B10 read 9 of 21 by hand; this entry is the script's reading.
+    signature: '[B10] after a release a peer request fails send-failed, and the same id reopens and serves',
+    signatureSource: 'test-title',
+    project: 'browser',
+  },
+  {
+    id: 'AR3b',
+    why: 'AR3 on the tab tier: `browser-node.ts` carries the same release body.',
+    file: 'packages/browser/src/browser-node.ts',
+    find: '        await draining\n        rpc.close()\n        await entry.transport',
+    replace: '        rpc.close()\n        await draining\n        await entry.transport',
+    caughtBy: ['packages/browser/src/app-endpoint.browser.test.ts'],
+    // B10 read 3 of 21 by hand, `kind: 'timeout'` at 15 s.
+    signature: '[B10] a release sends the reply to a request in flight, and answers one past its bound by name',
+    signatureSource: 'test-title',
+    project: 'browser',
+  },
+  {
+    id: 'AR4b',
+    why: 'AR4 on the tab tier: `browser-node.ts` carries the same release body.',
+    file: 'packages/browser/src/browser-node.ts',
+    find: '        rpc.close()\n        await entry.transport?.stop().catch(() => {})\n',
+    replace: '        rpc.close()\n',
+    caughtBy: ['packages/browser/src/app-endpoint.browser.test.ts'],
+    // B10 read 3 of 21 by hand, `expected 2 to be 1`.
+    signature: '[B10] after a release a peer request fails send-failed, and the same id reopens and serves',
+    signatureSource: 'test-title',
+    project: 'browser',
+  },
+  {
+    id: 'AR5b',
+    why: 'AR5 on the tab tier, the reading B10 did not take: `browser-node.ts` carries the same release body.',
+    file: 'packages/browser/src/browser-node.ts',
+    find: '        await this.libp2p.unhandle(protocol).catch(() => {})\n',
+    replace: '',
+    caughtBy: ['packages/browser/src/app-endpoint.browser.test.ts'],
+    // Observed by hand (47-24): EXIT=1, `Tests  6 failed | 21 passed (27)`, the B10 drain case
+    // and the B11c stop case on chromium, firefox and webkit, `expected { answered: true, …(1) }
+    // to deeply equal { answered: true, reply: { bytes: 1 } }`: the in-flight reply became the
+    // refusal.
+    signature: '[B10] a release sends the reply to a request in flight, and answers one past its bound by name',
+    signatureSource: 'test-title',
+    project: 'browser',
+  },
+  // ── HC1 and AD1b (2026-11-22, 47-24): read over real tabs, in the e2e lane ──
+  {
+    id: 'HC1',
+    why:
+      'B11(e), a host that closes answers the app requests its runtime still owes at once. ' +
+      'Without that, the release drains them only at its bound: the remote peer reads the ' +
+      'release refusal after 5 s instead of the host close at once, and a peer with a shorter ' +
+      'timeout than the bound reads its own timeout.',
+    file: 'packages/net/src/host-runtime.ts',
+    find: "      waiting.reject(new Error('the host runtime closed'))\n",
+    replace: '',
+    caughtBy: ['packages/node/src/host-runtime.e2e.test.ts'],
+    // Observed by hand: EXIT=1, `Tests  1 failed | 2 passed (3)`, `expected { Object (reply) }
+    // to deeply equal { Object (reply) }`: tab B read `{ error: 'the app endpoint on
+    // /spic/rpc/1.0.0 was released' }` 5014 ms after the close began, the release 5010 ms.
+    signature: '[47-GAPS B11e] a host closed with requests in flight answers both by name in a real tab',
+    signatureSource: 'test-title',
+    project: 'e2e',
+  },
+  {
+    id: 'AD1b',
+    why:
+      '47-GAPS B13, closed by 47-24: AD1 on the tab tier. The serving index must publish ' +
+      '`network-reach` exactly when the tab built a fetch service; `false` there makes a tab that ' +
+      'offers reach answer a peer\'s records request with no feature, while the copy its publisher ' +
+      'put into the keyspace still carries it, so only a peer asking over RPC can see the defect.',
+    file: 'packages/browser/src/browser-node.ts',
+    find: '      withholdingFrom(egressDisposition),\n      fetchService !== null,',
+    replace: '      withholdingFrom(egressDisposition),\n      false && fetchService !== null,',
+    caughtBy: ['packages/node/src/host-runtime.e2e.test.ts'],
+    // Observed by hand: EXIT=1, `Tests  1 failed | 2 passed (3)`, the B13 case `expected { …(2) }
+    // to deeply equal { …(2) }`: the granting tab answered `features: []`.
+    signature: '[47-GAPS B13] a tab that offers reach answers records with network-reach',
+    signatureSource: 'test-title',
+    project: 'e2e',
+  },
+  {
+    id: 'NG1',
+    why:
+      '47-GAPS B12, closed by 47-17. The grant adapter\'s not-granted text must equal, byte for byte, ' +
+      'the text a requestor reads when the fetch service refuses a host the grant does not cover. ' +
+      'Building it bare again restores the old divergence: the kernel\'s `refused-by-node: ` prefix ' +
+      'alone would tell a requestor whether a grant exists for the module, which is the operator\'s ' +
+      'policy and belongs only in the reach log.',
+    file: 'packages/core/src/executor/network-reach-guard.ts',
+    find: '      return describeGuestFetchRefusal({',
+    replace: '      return (({ reason }: { kind: string; reason: string }) => reason)({',
+    caughtBy: ['packages/node/src/reach-fetch.node.test.ts'],
+    // Observed 2026-11-22: EXIT=1, `Tests  4 failed | 48 passed (52)`. The B12 case went red on
+    // `expect(decisionText).toBe(fetchText)`: `expected 'network reach not granted on 12D3KooW…'
+    // to be 'refused-by-node: network reach not gr…'`; the three decision-level rows (no
+    // delegation, expired, grants cover nothing) went red on their pins. Browser lane, by hand
+    // (no browser `MutationLane`, 47-GAPS B11(f)): `Tests  12 failed | 48 passed (60)`, the B12
+    // case and the same three rows on chromium, firefox and webkit. Restored by the surgical
+    // inverse; `cmp` exit 0 after each. (2026-11-22, 47-24: a `browser` lane exists now; NG1's
+    // browser reading above was taken before it and stays a hand reading.)
+    signature:
+      '[47-GAPS B12] gives the requestor one text for a decision-level and a fetch-level not-granted on the same node; the log tells them apart',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
+  {
+    id: 'AD1',
+    why:
+      'CAP-04 (47-17), what a peer reads over RPC. The serving index must publish `network-reach` ' +
+      'exactly when the node built a fetch service. Passing `false` there makes a node that offers ' +
+      'reach invisible to every requestor that asks for it, while its refusals say it offers it.',
+    file: 'packages/node/src/fabric-node.ts',
+    find: '      withholdingFrom(egressDisposition),\n      fetchService !== null,',
+    replace: '      withholdingFrom(egressDisposition),\n      false && fetchService !== null,',
+    caughtBy: ['packages/node/src/fabric-node.node.test.ts'],
+    // Observed 2026-11-22: EXIT=1, `Tests  1 failed | 18 skipped (19)`,
+    // `expected [] to strictly equal [ 'network-reach' ]` (the RPC reading). Restored by the
+    // surgical inverse; `cmp` exit 0.
+    signature: 'publishes network-reach only on the node with a fetch service, and discovery selects it by that feature',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
+  {
+    id: 'AD2',
+    why:
+      'CAP-04 (47-17), what the keyspace holds. The DHT publisher calls `recordsFrom` a second time, ' +
+      'so the RPC reading alone cannot see it: passing `false` there publishes a record into the ' +
+      'keyspace that disagrees with the one the node serves.',
+    file: 'packages/node/src/fabric-node.ts',
+    find: '              sovereignty.canExecuteSovereign,\n              fetchService !== null,',
+    replace: '              sovereignty.canExecuteSovereign,\n              false && fetchService !== null,',
+    caughtBy: ['packages/node/src/fabric-node.node.test.ts'],
+    // Observed 2026-11-22: EXIT=1, `Tests  1 failed | 18 skipped (19)`,
+    // `expected [ [], [], [] ] to strictly equal [ [ 'network-reach' ], [], [] ]` (the keyspace
+    // reading). Restored by the surgical inverse; `cmp` exit 0.
+    signature: 'publishes network-reach only on the node with a fetch service, and discovery selects it by that feature',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
+  {
+    id: 'RQ1',
+    why:
+      'CAP-04 (47-18). `requiredFeaturesFor` is what makes a declaring job ask for `network-reach`. ' +
+      'Inverting its test asks for the feature on plain records and never on declaring ones, so a ' +
+      'declaring module is offered to nodes that can only refuse it.',
+    file: 'packages/net/src/discover-candidates.ts',
+    find: '  return record?.wantsNetworkReach === true ? [NETWORK_REACH_FEATURE] : []',
+    replace: '  return record?.wantsNetworkReach === false ? [NETWORK_REACH_FEATURE] : []',
+    caughtBy: ['packages/net/src/discover-candidates.test.ts'],
+    // Observed 2026-11-22: EXIT=1, `Tests  2 failed | 9 passed (11)`,
+    // `expected [ 'peer-1', 'peer-0' ] to strictly equal [ 'peer-0' ]`. Restored by the
+    // surgical inverse; `cmp` exit 0.
+    signature: 'returns only the advertising node for a declaring record, and both for a plain one',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
+  {
+    id: 'RQ2',
+    why:
+      'CAP-04 (47-18). No shipped record declares reach, so dropping the argument at a caller is ' +
+      'invisible to every behavioural test; the source census is what notices it, per call site.',
+    file: 'packages/node/src/bin/agent.ts',
+    find: '        requiredFeatures: requiredFeaturesFor(PRIMES_RECORD),',
+    replace: '        requiredFeaturesX: requiredFeaturesFor(PRIMES_RECORD),',
+    caughtBy: ['packages/node/src/reach-feature-callers.node.test.ts'],
+    // Observed 2026-11-22: EXIT=1, `Tests  1 failed | 3 passed (4)`. Restored; `cmp` exit 0.
+    // The title is a template over the file; its literal tail is the checkable half.
+    signature: 'passes requiredFeatures: requiredFeaturesFor(...) in each query',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
+  {
+    id: 'RQ3',
+    why: 'CAP-04 (47-18). As RQ2, at the benchmark driver\'s call.',
+    file: 'packages/node/src/bin/bench.ts',
+    find: '          requiredFeatures: requiredFeaturesFor(moduleRecord),',
+    replace: '          requiredFeaturesX: requiredFeaturesFor(moduleRecord),',
+    caughtBy: ['packages/node/src/reach-feature-callers.node.test.ts'],
+    // Observed 2026-11-22: EXIT=1, `Tests  1 failed | 3 passed (4)`. Restored; `cmp` exit 0.
+    // The title is a template over the file; its literal tail is the checkable half.
+    signature: 'passes requiredFeatures: requiredFeaturesFor(...) in each query',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
+  {
+    id: 'RQ4',
+    why: 'CAP-04 (47-18). As RQ2, at the demo page\'s call, which serves a visitor\'s own record.',
+    file: 'packages/browser/demo/main.ts',
+    find: '        requiredFeatures: requiredFeaturesFor(record),',
+    replace: '        requiredFeaturesX: requiredFeaturesFor(record),',
+    caughtBy: ['packages/node/src/reach-feature-callers.node.test.ts'],
+    // Observed 2026-11-22: EXIT=1, `Tests  1 failed | 3 passed (4)`. Restored; `cmp` exit 0.
+    // The title is a template over the file; its literal tail is the checkable half.
+    signature: 'passes requiredFeatures: requiredFeaturesFor(...) in each query',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
+  {
+    id: 'RG1',
+    why:
+      'CAP-02/CAP-04 (47-18). The reach-grants file must parse each link with the wire\'s own ' +
+      '`parseDelegation`, or the file and an exec frame disagree about what a reach link is: a ' +
+      'link the wire refuses (an unsorted host list) would be admitted from the file.',
+    file: 'packages/net/src/protocol.ts',
+    find: '      const parsedLink = parseDelegation(value as CanonicalValue)',
+    replace: '      const parsedLink = value as Delegation | null',
+    caughtBy: ['packages/net/src/protocol.test.ts'],
+    // Observed 2026-11-22: EXIT=1, `Tests  2 failed | 39 passed (41)`,
+    // `expected 'hosts unsorted: file admitted' to be 'hosts unsorted: file refused'`.
+    // Restored; `cmp` exit 0.
+    signature: 'agrees with the wire about every link edit: refused in a frame exactly when refused in the file',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
+  {
+    id: 'RG2',
+    why:
+      'CAP-04 (47-18), o2 #63. The decoded grants must reach `FabricNode.start`. Dropping the spread ' +
+      'leaves `reachGrants: configured` on the start report while the node builds no fetch service.',
+    file: 'packages/node/src/bin/agent.ts',
+    find: '  ...(reachGrants === undefined ? {} : { reachGrants }),',
+    replace: '  ...(true ? {} : { reachGrants }),',
+    caughtBy: ['packages/node/src/agent-handshake.node.test.ts'],
+    // Observed 2026-11-22: EXIT=1, `Tests  1 failed | 2 passed | 4 skipped (7)`,
+    // `expected false to be true`. Restored; `cmp` exit 0.
+    signature: 'hands a valid file to the node: an enrolled agent with grants offers network reach, and without them does not',
+    signatureSource: 'test-title',
+    project: 'agents',
+  },
+  {
+    id: 'RG3',
+    why:
+      'CAP-04 (47-18), o2 #63. The node builds its address pinner only when it holds a certificate, ' +
+      'so the agent checks the listing before start. Without the check an unenrolled agent with a ' +
+      'malformed listing starts and says nothing.',
+    file: 'packages/node/src/bin/agent.ts',
+    find: '      createAddressPinner({ addresses: decoded.grants.addresses })',
+    replace: '      void createAddressPinner',
+    caughtBy: ['packages/node/src/agent-handshake.node.test.ts'],
+    // Observed 2026-11-22: EXIT=1, `Tests  1 failed | 2 passed | 4 skipped (7)`,
+    // `expected 'started' to match /exited early with 2/`. Restored; `cmp` exit 0.
+    signature: 'exits 2 naming --reach-grants and the first bad field for a malformed file',
+    signatureSource: 'test-title',
+    project: 'agents',
+  },
   // ── CL1, RETIRED 2026-08-24 ───────────────────────────────────────────────────────────
   //
   // It planted `export { Subject } from './cert-lifecycle.ts'` onto `@o2/core`'s barrel and was
@@ -3808,6 +5168,2382 @@ export const MUTATIONS: readonly Mutation[] = [
   // entry that vanishes on a refactor is exactly what the drift check exists to make
   // impossible — and a reader who finds the guard block it points at needs to know why no
   // entry names it any more.
+  // 2026-11-22 (47-19): APP-02's fetch op through the node's one fetch service. Each plant was taken
+  // by hand first, restored by its surgical inverse and checked with `cmp`.
+  {
+    id: 'AS1',
+    why: "APP-02 / CAP-04 (47-19). An app session is built only over a record the node's own resolver accepted. Skipping the acceptance decides a grant from an unverified record: a record no pinned anchor signed opens a session, and a rollback below a version a task already showed is accepted.",
+    file: 'packages/core/src/executor/reach-grant.ts',
+    find: "  if (!accepted.ok) return refuse('provenance'",
+    replace: "  if (accepted.ok === null) return refuse('provenance'",
+    caughtBy: ['packages/node/src/reach-fetch.node.test.ts'],
+    // Observed 2026-11-22: EXIT=1, `Tests  2 failed | 9 passed | 52 skipped (63)`, the provenance and rollback cases, `expected { ok: true, session: { …(1) } } to deeply equal { ok: false, …(2) }`. Restored by the surgical inverse; `cmp` exit 0.
+    signature: "opens no session for a record no pinned anchor signed: refused naming provenance, the log says why",
+    signatureSource: 'test-title',
+    project: 'node',
+  },
+  {
+    id: 'AS2',
+    why: "APP-02 (47-19). A record that declares no network reach has nothing to grant, and is refused by that name. Without the check it falls through to the grant, which refuses it as not-granted: the page reads the wrong reason and the log blames a chain.",
+    file: 'packages/core/src/executor/reach-grant.ts',
+    find: "  if (record.wantsNetworkReach !== true) {\n    return refuse('declares-no-reach'",
+    replace: "  if (record.wantsNetworkReach === null) {\n    return refuse('declares-no-reach'",
+    caughtBy: ['packages/node/src/reach-fetch.node.test.ts'],
+    // Observed 2026-11-22: EXIT=1, `Tests  1 failed | 10 passed | 52 skipped (63)`. Restored; `cmp` exit 0.
+    signature: "opens no session for a record that declares no network reach: refused naming that",
+    signatureSource: 'test-title',
+    project: 'node',
+  },
+  {
+    id: 'AS3',
+    why: "APP-02 (47-19). A session outlives a task, so the record's own expiry is re-read at every request. Without it an expired record keeps fetching until the grant expires.",
+    file: 'packages/core/src/executor/reach-grant.ts',
+    find: "        if (at >= record.expiresAt) return stepRefused",
+    replace: "        if (at < 0) return stepRefused",
+    caughtBy: ['packages/node/src/reach-fetch.node.test.ts'],
+    // Observed 2026-11-22: EXIT=1, `Tests  1 failed | 10 passed | 52 skipped (63)`, `a request reached the hermetic server: expected 5 to be 4`. Restored; `cmp` exit 0.
+    signature: "stops a session at its record expiry: the first fetch lands, the one after the record expired leaves nothing",
+    signatureSource: 'test-title',
+    project: 'node',
+  },
+  {
+    id: 'AS4',
+    why: "APP-02 (47-19). A held session must send nothing once its node has begun to stop. Without the per-request liveness read, page code holding a session sends HTTPS from a stopped node, recorded in a manifest nobody reads.",
+    file: 'packages/core/src/executor/reach-grant.ts',
+    find: "        if (!live()) return stepRefused",
+    replace: "        if (live() === null) return stepRefused",
+    caughtBy: ['packages/node/src/reach-fetch.node.test.ts'],
+    // Observed 2026-11-22: EXIT=1, `Tests  1 failed | 10 passed | 52 skipped (63)`, `expected { Object (kind, response) } to deeply equal { kind: 'refused', …(1) }`. Restored; `cmp` exit 0.
+    signature: "sends nothing for a session once its node has stopped, and opens none on a stopping node",
+    signatureSource: 'test-title',
+    project: 'node',
+  },
+  {
+    id: 'AS5',
+    why: "CAP-04 (47-19), success criterion 4: one FetchService per node. An app session whose fetcher is a second service over a second egress guard fetches fine and leaves no trace in the node's manifest: the second fetch path the plan prohibits.",
+    file: 'packages/node/src/fabric-node.ts',
+    find: "        offer: reachOffer,\n        nodeKey: audience,\n        log: writeReach,",
+    replace: "        offer: reachOffer.offered && reach !== undefined ? { ...reachOffer, fetcher: ((second: FetchService) => (r: Parameters<FetchService['fetch']>[0], sc: Parameters<FetchService['fetch']>[1]) => second.fetch(r, sc))(new FetchService({ egress: new EgressGuard(transport, sovereignty.ownerId), port: reach.port ?? createPinnedHttpsPort(), pin: createAddressPinner({ ...(reach.addresses === undefined ? {} : { addresses: reach.addresses }), ...(reach.resolve === undefined ? {} : { resolve: reach.resolve }) }), now: () => Date.now(), logLimit: REACH_LOG_LIMIT })) } : reachOffer,\n        nodeKey: audience,\n        log: writeReach,",
+    caughtBy: ['packages/node/src/reach-fetch.node.test.ts'],
+    // Observed 2026-11-22: EXIT=1, `Tests  2 failed | 9 passed | 52 skipped (63)`, `expected FetchService{} to be FetchService{}` (two instances) and `expected 1 to be 2` (the reach log saw one host-not-granted line). Restored; `cmp` exit 0.
+    signature: "serves a guest fetch and a runtime fetch through the one FetchService the node built, both in its one manifest",
+    signatureSource: 'test-title',
+    project: 'node',
+  },
+  {
+    id: 'AS6',
+    why: "APP-02 (47-19), T-47-46. A runtime never chooses its label: the codec refuses any field the fetch op does not define. Admitting `label` lets a runtime message carry one.",
+    file: 'packages/net/src/host-runtime-protocol.ts',
+    find: "  fetch: ['request'],",
+    replace: "  fetch: ['request', 'label'],",
+    caughtBy: ['packages/node/src/reach-fetch.node.test.ts', 'packages/net/src/host-runtime-protocol.test.ts'],
+    // Observed 2026-11-22: node lane EXIT=1 on each file: reach-fetch `Tests  1 failed | 10 passed | 52 skipped (63)`, the codec spec `Tests  1 failed | 23 passed (24)`. Restored; `cmp` exit 0.
+    signature: "refuses a runtime fetch that carries a label as malformed, at the codec, and sends nothing",
+    signatureSource: 'test-title',
+    project: 'node',
+  },
+  {
+    id: 'AS7',
+    why: "APP-02 (47-19). Without a session page code attached, a runtime's fetch is refused as not granted. Answering it ok instead tells a runtime its request was served.",
+    file: 'packages/net/src/host-runtime.ts',
+    find: "        if (session === undefined) {\n          return { ok: false, refusal: 'refused-by-node'",
+    replace: "        if (session === undefined) {\n          return { ok: true, fields: {} }\n          return { ok: false, refusal: 'refused-by-node'",
+    caughtBy: ['packages/node/src/reach-fetch.node.test.ts'],
+    // Observed 2026-11-22: EXIT=1, `Tests  1 failed | 10 passed | 52 skipped (63)`, `expected { v: 1, id: 1, ok: true } to deeply equal { v: 1, id: 1, ok: false, …(2) }`. Restored; `cmp` exit 0.
+    signature: "refuses every fetch of a runtime whose page attached no record, in the one not-granted text",
+    signatureSource: 'test-title',
+    project: 'node',
+  },
+  {
+    id: 'AS8',
+    why: "CAP-04 / 47-GAPS B12 (47-19). A runtime refused for a host reads byte for byte the text a guest's task outcome carries for it. A host-runtime sentence of its own in front of the detail makes the two texts differ.",
+    file: 'packages/net/src/host-runtime-protocol.ts',
+    find: "      return 'refused-by-node'\n",
+    replace: "      return 'the node refused this fetch'\n",
+    caughtBy: ['packages/node/src/reach-fetch.node.test.ts'],
+    // Observed 2026-11-22: EXIT=1, `Tests  3 failed | 8 passed | 52 skipped (63)`, `expected 'the node refused this fetch: network …' to be 'refused-by-node: network reach not gr…'`. Restored; `cmp` exit 0.
+    signature: "refuses a runtime fetch to a declared but ungranted host with the text a guest gets for it, before anything leaves",
+    signatureSource: 'test-title',
+    project: 'node',
+  },
+  {
+    id: 'AS5b',
+    why: "AS5's tab half, read the other way: a tab whose app session is not given the tab's offer never fetches for an app at all.",
+    file: 'packages/browser/src/browser-node.ts',
+    find: "        offer: reachOffer,\n        nodeKey: audience,\n        log: writeReach,",
+    replace: "        offer: { offered: false, why: 'no-reach-grants' },\n        nodeKey: audience,\n        log: writeReach,",
+    caughtBy: ['packages/browser/src/host-runtime.browser.test.ts'],
+    // Observed by hand 2026-11-22: EXIT=1, `Tests  3 failed | 9 passed (12)`, the fetch case on chromium, firefox and webkit, `reach-not-offered: network reach refused on <peer>`. Restored; `cmp` exit 0.
+    signature: "fetches through the session page code opened from the app record: the port records one request and the manifest has it",
+    signatureSource: 'test-title',
+    project: 'browser',
+  },
+  {
+    id: 'AS4b',
+    why: "AS4 on the tab tier: `BrowserNode.openReachSession` reads the tab's own stopping flag.",
+    file: 'packages/browser/src/browser-node.ts',
+    // `find` re-cut 2026-11-23 (47-REVIEW WR-03): `#stopping` became the shared lifecycle cell.
+    // Re-observed: EXIT=1, `Tests  3 failed`, this title once per engine. Restored; `cmp` 0.
+    find: "      live: () => !this.#lifecycle.stopping,",
+    replace: "      live: () => true,",
+    caughtBy: ['packages/browser/src/host-runtime.browser.test.ts'],
+    // Observed by hand 2026-11-22: EXIT=1, `Tests  3 failed | 12 passed (15)`, the stop case on each engine. Restored; `cmp` exit 0.
+    signature: "sends nothing for a session once the tab has stopped, and opens none on a stopping tab",
+    signatureSource: 'test-title',
+    project: 'browser',
+  },
+  {
+    id: 'AS1b',
+    why: "AS1 on the tab tier, at the wiring: `BrowserNode.openReachSession` accepts an app record through the tab's own resolver. An accept that always succeeds decides a tab's grant from an unverified (or expired) record.",
+    file: 'packages/browser/src/browser-node.ts',
+    find: "        accept: (record, now) => resolver.accept(record, now),",
+    replace: "        accept: (record) => ({ ok: true, cid: record.cid }),",
+    caughtBy: ['packages/browser/src/host-runtime.browser.test.ts'],
+    // Observed by hand 2026-11-22: EXIT=1, `Tests  3 failed | 15 passed (18)`, the refusal case on each engine, `expected { ok: true, session: { …(1) } } to deeply equal { ok: false, …(2) }`. Restored; `cmp` exit 0.
+    signature: "opens no session for a record the tab must refuse: provenance, no declared reach, no covering chain, and an expired record",
+    signatureSource: 'test-title',
+    project: 'browser',
+  },
+  // ── 47-22: APP-01 (o2 #60) and APP-02 (o2 #61) guards ─────────────────────────────────
+  //
+  // Each plant below was made by hand first on 2026-11-22: a snapshot copy, one exact-once
+  // substitution, the named spec run, EXIT read on the next line, then the substitution swapped
+  // back and `cmp` against the snapshot (exit 0 every time). Before adding them, the ledger was
+  // searched for `openAppEndpoint`, `AppProtocolRefusedError`, `admitsInbound`, `egress.tap`,
+  // `'/o2/'`, `HOST_RUNTIME_PROTOCOL_VERSION` and the StackBlitz family: no entry plants any of
+  // these lines (AR*, SD* and HC1 plant the release, stop and close paths of the same feature).
+  // AE2 and AE5 share a `find`, and so do AE1 and AE5b (the NR7/NR10 precedent).
+  {
+    id: 'AE1',
+    why:
+      "o2 #60's own named plant, on a BrowserNode: make `openAppEndpoint` hand back the node's " +
+      "fabric `rpc`. An app that then calls `serve` on it replaces the fabric's handler, so the tab " +
+      'silently stops serving exec, block fetch and enrolment to every peer, and nothing in the app ' +
+      'can tell. The e2e case dispatches a real fabric exec from a second tab after the app endpoint ' +
+      'is open, and reads its reply.',
+    file: 'packages/browser/src/browser-node.ts',
+    find: '      const rpc = new RpcEndpoint(this.egress.tap(admitted), options)',
+    replace: '      const rpc = this.rpc',
+    caughtBy: ['packages/node/src/app-endpoint-webrtc.e2e.test.ts'],
+    // Observed by hand 2026-11-22: EXIT=1, `Tests  1 failed (1)`, two errors in the one case:
+    // the soft `isFabricRpc` check (`expected true to be false`) and the exec half, B's exec to A
+    // answered by the app's echo handler: `expected { kind: null, ok: false, …(1) } to deeply
+    // equal { Object (kind, ok, ...) }`. The exec half is the signature: the file has one `it`,
+    // so its title would accept any red in it, and this text needs the fabric reply gone.
+    signature: 'expected { kind: null, ok: false',
+    signatureSource: 'rendered-at-runtime',
+    project: 'e2e',
+  },
+  {
+    id: 'AE2',
+    why:
+      "AE1 at a FabricNode: o2 #60's plant on the Node tier. An app endpoint that is the node's own " +
+      '`rpc` lets an app take over the fabric protocol, and the node stops answering exec beside it.',
+    file: 'packages/node/src/fabric-node.ts',
+    find: '      const rpc = new RpcEndpoint(this.egress.tap(admitted), options)',
+    replace: '      const rpc = this.rpc',
+    caughtBy: ['packages/node/src/app-endpoint.node.test.ts'],
+    // Observed by hand 2026-11-22: EXIT=1, `Tests  8 failed | 7 passed (15)`, the fabric-exec case
+    // first: `expected RpcEndpoint{} not to be RpcEndpoint{}`.
+    signature: 'carries one app request on its own protocol id, and the fabric still executes beside it',
+    signatureSource: 'test-title',
+  },
+  {
+    id: 'AE3',
+    why:
+      'o2 #60: an app may not open an id in the fabric namespace. Without the `/o2/` refusal an ' +
+      "app's `openAppEndpoint('/o2/...')` reaches libp2p: on the fabric's own id it fails with " +
+      "libp2p's duplicate-handler error instead of a named refusal, and on any other `/o2/` id it " +
+      'registers a handler the fabric may later need.',
+    file: 'packages/node/src/fabric-node.ts',
+    find: "    if (protocol.startsWith('/o2/')) throw",
+    replace: "    if (false as boolean && protocol.startsWith('/o2/')) throw",
+    caughtBy: ['packages/node/src/app-endpoint.node.test.ts'],
+    // Observed by hand 2026-11-22 (the case alone, `-t`): EXIT=1, `expected
+    // DuplicateProtocolHandlerError: Handler al… to be an instance of AppProtocolRefusedError`.
+    signature: 'refuses any /o2/ protocol id by name, before a transport is started for it',
+    signatureSource: 'test-title',
+  },
+  {
+    id: 'AE4',
+    why:
+      "o2 #60: an app endpoint uses the fabric's admission. If the decorator treats every peer as " +
+      'admitted, a peer the pinned issuer never certified can call the app, and so can one whose ' +
+      'certificate lapsed after it was admitted.',
+    file: 'packages/node/src/fabric-node.ts',
+    find: '        (peer) => this.#verifier.admitsInbound(peer),',
+    replace: '        (_peer) => Promise.resolve(true),',
+    caughtBy: ['packages/node/src/app-endpoint.node.test.ts'],
+    // Observed by hand 2026-11-22: EXIT=1, `Tests  3 failed | 12 passed (15)`: this case, A5 and A6.
+    signature: 'delivers to a peer the pinned issuer certified, waiting for its verdict, and never to one it did not',
+    signatureSource: 'test-title',
+  },
+  {
+    id: 'AE5',
+    why:
+      "o2 #61's own named plant: bypass the egress tap. An app endpoint built over the admitted " +
+      'transport instead of `this.egress.tap(...)` sends app and host-runtime frames that the one ' +
+      'egress manifest never records, so the sovereignty claim misses every byte an app sends.',
+    file: 'packages/node/src/fabric-node.ts',
+    find: '      const rpc = new RpcEndpoint(this.egress.tap(admitted), options)',
+    replace: '      const rpc = new RpcEndpoint(admitted, options)',
+    caughtBy: ['packages/node/src/app-endpoint.node.test.ts', 'packages/node/src/host-runtime.node.test.ts'],
+    // Observed by hand 2026-11-22: EXIT=1, `Tests  3 failed | 19 passed (22)`: in
+    // host-runtime.node the #61 case (`expected [] to deep equally contain { …(2) }`), in
+    // app-endpoint.node the fabric-exec case's app-frame-in-the-manifest assertion and the B10
+    // in-flight release case.
+    signature: 'carries app request and response both ways through the port, and the runtime frame is in the manifest',
+    signatureSource: 'test-title',
+  },
+  {
+    id: 'AE3b',
+    why: 'AE3 on the tab tier: `BrowserNode.openAppEndpoint` refuses an id in the `/o2/` namespace by name.',
+    file: 'packages/browser/src/browser-node.ts',
+    find: "    if (protocol.startsWith('/o2/')) throw",
+    replace: "    if (false as boolean && protocol.startsWith('/o2/')) throw",
+    caughtBy: ['packages/browser/src/app-endpoint.browser.test.ts'],
+    // Observed by hand 2026-11-22 (with host-runtime.browser in the same run): EXIT=1,
+    // `Tests  3 failed | 42 passed (45)`, this case on each engine, `expected
+    // DuplicateProtocolHandlerError: Handler al… to be an instance of AppProtocolRefusedError`.
+    signature: 'refuses any /o2/ protocol id by name, and registers nothing for it',
+    signatureSource: 'test-title',
+    project: 'browser',
+  },
+  {
+    id: 'AE4b',
+    why: "AE4 on the tab tier: a tab's app endpoint delivers only from a peer its verifier admits.",
+    file: 'packages/browser/src/browser-node.ts',
+    find: '        (peer) => this.#verifier.admitsInbound(peer),',
+    replace: '        (_peer) => Promise.resolve(true),',
+    caughtBy: ['packages/browser/src/app-endpoint.browser.test.ts'],
+    // Observed by hand 2026-11-22: EXIT=1, `Tests  3 failed | 42 passed (45)`, this case on each
+    // engine, `expected { Object (answered, reply) } to deeply equal { answered: false, kind: 'timeout' }`.
+    signature: '[47-GAPS A4] delivers an app request from a peer the pinned issuer certified, and drops one from a peer it did not',
+    signatureSource: 'test-title',
+    project: 'browser',
+  },
+  {
+    id: 'AE5b',
+    why:
+      'AE5 on the tab tier: a tab whose app endpoint bypasses the egress tap sends app frames its ' +
+      'manifest never records. No browser-lane spec sees this (planted, app-endpoint.browser and ' +
+      'host-runtime.browser stayed green, 45 of 45); the e2e case reads the app reply in the ' +
+      "answering tab's manifest.",
+    file: 'packages/browser/src/browser-node.ts',
+    find: '      const rpc = new RpcEndpoint(this.egress.tap(admitted), options)',
+    replace: '      const rpc = new RpcEndpoint(admitted, options)',
+    caughtBy: ['packages/node/src/app-endpoint-webrtc.e2e.test.ts'],
+    // Observed by hand 2026-11-22: EXIT=1, `Tests  1 failed (1)`, `expected 7 to be greater than
+    // 7` at `entries.length > entriesBefore`: the app exchange added no manifest entry. The count
+    // is the number of frames A sent before the exchange.
+    // AMENDED 2026-11-24: that count varies from run to run (the 47 re-observation printed
+    // `expected 6 to be greater than 6` and was filed wrong-signature), so the signature is now
+    // the assertion's own source line, which vitest prints in the failure's code frame
+    // (`398|     expect(entries.length).toBeGreaterThan(entriesBefore)`). It is verbatim in the
+    // spec once, so it is the checked arm.
+    signature: 'expect(entries.length).toBeGreaterThan(entriesBefore)',
+    signatureSource: 'test-title',
+    project: 'e2e',
+  },
+  {
+    id: 'HR1',
+    why:
+      'o2 #61: the host-runtime protocol is versioned and closed. Without the version check a ' +
+      'provider speaking another version is answered as if it spoke this one, so a breaking change ' +
+      'reads as a defect in the app rather than as a version the host does not speak.',
+    file: 'packages/net/src/host-runtime-protocol.ts',
+    find: '  if (v !== HOST_RUNTIME_PROTOCOL_VERSION) return refuse(',
+    replace: '  if (false as boolean && v !== HOST_RUNTIME_PROTOCOL_VERSION) return refuse(',
+    caughtBy: ['packages/net/src/host-runtime-protocol.test.ts'],
+    // Observed by hand 2026-11-22: EXIT=1, `Tests  2 failed | 22 passed (24)`: this case
+    // (`expected 'accepted' to be 'unsupported-version'`) and the precedence case.
+    signature: '[probe APP-02/boundary, precision] takes v exactly 1, and refuses 2, 1.5, a string and an absent v',
+    signatureSource: 'test-title',
+  },
+  {
+    id: 'STB1',
+    why:
+      'o2 #61: no code of the StackBlitz family is imported under packages/, so the licence track ' +
+      'stays clear; the provider that wraps it lives in its own repository. The plant adds one ' +
+      'static import of the family to a real source file. The specifier is assembled from parts ' +
+      'here, because this file is under packages/ and the guard scans it too.',
+    file: 'packages/net/src/host-runtime.ts',
+    find: "import type { RpcEndpoint } from './rpc.ts'",
+    replace:
+      "import type { RpcEndpoint } from './rpc.ts'\nimport { WebContainer } from '" +
+      ['@', 'web', 'container', '/api'].join('') +
+      "'",
+    caughtBy: ['packages/node/src/purity.node.test.ts'],
+    // Observed by hand 2026-11-22: EXIT=1, `Tests  1 failed | 55 passed (56)`, the tree case
+    // naming `packages/net/src/host-runtime.ts:28`.
+    signature: 'finds no family specifier in any tracked source file under packages/',
+    signatureSource: 'test-title',
+  },
+  {
+    id: 'RQ4e',
+    why:
+      '47-GAPS B14: RQ4 read by behaviour, not by source. Without `requiredFeatures` in the demo ' +
+      "page's lookup, a declaring record's discovered pool keeps a tab that does not advertise " +
+      '`network-reach`; the job is then offered to a tab that will refuse every shard as a ' +
+      'capability mismatch, and the page reports that tab as a qualified candidate.',
+    file: 'packages/browser/demo/main.ts',
+    find: '        requiredFeatures: requiredFeaturesFor(record),',
+    replace: '        requiredFeaturesX: requiredFeaturesFor(record),',
+    caughtBy: ['packages/node/src/demo-byo.e2e.test.ts'],
+    // Observed by hand 2026-11-22 (the case alone, `-t B14`): EXIT=1, `Tests  1 failed | 21
+    // skipped (22)`, `expected [ …(2) ] to not include '12D3KooW…'`: both harness tabs qualified,
+    // `excluded: []`. Restored; `cmp` exit 0.
+    signature: '[47-GAPS B14] drops a tab that does not advertise network reach from the discovered pool, and keeps a granting one',
+    signatureSource: 'test-title',
+    project: 'e2e',
+  },
+  {
+    id: 'B18a',
+    why:
+      '47-GAPS B18: a sovereign shard answered `network-attested` (by a node that does not run ' +
+      "CAP-01's whole-task refusal) is not landed for its owner under O5, so `complete` must not " +
+      'admit it either. Without the clause the job reads `complete: true` beside an owner ' +
+      "`missing`, which breaks `JobResult.coverage`'s promise that a complete job is fully covered.",
+    file: 'packages/core/src/job/submit.ts',
+    // `find` re-cut 2026-11-23 (47-REVIEW WR-04): `submitJob` now refuses this pair before
+    // placement, so the clause is defence in depth, moved into the exported `jobCompleteOver`,
+    // and its case reads the predicate directly over a real network-attested shard result.
+    // Re-observed on the new `find`: EXIT=1, `Tests  1 failed | 125 passed (126)`, `expected
+    // true to be false`. Restored by the surgical inverse; `cmp` exit 0.
+    find: "          (specShards[s.partitionIndex] as ShardSpec).label !== 'sovereign')) &&",
+    replace: '          true)) &&',
+    caughtBy: ['packages/core/src/job/submit.test.ts'],
+    // Observed by hand 2026-11-23: EXIT=1, `Tests  1 failed | 124 passed (125)`,
+    // `expected true to be false // Object.is equality` on `reaching.complete`. Restored by
+    // the surgical inverse; `cmp` exit 0.
+    signature:
+      'never reports a job complete while a sovereign owner reads missing, when a node without CAP-01 answers a declaring sovereign shard (47-GAPS B18)',
+    signatureSource: 'test-title',
+  },
+  {
+    id: 'CR01c',
+    why:
+      '47-REVIEW CR-01, the live half: the peer `block` branch also scans its reply against the ' +
+      'holds of sovereign tasks running now (`refusedReason`). Without the scan, a runtime reads ' +
+      'bytes a running sovereign task holds that are not in the durable set.',
+    file: 'packages/net/src/host-runtime.ts',
+    find: 'if (bytes !== undefined && node.egress.violationIn(bytes) !== null) {',
+    replace: 'if (bytes !== undefined && (false as boolean)) {',
+    caughtBy: ['packages/node/src/host-runtime.node.test.ts'],
+    // Observed by hand 2026-11-23: EXIT=1, `Tests  1 failed | 7 passed (8)`, at :332 `expected
+    // { …(4) } to match object { ok: false, …(1) }`. Restored by the surgical inverse; `cmp` 0.
+    // (CR01b's reading at :333 predates this case; its line is now later in the same case.)
+    signature:
+      '[47-REVIEW CR-01] refuses block.get of a sovereign block by name, and of every block on a node that forgets sovereignty',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
+  {
+    id: 'WR01a',
+    why:
+      '47-REVIEW WR-01: a node with no durable sovereign set cannot refuse a sovereign input a ' +
+      'requestor relabelled `public`. Offering reach there lets a granted fetch carry the owner\'s ' +
+      'bytes to a third-party host, with no hold registered for the egress scan to match.',
+    file: 'packages/node/src/fabric-node.ts',
+    find: "      sovereignCids !== 'forgets-sovereignty-between-jobs'\n        ? new FetchService({",
+    replace: '      true\n        ? new FetchService({',
+    caughtBy: ['packages/node/src/reach-fetch.node.test.ts'],
+    // Observed by hand 2026-11-23: EXIT=1, `Tests  1 failed | 63 passed (64)`, `expected true to
+    // be false` on `offersNetworkReach`. Restored by the surgical inverse; `cmp` exit 0.
+    signature:
+      '[47-REVIEW WR-01] refuses on a node with no blockstoreDir as reach-not-offered (forgets-sovereignty), and advertises no reach',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
+  {
+    id: 'WR02a',
+    why:
+      '47-REVIEW WR-02: the pinner looks a listing up by the canonical host the grant check passed. ' +
+      'A key in any other form (a wildcard, an IP literal, a U-label) is never looked up, so the ' +
+      'host it meant to pin may resolve to any public address, and the node starts with no word.',
+    file: 'packages/net/src/protocol.ts',
+    find: "    if (!folded.ok) return refuse({ kind: 'bad-address-host', host, reason: folded.reason })",
+    replace: "    if (false as boolean) return refuse({ kind: 'bad-address-host', host, reason: 'x' })",
+    caughtBy: ['packages/net/src/protocol.test.ts'],
+    // Observed by hand 2026-11-23: EXIT=1, `Tests  1 failed | 41 passed (42)`, `expected
+    // '*.corp.example: decoded' to be '*.corp.example: bad-address-host'`. The same plant read
+    // alone in the agents lane (`agent-handshake.node.test.ts -t "exits 2 naming"`): EXIT=1,
+    // `expected 'started' to match /exited early with 2/`. Restored; `cmp` exit 0.
+    signature: '[47-REVIEW WR-02] folds each listing key to the form the pinner looks up, and refuses a key no granted host can be',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
+  {
+    id: 'WR02b',
+    why:
+      '47-REVIEW WR-02: a programmatic `reachGrants.addresses` never passes the file decoder. ' +
+      'Kept unfolded in the pinner, `API.Corp.Example.` pins nothing and the host resolves to any ' +
+      'public address.',
+    file: 'packages/node/src/reach-address.ts',
+    find: '    const host = folded.host',
+    replace: '    const host = key',
+    caughtBy: ['packages/node/src/reach-fetch.node.test.ts'],
+    // Observed by hand 2026-11-23: EXIT=1, `Tests  1 failed | 65 passed (66)`, `expected { ok:
+    // true, target: { …(2) } } to strictly equal { ok: false, …(2) }`. Restored; `cmp` exit 0.
+    signature: '[47-REVIEW WR-02] folds a programmatic listing key to the host it pins, and refuses one no granted host can be',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
+  {
+    id: 'IN04a',
+    why:
+      '47-REVIEW IN-04: `3fff::/20` is RFC 9637 documentation space, not publicly routable. ' +
+      'Missing from the table, an unlisted granted name resolving into it would be connected to.',
+    file: 'packages/node/src/reach-address.ts',
+    find: "  { cidr: '3fff::/20', name: 'documentation' },\n",
+    replace: '',
+    caughtBy: ['packages/node/src/reach-fetch.node.test.ts'],
+    // Observed by hand 2026-11-23: EXIT=1, `Tests  1 failed | 65 passed (66)`, `expected null to
+    // be 'documentation 3fff::/20'`. Restored; `cmp` exit 0.
+    signature: '[47-REVIEW IN-04] classifies the RFC 9637 documentation range 3fff::/20 as not publicly routable',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
+  {
+    id: 'WR05a',
+    why:
+      '47-REVIEW WR-05: the body read is the second wait on a port. Unraced, a port that ignores ' +
+      '`init.signal` and stalls its body holds the fetch with no bound, and a host-runtime session ' +
+      'has no task deadline behind it.',
+    file: 'packages/net/src/fetch-service.ts',
+    find: 'await untilAborted(reader.read(), signal).catch(',
+    replace: 'await reader.read().catch(',
+    caughtBy: ['packages/net/src/fetch-service.test.ts'],
+    // Observed by hand 2026-11-23: EXIT=1, `Tests  1 failed | 32 passed (33)`, `Error: Test timed
+    // out in 2000ms.` on this case. Restored by the surgical inverse; `cmp` exit 0.
+    signature: '[47-REVIEW WR-05] a port whose body stalls and ignores the signal still cannot hold the task past its timeout',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
+  {
+    id: 'WR04a',
+    why:
+      '47-REVIEW WR-04: the requestor knows before placement that the module reaches and that a ' +
+      'shard is sovereign. Without this refusal the shard is dispatched, and an executor that ' +
+      'lacks CAP-01\'s guard runs a reaching module over the owner\'s data.',
+    file: 'packages/core/src/job/submit.ts',
+    find: "    if (networkReaching && shard.label === 'sovereign') {",
+    replace: "    if (false && shard.label === 'sovereign') {",
+    caughtBy: ['packages/core/src/job/submit.test.ts'],
+    // Observed by hand 2026-11-23: EXIT=1, `Tests  1 failed | 125 passed (126)`, `expected { ok:
+    // true, job: { …(18) } } to strictly equal { ok: false, error: { …(3) } }`. Restored by the
+    // surgical inverse; `cmp` exit 0.
+    signature: '[47-REVIEW WR-04] refuses a declaring job with a sovereign shard before placement, by name, and calls no executor',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
+  {
+    id: 'WR03a',
+    why:
+      '47-REVIEW WR-03: during `stop()`\'s app drain the fabric endpoint still answers. Without ' +
+      'this refusal a new `exec` starts, may fetch, and its reply is dropped by the close that ' +
+      'follows, so the requestor waits out its whole timeout and re-dispatches work already done.',
+    file: 'packages/net/src/agent.ts',
+    find: '      if (!live()) return Promise.resolve({ ok: false, reason: stoppingRefusal(inner.nodeId) })',
+    replace: '      if (false as boolean) return Promise.resolve({ ok: false, reason: stoppingRefusal(inner.nodeId) })',
+    caughtBy: ['packages/node/src/app-endpoint.node.test.ts'],
+    // Observed by hand 2026-11-23: EXIT=1, `Tests  1 failed | 15 passed (16)`, `expected { kind:
+    // 'exec', …(1) } to strictly equal { kind: 'exec', …(1) }` (the exec ran and answered ok).
+    // Restored by the surgical inverse; `cmp` exit 0.
+    signature: '[47-REVIEW WR-03] an exec that arrives while stop drains is refused by name at once, and runs nothing',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
+  {
+    id: 'WR03b',
+    why:
+      '47-REVIEW WR-03: a task\'s fetch session outlives the operator\'s stop request. Unchecked, ' +
+      'a reaching task still running after `stop()` began goes on fetching from the network.',
+    file: 'packages/core/src/executor/reach-grant.ts',
+    find: '          if (!live()) {\n            log(',
+    replace: '          if (false as boolean) {\n            log(',
+    caughtBy: ['packages/core/src/executor/network-reach-guard.test.ts'],
+    // Observed by hand 2026-11-23: EXIT=1, `Tests  1 failed | 16 passed (17)`, `expected [ {
+    // kind: 'refused', …(1) }, …(1) ] to deeply equal [ … ]` (the second fetch reached the
+    // fetcher). Restored by the surgical inverse; `cmp` exit 0.
+    signature: '[47-REVIEW WR-03] a task session sends nothing once the node is stopping, with the one not-granted text',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
+  {
+    id: 'WR03c',
+    why:
+      '47-REVIEW WR-03: the Node tier\'s wiring. A thunk that never reads the stopping cell ' +
+      'composes the refusal and never fires it.',
+    file: 'packages/node/src/fabric-node.ts',
+    find: 'refusesWhileStopping(executor, () => !lifecycle.stopping)',
+    replace: 'refusesWhileStopping(executor, () => true)',
+    caughtBy: ['packages/node/src/app-endpoint.node.test.ts'],
+    // Observed by hand 2026-11-23: EXIT=1, `Tests  1 failed | 15 passed (16)`, `expected { kind:
+    // 'exec', …(1) } to strictly equal { kind: 'exec', …(1) }`. Restored; `cmp` exit 0.
+    signature: '[47-REVIEW WR-03] an exec that arrives while stop drains is refused by name at once, and runs nothing',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
+  {
+    id: 'WR03d',
+    why: "47-REVIEW WR-03: the tab tier's wiring, as WR03c is the Node tier's.",
+    file: 'packages/browser/src/browser-node.ts',
+    find: 'refusesWhileStopping(executor, () => !lifecycle.stopping)',
+    replace: 'refusesWhileStopping(executor, () => true)',
+    caughtBy: ['packages/browser/src/app-endpoint.browser.test.ts'],
+    // Observed by hand 2026-11-23 (`-t WR-03`): EXIT=1, `Tests  3 failed`, one per engine,
+    // `expected { ok: false, …(1) } to strictly equal { ok: false, …(1) }`. Restored; `cmp` 0.
+    signature: '[47-REVIEW WR-03] a task that reaches the signing executor after stop began is refused by name, on the tab tier',
+    signatureSource: 'test-title',
+    project: 'browser',
+  },
+  {
+    id: 'CR01a',
+    why:
+      '47-REVIEW CR-01: a host runtime that can `block.get` a sovereign CID reads the owner\'s ' +
+      'plaintext and can send it out through its `fetch` op, where no hold matches it. The ' +
+      'peer-facing `block` branch refuses the same CID; without this check the runtime does not.',
+    file: 'packages/net/src/host-runtime.ts',
+    find: "|| node.sovereignCids.has(cid)) {",
+    replace: '|| false) {',
+    caughtBy: ['packages/node/src/host-runtime.node.test.ts'],
+    // Observed by hand 2026-11-23: EXIT=1, `Tests  1 failed | 7 passed (8)`, at :317 `expected
+    // { …(4) } to match object { ok: false, …(1) }` (the reply read `ok: true`). Restored by the
+    // surgical inverse; `cmp` exit 0.
+    signature:
+      '[47-REVIEW CR-01] refuses block.get of a sovereign block by name, and of every block on a node that forgets sovereignty',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
+  {
+    id: 'CR01b',
+    why:
+      '47-REVIEW CR-01: a node with no durable sovereign set cannot tell a sovereign block from ' +
+      'another, so `block.get` must refuse every block there. Read as "not sovereign", it serves ' +
+      'the owner\'s bytes to a runtime once the job that held them has ended.',
+    file: 'packages/net/src/host-runtime.ts',
+    find: "        if (node.sovereignCids === 'forgets-sovereignty-between-jobs' || ",
+    replace: "        if (node.sovereignCids !== 'forgets-sovereignty-between-jobs' && ",
+    caughtBy: ['packages/node/src/host-runtime.node.test.ts'],
+    // Observed by hand 2026-11-23 (the plant was the whole condition line; this `find` is its
+    // prefix): EXIT=1, `Tests  1 failed | 7 passed (8)`, at :333 `expected { …(4) } to match
+    // object { ok: false, …(1) }` (`"ok": true`). Restored by the surgical inverse; `cmp` exit 0.
+    signature:
+      '[47-REVIEW CR-01] refuses block.get of a sovereign block by name, and of every block on a node that forgets sovereignty',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
+  {
+    id: 'B22a',
+    why:
+      '47-GAPS B22 (47-REVIEW WR-02, second half): a listed host no configured chain could grant ' +
+      'is never looked up, so the host the operator meant (a typo away) may resolve to any public ' +
+      'address. Without this refusal the file decodes and the agent starts with a listing that pins nothing.',
+    file: 'packages/net/src/protocol.ts',
+    find: '    if (folded.ok && listedHostGrantRefusal(folded.host, chains) !== null) {',
+    replace: '    if (false as boolean) {',
+    caughtBy: ['packages/net/src/protocol.test.ts'],
+    // Observed by hand 2026-11-23: EXIT=1, `Tests  1 failed | 42 passed (43)`, `expected [
+    // 'api.crop.example' ] to strictly equal { Object (kind, host, ...) }`. Restored by the
+    // surgical inverse; `cmp` exit 0.
+    signature: '[47-GAPS B22] refuses, by name, a listed host no configured chain could grant, and keeps one some chain grants',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
+  {
+    id: 'B22b',
+    why:
+      "47-GAPS B22: B22a's rule at the agent. Without the decoder's refusal the agent does not exit 2 " +
+      'naming the field; the node start refuses it instead (B22c), with no operator-facing name.',
+    file: 'packages/net/src/protocol.ts',
+    find: '    if (folded.ok && listedHostGrantRefusal(folded.host, chains) !== null) {',
+    replace: '    if (false as boolean) {',
+    caughtBy: ['packages/node/src/agent-handshake.node.test.ts'],
+    // Observed by hand 2026-11-23: EXIT=1, `Tests  1 failed | 6 passed (7)`, `expected 'the
+    // agent exited early with 1: agent.…' to match /exited early with 2/`. Restored; `cmp` 0.
+    signature: 'exits 2 naming --reach-grants and the first bad field for a malformed file',
+    signatureSource: 'test-title',
+    project: 'agents',
+  },
+  {
+    id: 'B22c',
+    why:
+      '47-GAPS B22: a programmatic `reachGrants.addresses` never passes the file decoder, and a ' +
+      'node with no certificate never builds a pinner. Without the start check such a node starts ' +
+      'with a listing that pins nothing.',
+    file: 'packages/node/src/fabric-node.ts',
+    find: '    if (listing !== undefined) refuseUngrantedListing(',
+    replace: '    if (false as boolean) refuseUngrantedListing(',
+    caughtBy: ['packages/node/src/reach-fetch.node.test.ts'],
+    // Observed by hand 2026-11-23 (`-t B22`): EXIT=1, `Tests  1 failed | 66 skipped (67)`, the
+    // start resolved where a rejection was expected. Restored by the surgical inverse; `cmp` 0.
+    signature: '[47-GAPS B22] refuses to start, by name, with a listed host no configured chain could grant, enrolled or not',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
+  {
+    id: 'WR03e',
+    why:
+      '47-REVIEW WR-03, its stated limit: the `live:` thunk the Node factory passes to ' +
+      '`grantNetworkReach`. A thunk that never reads the stopping cell leaves a reaching task ' +
+      'still running after `stop()` began fetching from the network, and `live` is required, so ' +
+      'only a plant can tell a constant from the real read.',
+    file: 'packages/node/src/fabric-node.ts',
+    find: '                live: () => !lifecycle.stopping,',
+    replace: '                live: () => true,',
+    caughtBy: ['packages/node/src/reach-fetch.node.test.ts'],
+    // Observed by hand 2026-11-23: EXIT=1, `Tests  1 failed | 67 passed (68)`, `expected {
+    // Object (ok, output, ...) } to strictly equal { ok: false, …(1) }` (the WASI guest's
+    // fetch reached the port). Restored by the surgical inverse; `cmp` exit 0.
+    signature: '[47-REVIEW WR-03] a task session on a stopping node sends nothing: the live thunk the factory passes is read',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
+  {
+    id: 'WR03f',
+    why: "47-REVIEW WR-03, its stated limit: the tab factory's `live:` thunk, as WR03e is the Node tier's.",
+    file: 'packages/browser/src/browser-node.ts',
+    find: '                live: () => !lifecycle.stopping,',
+    replace: '                live: () => true,',
+    caughtBy: ['packages/browser/src/network-reach-composition.browser.test.ts'],
+    // Observed by hand 2026-11-23: EXIT=1, `Tests  3 failed | 60 passed (63)`, one per engine,
+    // `expected { Object (ok, output, ...) } to strictly equal { ok: false, …(1) }`. Restored by
+    // the surgical inverse; `cmp` exit 0.
+    signature: '[47-REVIEW WR-03] a task session on a stopping tab sends nothing: the live thunk the factory passes is read',
+    signatureSource: 'test-title',
+    project: 'browser',
+  },
+  {
+    id: 'HR3a',
+    why:
+      "#61 rule 3: a runtime provider identifies itself, and its name and version go into the node. " +
+      'Without this call the host keeps the `hello` on itself only, and the node it runs on has no ' +
+      'record of what its runtimes were.',
+    file: 'packages/net/src/host-runtime.ts',
+    find: '        node.hostedRuntimes.record(this.#provider)\n',
+    replace: '',
+    caughtBy: ['packages/node/src/host-runtime.node.test.ts'],
+    // Observed by hand 2026-11-23: EXIT=1, `Tests  1 failed | 7 passed (8)`, `expected [] to
+    // deeply equal [ { name: 'o2-node-lane', …(1) } ]`. Restored by the surgical inverse; `cmp` 0.
+    signature: 'answers hello and then whoami with the node identity, and records the provider',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
+  {
+    id: 'HR3b',
+    why: "#61 rule 3 on the tab tier, as HR3a is the Node tier's: the same call, read through a real tab.",
+    file: 'packages/net/src/host-runtime.ts',
+    find: '        node.hostedRuntimes.record(this.#provider)\n',
+    replace: '',
+    caughtBy: ['packages/browser/src/host-runtime.browser.test.ts'],
+    // Observed by hand 2026-11-23: EXIT=1, `Tests  3 failed`, one per engine, `expected [] to
+    // deeply equal [ { name: 'o2-reference', …(1) } ]`. Restored by the surgical inverse; `cmp` 0.
+    signature:
+      'says hello first, then learns who the node is, and the host reports the provider before it answers anything else',
+    signatureSource: 'test-title',
+    project: 'browser',
+  },
+  {
+    id: 'B24a',
+    why:
+      '47-GAPS B24, owner ruling 2026-11-23: the Node factory installs the fabric DHT certificate ' +
+      'gate. Without it every DHT responder, the gated relay too, names a peer the relay refused ' +
+      'with its direct address, and a third node dials it about 1 s after it starts.',
+    file: 'packages/node/src/fabric-node.ts',
+    find: '    const dhtGate =\n      dhtIssuers === null\n',
+    replace: '    const dhtGate =\n      (true as boolean)\n',
+    caughtBy: ['packages/node/src/admission-agents.node.test.ts'],
+    // Observed by hand 2026-11-23 (`-t "clause 3"`): EXIT=1, `DHT responders named the unadmitted
+    // arm in their replies (relay …, member …): expected [ …(5) ] to strictly equal []`, all
+    // five responders. Restored by the surgical inverse; `cmp` exit 0.
+    signature: 'clause 3 — a third node given only what the relay advertises derives no address for the unadmitted arm, and one for the enrolled arm',
+    signatureSource: 'test-title',
+    project: 'agents',
+  },
+  {
+    id: 'B24b',
+    why:
+      '47-GAPS B24: a node whose only pin is `relayAdmission` gates its DHT. B24 was that relay: ' +
+      'it pinned no `trustedIssuers`, so a gate keyed on the verifier alone left it open.',
+    file: 'packages/node/src/fabric-node.ts',
+    find: '      : new Set([...(options.relayAdmission as ReadonlySet<PublicKeyHex>), ...(options.trustedIssuers ?? [])])\n',
+    replace: '      : null\n',
+    caughtBy: ['packages/node/src/fabric-dht-gate.node.test.ts'],
+    // Observed by hand 2026-11-23: EXIT=1, `Tests  1 failed (1)`, `expected [ Array(1) ] to not
+    // include '12D3KooW…'` (the admitting node named the stranger). Restored; `cmp` exit 0.
+    signature: 'names an unverified peer from an open node, and from neither a trusting nor an admitting one',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
+  {
+    id: 'B24c',
+    why: "47-GAPS B24 on the tab tier: the tab factory installs the gate when the tab pins an issuer.",
+    file: 'packages/browser/src/browser-node.ts',
+    find: '      (options.trustedIssuers ?? []).length === 0\n        ? null\n        : FabricDhtGate.install(',
+    replace: '      (true as boolean)\n        ? null\n        : FabricDhtGate.install(',
+    caughtBy: ['packages/browser/src/fabric-dht-gate.browser.test.ts'],
+    // Observed by hand 2026-11-23: EXIT=1, three failed, one per engine, `expected [ Array(1) ] to
+    // not include '12D3KooW…'`. Restored by the surgical inverse; `cmp` exit 0.
+    signature: 'leaves a peer it has not verified out of a pinning tab’s DHT replies, and an open tab names it',
+    signatureSource: 'test-title',
+    project: 'browser',
+  },
+  {
+    id: 'B24d',
+    why:
+      '47-GAPS B24: what a DHT reply names. Without the filter a gated node names refused and ' +
+      'unverified peers in FIND_NODE, GET_VALUE and GET_PROVIDERS answers.',
+    file: 'packages/libp2p/src/fabric-dht-gate.ts',
+    find: "      return standing === 'admitted'\n",
+    replace: '      return true\n',
+    caughtBy: ['packages/libp2p/src/fabric-dht-gate.test.ts'],
+    // Observed by hand 2026-11-23: EXIT=1, three failed, `expected [ 'member', 'stranger', …(2) ]
+    // to strictly equal [ 'member', 'self-peer' ]`. Restored by the surgical inverse; `cmp` 0.
+    signature: 'names admitted peers and itself, and leaves out refused and unverified ones',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
+  {
+    id: 'B24e',
+    why:
+      '47-GAPS B24: routing-table admission. Without it every peer that connects or answers a ' +
+      'query enters the table, certified or not.',
+    file: 'packages/libp2p/src/fabric-dht-gate.ts',
+    find: "    if (membership.standing(id) === 'admitted') {\n      await this.#add(peerId, addOptions)",
+    replace: '    if (true as boolean) {\n      await this.#add(peerId, addOptions)',
+    caughtBy: ['packages/libp2p/src/fabric-dht-gate.test.ts'],
+    // Observed by hand 2026-11-23: EXIT=1, four failed, `expected [ 'member', 'stranger',
+    // 'unverified' ] to strictly equal [ 'member' ]`. Restored by the surgical inverse; `cmp` 0.
+    signature: 'adds an admitted peer, and never adds a refused or unverified one',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
+  {
+    id: 'B24f',
+    why:
+      '47-GAPS B24: a peer refused at connect time (it connects before it holds a certificate) ' +
+      'is asked again while connected. Without the re-ask it waits out a destroyed first ask, ' +
+      'measured at about 35 s before the gated relay named the enrolled member.',
+    file: 'packages/libp2p/src/fabric-dht-gate.ts',
+    // Re-pointed 2026-11-23 with the owner's re-ask ruling: the fixed 5 s cycle became a
+    // backoff, and the re-ask now sits beside the doubling.
+    find: '    membership.reask(id)\n    schedule.delay = Math.min(schedule.delay * 2, this.#retryCapMs)\n',
+    replace: '    schedule.delay = Math.min(schedule.delay * 2, this.#retryCapMs)\n',
+    caughtBy: ['packages/libp2p/src/fabric-dht-gate.test.ts'],
+    // Observed by hand 2026-11-23 on the backoff: EXIT=1, `Tests  3 failed | 12 passed (15)`,
+    // `timed out waiting for the late-certified peer to be added`. Restored; `cmp` exit 0.
+    signature: 'adds a peer whose certificate is learnt after it connects, once the acceptance lands',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
+  {
+    id: 'B24g',
+    why: "47-GAPS B24: `PeerVerifier.reask` does not wait for an ask already in flight.",
+    file: 'packages/libp2p/src/peer-verifier.ts',
+    find: '    if (last !== undefined && this.#now() - last.at < this.#retryFloorMs) return\n    this.#inFlight.delete(peerId)\n',
+    replace: '    if (last !== undefined && this.#now() - last.at < this.#retryFloorMs) return\n',
+    caughtBy: ['packages/node/src/peer-verifier.node.test.ts'],
+    // Observed by hand 2026-11-23: EXIT=1, `Tests  1 failed | 30 passed (31)`, `timed out waiting
+    // for the re-ask to admit`. Restored by the surgical inverse; `cmp` exit 0.
+    signature: 'asks again while the first ask is parked, and the parked answer landing second writes nothing',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
+  {
+    id: 'B24h',
+    why:
+      "47-GAPS B24: `PeerVerifier.standing` reads the clock, so a lapsed acceptance is out of " +
+      'every DHT reply before anything demotes it.',
+    file: 'packages/libp2p/src/peer-verifier.ts',
+    find: "    return settled.certificate.expiresAt > this.#now() ? 'admitted' : 'refused'\n",
+    replace: "    return 'admitted'\n",
+    caughtBy: ['packages/node/src/peer-verifier.node.test.ts'],
+    // Observed by hand 2026-11-23: EXIT=1, `Tests  1 failed | 30 passed (31)`, `expected 'admitted'
+    // to be 'refused'`. Restored by the surgical inverse; `cmp` exit 0.
+    signature: 'reads a lapsed acceptance as refused, and writes nothing while reading it',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
+  {
+    id: 'B24i',
+    why:
+      '47-GAPS B24, owner ruling 2026-11-23 (relays hold certificates): `bin/seed.ts` hands its ' +
+      'own enrolment to the seed server. Without it `--provider-addr --user-key` are read and ' +
+      'dropped, the seed holds no certificate, and every tab that pins an issuer keeps it out of ' +
+      'its fabric DHT.',
+    file: 'packages/node/src/bin/seed.ts',
+    find: '  ...(enrollment === undefined ? {} : { enrollment }),\n',
+    replace: '  ...(enrollment === undefined ? {} : {}),\n',
+    caughtBy: ['packages/node/src/seed-enrolment.node.test.ts'],
+    // Observed by hand 2026-11-23: EXIT=1, `Tests  1 failed | 1 passed (2)`, `expected 'certified
+    // no — this seed holds no ce…' to contain 'certified  by e592…'`. Restored; `cmp` exit 0.
+    signature: 'enrols through --provider-addr --user-key and names the issuer on its banner, and says so when it holds none',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
+  {
+    id: 'B24j',
+    why:
+      '47-GAPS B24: `SeedServer` passes a seed\'s own enrolment to `FabricNode`. Without it the ' +
+      'option is accepted and ignored, which is the same uncertified seed by a second route.',
+    file: 'packages/node/src/seed-server.ts',
+    find: '      ...(options.enrollment === undefined ? {} : { enrollment: options.enrollment }),\n',
+    replace: '      ...(options.enrollment === undefined ? {} : {}),\n',
+    caughtBy: ['packages/node/src/seed-enrolment.node.test.ts'],
+    // Observed by hand 2026-11-23: EXIT=1, `Tests  1 failed | 1 passed (2)`, `expected 'certified
+    // no — this seed holds no ce…' to contain 'certified  by afca…'`. Restored; `cmp` exit 0.
+    signature: 'enrols through --provider-addr --user-key and names the issuer on its banner, and says so when it holds none',
+    signatureSource: 'test-title',
+    project: 'node',
+  },  {
+    id: 'B24k',
+    why:
+      '47-GAPS B24 re-ask ruling, 2026-11-23: a definite refusal (no, invalid or untrusted certificate) is ' +
+      'final for its connection. Without it a peer that answered no is asked again for ever.',
+    file: 'packages/libp2p/src/fabric-dht-gate.ts',
+    find: '    if (verdict.kind === \'refused\' && verdict.definite && schedule.asking === 0) {\n',
+    replace: '    if (false as boolean) {\n',
+    caughtBy: ['packages/libp2p/src/fabric-dht-gate.test.ts'],
+    // Observed by hand 2026-11-23: EXIT=1, `Tests  3 failed | 12 passed (15)`, `expected [ 'stranger', 'stranger', …(15) ] to strictly equal [ 'stranger' ]`. Restored by the surgical inverse; `cmp` exit 0.
+    signature: 'asks a definitely refused peer exactly once over an hour while it stays connected',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
+  {
+    id: 'B24l',
+    why:
+      '47-GAPS B24 re-ask ruling: silence is re-asked with backoff, 5 s doubling. Without the doubling a ' +
+      'silent peer costs one records request per 5 s for as long as it stays connected.',
+    file: 'packages/libp2p/src/fabric-dht-gate.ts',
+    find: '    schedule.delay = Math.min(schedule.delay * 2, this.#retryCapMs)\n',
+    replace: '    schedule.delay = Math.min(schedule.delay, this.#retryCapMs)\n',
+    caughtBy: ['packages/libp2p/src/fabric-dht-gate.test.ts'],
+    // Observed by hand 2026-11-23: EXIT=1, `Tests  2 failed | 13 passed (15)`, `expected [ 5000, 10000, 15000, 20000, …(196) ] to strictly equal [ 5000, 15000, 35000, 75000, …(4) ]`. Restored by the surgical inverse; `cmp` exit 0.
+    signature: 'asks a silent peer again at 5 s, doubling to the cap',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
+  {
+    id: 'B24m',
+    why:
+      '47-GAPS B24 re-ask ruling: the backoff stops at about 5 minutes. Without the cap a peer silent for ' +
+      'an hour is next asked hours later.',
+    file: 'packages/libp2p/src/fabric-dht-gate.ts',
+    find: '    schedule.delay = Math.min(schedule.delay * 2, this.#retryCapMs)\n',
+    replace: '    schedule.delay = Math.min(schedule.delay * 2, Number.POSITIVE_INFINITY)\n',
+    caughtBy: ['packages/libp2p/src/fabric-dht-gate.test.ts'],
+    // Observed by hand 2026-11-23: EXIT=1, `Tests  1 failed | 14 passed (15)`, `expected [ 5000, 15000, 35000, 75000, …(3) ] to strictly equal [ 5000, 15000, 35000, 75000, …(4) ]`. Restored by the surgical inverse; `cmp` exit 0.
+    signature: 'asks a silent peer again at 5 s, doubling to the cap',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
+  {
+    id: 'B24n',
+    why:
+      '47-GAPS B24 re-ask ruling: an identify change from a definitely refused peer (it enrolled) brings ' +
+      'one new ask. Without it the peer stays out of the DHT until it reconnects.',
+    file: 'packages/libp2p/src/fabric-dht-gate.ts',
+    find: '    if (!schedule.final) return\n    schedule.final = false\n',
+    replace: '    if (true as boolean) return\n    schedule.final = false\n',
+    caughtBy: ['packages/libp2p/src/fabric-dht-gate.test.ts'],
+    // Observed by hand 2026-11-23: EXIT=1, `Tests  1 failed | 14 passed (15)`, `expected [] to strictly equal [ 'joiner' ]`. Restored by the surgical inverse; `cmp` exit 0.
+    signature: 'asks a definitely refused peer once more on an identify change, and not on the first identify of a connection',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
+  {
+    id: 'B24o',
+    why:
+      '47-GAPS B24 re-ask ruling: the first identify on a connection is not a change. Without the ' +
+      'filter every connection costs a definitely refused peer a second ask.',
+    file: 'packages/libp2p/src/fabric-dht-gate.ts',
+    find: '    if (connectionId !== undefined && schedule.fresh.delete(connectionId)) return\n',
+    replace: '    if (connectionId !== undefined && false && schedule.fresh.delete(connectionId)) return\n',
+    caughtBy: ['packages/libp2p/src/fabric-dht-gate.test.ts'],
+    // Observed by hand 2026-11-23: EXIT=1, `Tests  1 failed | 14 passed (15)`, `expected [ 'joiner', 'joiner' ] to strictly equal [ 'joiner' ]`. Restored by the surgical inverse; `cmp` exit 0.
+    signature: 'asks a definitely refused peer once more on an identify change, and not on the first identify of a connection',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
+  {
+    id: 'B24p',
+    why:
+      '47-GAPS B24 re-ask ruling: expiry is re-checked when the certificate stops being valid, on one ' +
+      'timer from `expiresAt`. Without it a lapsed peer stays in the routing table until a sweep.',
+    file: 'packages/libp2p/src/fabric-dht-gate.ts',
+    find: '    schedule.expiry = setTimeout(() => this.#expired(schedule, verdict.until), wait)\n',
+    replace: '    schedule.expiry = setTimeout(() => {}, wait)\n',
+    caughtBy: ['packages/libp2p/src/fabric-dht-gate.test.ts'],
+    // Observed by hand 2026-11-23: EXIT=1, `Tests  1 failed | 14 passed (15)`, `expected [] to strictly equal [ 60000 ]`. Restored by the surgical inverse; `cmp` exit 0.
+    signature: 'takes an admitted peer out of the routing table at the expiresAt of its certificate, and asks it once',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
+  {
+    id: 'B24q',
+    why:
+      '47-GAPS B24 re-ask ruling: a new connection to a refused peer resets the refusal and asks once, ' +
+      'past `FINAL`. Without it the verifier, which keeps its verdict across a second connection, never asks.',
+    file: 'packages/libp2p/src/fabric-dht-gate.ts',
+    find: '    if (verdict !== \'refused\') return\n    membership.reconsider(id)\n',
+    replace: '    if (true as boolean) return\n    membership.reconsider(id)\n',
+    caughtBy: ['packages/libp2p/src/fabric-dht-gate.test.ts'],
+    // Observed by hand 2026-11-23: EXIT=1, `Tests  1 failed | 14 passed (15)`, `expected [] to strictly equal [ 'stranger' ]`. Restored by the surgical inverse; `cmp` exit 0.
+    signature: 'asks a definitely refused peer once more when a further connection to it opens',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
+  {
+    id: 'B24r',
+    why:
+      '47-GAPS B24 re-ask ruling on the Node tier: the factory hands the gate its libp2p events. Without ' +
+      'them a definite refusal stands for the life of the gate, whatever connects.',
+    file: 'packages/node/src/fabric-node.ts',
+    find: '            events: libp2p,\n',
+    replace: '            events: undefined,\n',
+    caughtBy: ['packages/node/src/fabric-dht-gate.node.test.ts'],
+    // Observed by hand 2026-11-23: EXIT=1, `Tests  1 failed | 1 passed (2)`, `no new ask after a second connection opened: expected { ok: false, … } not to be { ok: false, … }`. Restored by the surgical inverse; `cmp` exit 0.
+    signature: 'asks a definitely refused peer once more when a further connection to it opens, and not before',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
+  {
+    id: 'B24s',
+    why:
+      '47-GAPS B24 re-ask ruling on the tab tier: the factory hands the gate its libp2p events.',
+    file: 'packages/browser/src/browser-node.ts',
+    find: '            events: libp2p,\n',
+    replace: '            events: undefined,\n',
+    caughtBy: ['packages/browser/src/fabric-dht-gate.browser.test.ts'],
+    // Observed by hand 2026-11-23: EXIT=1, three failed, one per engine, `expected +0 to be 1`. Restored by the surgical inverse; `cmp` exit 0.
+    signature: 'hands the gate the tab’s connection, disconnect and identify events, and an open tab has no gate to hand them to',
+    signatureSource: 'test-title',
+    project: 'browser',
+  },
+  {
+    id: 'B24t',
+    why:
+      '47-GAPS B24 re-ask ruling: `PeerVerifier.dhtVerdict` reads silence (`unreachable`) and a clock ' +
+      '(`expired`, `not-yet-valid`) as not definite. Without it one destroyed first ask is held final.',
+    file: 'packages/libp2p/src/peer-verifier.ts',
+    find: '    return { kind: \'refused\', definite: !NOT_DEFINITE.has(settled.failure.kind) }\n',
+    replace: '    return { kind: \'refused\', definite: true }\n',
+    caughtBy: ['packages/node/src/peer-verifier.node.test.ts'],
+    // Observed by hand 2026-11-23: EXIT=1, `Tests  1 failed | 32 passed (33)`, `expected { kind: 'refused', definite: true } to strictly equal { kind: 'refused', definite: false }`. Restored by the surgical inverse; `cmp` exit 0.
+    signature: 'reads no certificate as definite, a timed-out ask as not, and an acceptance with its expiresAt',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
+  {
+    id: 'B24u',
+    why:
+      '47-GAPS B24 re-ask ruling: `PeerVerifier.reconsider` asks past `FINAL` and the floor. Routed ' +
+      'through `reask` instead, a definite refusal can never be asked again on any event.',
+    file: 'packages/libp2p/src/peer-verifier.ts',
+    find: '    if (this.#stopped || this.#trustedIssuers.size === 0) return\n    this.#inFlight.delete(peerId)\n    void this.verify(peerId)\n',
+    replace: '    if (this.#stopped || this.#trustedIssuers.size === 0) return\n    this.reask(peerId)\n',
+    caughtBy: ['packages/node/src/peer-verifier.node.test.ts'],
+    // Observed by hand 2026-11-23: EXIT=1, `Tests  1 failed | 32 passed (33)`, `timed out waiting for the reconsidered ask`. Restored by the surgical inverse; `cmp` exit 0.
+    signature: 'asks a peer whose refusal cannot change again when reconsidered, once per call, and no more',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
+  // 47-GAPS B25: a visitor enrolling while the tab is slow. Each plant observed by hand
+  // 2026-11-23 with the planted text shown, EXIT=1; restored by the surgical inverse, `cmp` 0.
+  {
+    id: 'B25a',
+    why:
+      '47-GAPS B25: `#enrol` waits for the start in flight and restarts on `appliedToRunningNode`. ' +
+      'Reading only `activity()`, a start that read the old decision comes up unenrolled and is ' +
+      'never restarted, so the tab holds no certificate.',
+    file: 'packages/browser/demo/index.html',
+    find:
+      '          if (startInFlight !== null) await startInFlight\n' +
+      '          if (window.o2.activity() !== null\n' +
+      '            && !(await window.o2.enrolmentOffer()).appliedToRunningNode) {\n',
+    replace: '          if (window.o2.activity() !== null) {\n',
+    caughtBy: ['packages/node/src/visitor-enrolment.e2e.test.ts'],
+    // Observed: `Tests  1 failed | 12 skipped (13)`, `expected undefined to be '8452c7ea…'`
+    // after `Matcher did not succeed in time`.
+    signature: 'enrols a tab whose start was still in flight when #enrol was pressed',
+    signatureSource: 'test-title',
+    project: 'e2e',
+  },
+  {
+    id: 'B25b',
+    why:
+      '47-GAPS B25: a tab asks its relays again after `serveAgent`. Without it, a gated relay that ' +
+      'refused the RESERVE sent before the tab could answer `records` never holds the tab.',
+    file: 'packages/browser/src/browser-node.ts',
+    find: '    if (certificate !== null && relayPeerIds.length > 0) {\n      void relayReask.reask(',
+    replace: '    if (relayPeerIds.length < 0) {\n      void relayReask.reask(',
+    caughtBy: ['packages/node/src/visitor-enrolment.e2e.test.ts'],
+    // Observed: `Tests  1 failed | 12 skipped (13)`, `timed out waiting for the --admit-issuer
+    // seed to advertise the enrolled tab 12D3KooW…`.
+    signature: 'admits a tab whose enrolment outlasted the relay admission deadline',
+    signatureSource: 'test-title',
+    project: 'e2e',
+  },
+  {
+    id: 'B25c',
+    why:
+      '47-GAPS B25: when another relay took the one discovered slot, the re-ask asks as ' +
+      '`configured`. Without it the relay the tab was told to use never holds it.',
+    file: 'packages/libp2p/src/relay-reask.ts',
+    find: '        if (first.name === HAD_ENOUGH) return configured()\n',
+    replace: '',
+    caughtBy: ['packages/libp2p/src/relay-reask.test.ts'],
+    // Observed: `Tests  1 failed | 6 passed (7)`, `expected 'held-on-second-ask' to be 'held-as-configured'`.
+    signature: 'asks as configured when another relay took the one discovered slot',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
+  {
+    id: 'B25d',
+    why:
+      '47-GAPS B25: each re-ask is bounded. Unbounded, an ask queued behind a reservation that ' +
+      'filled the last slot never settles (`reserveQueue.clear()` drops it unsettled), and the ' +
+      'relay is never asked as `configured`.',
+    file: 'packages/libp2p/src/relay-reask.ts',
+    find: '      bound,\n    ])',
+    replace: '    ])',
+    caughtBy: ['packages/libp2p/src/relay-reask.test.ts'],
+    // Observed: `Tests  1 failed | 6 passed (7)`, `Error: Test timed out in 5000ms.`
+    signature: 'gives up on an ask that never settles, and goes on',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
+  // 47-GAPS B26: a Node joiner whose enrolment outlasted a gated relay's deadline. Each plant
+  // observed by hand 2026-11-23 with the planted text shown, EXIT=1; restored by the surgical
+  // inverse, `cmp` 0.
+  {
+    id: 'B26a',
+    why:
+      '47-GAPS B26: `FabricNode.start` asks its relays again after `serveAgent`. Without it, a ' +
+      'gated relay that refused the RESERVE sent before enrolment finished never holds the joiner.',
+    file: 'packages/node/src/fabric-node.ts',
+    find: '    if (certificate !== null && relayPeerIds.length > 0) {\n      void relayReask.reask(',
+    replace: '    if (certificate !== null && relayPeerIds.length < 0) {\n      void relayReask.reask(',
+    caughtBy: ['packages/node/src/enrol-through-a-closed-door.node.test.ts'],
+    // Observed: `Tests  2 failed | 1 passed | 4 skipped (7)`, `timed out waiting for the gated
+    // relay to hold the enrolled joiner; observed {"reserved":[],...}`.
+    signature: 'reserves the joiner on the gated relay once it holds a certificate',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
+  {
+    id: 'B26b',
+    why:
+      '47-GAPS B26: the re-ask runs only with a certificate held. Without the guard, a node that ' +
+      'has nothing new to show sends a gated relay another RESERVE.',
+    file: 'packages/node/src/fabric-node.ts',
+    find: '    if (certificate !== null && relayPeerIds.length > 0) {\n      void relayReask.reask(',
+    replace: '    if (relayPeerIds.length > 0) {\n      void relayReask.reask(',
+    caughtBy: ['packages/node/src/enrol-through-a-closed-door.node.test.ts'],
+    // Observed: `Tests  1 failed | 1 passed | 5 skipped (7)`, `the gate being asked about the
+    // uncertified joiner only once stopped holding after 0ms`.
+    signature: 'does not ask a refusing relay again for a joiner that holds no certificate',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
+  // 47-GAPS B28: the browser lane's cold worker start inside the task deadline. Observed by
+  // hand 2026-11-24 with the planted text shown, EXIT=1; restored by the surgical inverse,
+  // `cmp` 0.
+  {
+    id: 'B28a',
+    why:
+      '47-GAPS B28: this file\'s tabs run under a deadline above a worker\'s start-up, which the ' +
+      'deadline counts. Below it, a worker that starts slowly under load gets the task refused ' +
+      'as `execution exceeded`, and a case about network reach reads a timeout.',
+    file: 'packages/browser/src/network-reach-composition.browser.test.ts',
+    find: 'const WORKER_START_TOLERANT_DEADLINE_MS = 45_000\n',
+    replace: 'const WORKER_START_TOLERANT_DEADLINE_MS = 600\n',
+    caughtBy: ['packages/browser/src/network-reach-composition.browser.test.ts'],
+    // Observed: `Tests  3 failed | 69 skipped (72)`, `refused: execution exceeded 600ms on
+    // 12D3KooW…: expected false to be true`, on each of the three engines. Re-run 2026-11-24
+    // after 47-GAPS B32 named the reason: `Tests  3 failed | 69 passed (72)`, `refused: worker
+    // did not start within 600ms on 12D3KooW…`, caught.
+    signature: 'allows for a slow worker start: the deadline counts it, and the file deadline covers it',
+    signatureSource: 'test-title',
+    project: 'browser',
+  },
+  // 47-GAPS B29: one refused RESERVE recorded once. Observed by hand 2026-11-24 with the
+  // planted text shown, EXIT=1; restored by the surgical inverse, `cmp` 0.
+  {
+    id: 'B29a',
+    why:
+      '47-GAPS B29: `ReservationWatcher` records a failure only from the line libp2p logs where ' +
+      'it throws it. Classifying every line counts the same Error again at each catch on the way ' +
+      'up: three refusals for one refused RESERVE.',
+    file: 'packages/node/src/reservation-watch.ts',
+    find: '      const failure = classifyReservationFailure(formatter)\n',
+    replace: '      const failure = classifyReservationFailure(message)\n',
+    caughtBy: ['packages/node/src/enrol-through-a-closed-door.node.test.ts'],
+    // Observed: `Tests  1 failed | 7 skipped (8)`, `one refusal recorded per RESERVE the gate
+    // refused: expected { refusals: 3, consulted: 1 } to deeply equal { refusals: 1, consulted: 1 }`.
+    signature: 'does not ask a refusing relay again for a joiner that holds no certificate',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
+  // 47-GAPS B30: a node stopped while its relay re-ask was in flight. Each plant observed by
+  // hand 2026-11-24 with the planted text shown, EXIT=1; restored by the surgical inverse,
+  // `cmp` 0. The browser tier's matching call (`browser-node.ts` `stop`) has no entry: with it
+  // removed the whole `browser` lane stayed green (`Tests  8343 passed`), because no browser
+  // spec holds a live relay. Recorded in 47-GAPS B30.
+  {
+    id: 'B30a',
+    why:
+      '47-GAPS B30: `FabricNode.stop` stops the relay re-ask first. Without it, an ask queued ' +
+      'behind another relay\'s RESERVE is dropped unsettled by the transport\'s stop and holds ' +
+      'its 10 s timer past the stop, keeping a Node process alive.',
+    file: 'packages/node/src/fabric-node.ts',
+    // Re-anchored 2026-11-24: 47-GAPS B34 put its release loop between these two lines.
+    find: '    this.#relayReask.stop()\n    // 47-GAPS B34: what the start armed last',
+    replace: '    // 47-GAPS B34: what the start armed last',
+    caughtBy: ['packages/node/src/enrol-through-a-closed-door.node.test.ts'],
+    // Observed: `Tests  1 failed | 7 skipped (8)`, `the stopped node still holds re-ask timers:
+    // expected { liveReaskTimers: 1, …(1) } to deeply equal { liveReaskTimers: +0, …(1) }`.
+    signature: 'releases every re-ask timer when it stops',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
+  {
+    id: 'B30b',
+    why:
+      '47-GAPS B30: `RelayReask.stop` settles an ask still pending. Without it the ask waits ' +
+      'out its bound, and its timer, after the node stopped.',
+    file: 'packages/libp2p/src/relay-reask.ts',
+    find: '    onStop = () => {\n      resolve(stopped)\n    }\n',
+    replace: '    onStop = () => {\n      void stopped\n    }\n',
+    caughtBy: ['packages/libp2p/src/relay-reask.test.ts', 'packages/node/src/enrol-through-a-closed-door.node.test.ts'],
+    // Observed: `Tests  2 failed | 2 passed | 13 skipped (17)`, `Error: Test timed out in
+    // 5000ms.` (the unit case) and `liveReaskTimers: 1` (the node case).
+    signature: 'settles an ask still pending when stopped, and asks nothing more',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
+  // 47-GAPS B32, orchestrator ruling delegated by the owner 2026-11-24: a task whose thread did
+  // not start before the deadline is refused with its own reason, not as `execution exceeded`.
+  // Each plant observed by hand 2026-11-24 with the planted text shown, EXIT=1; restored by the
+  // surgical inverse, `cmp` 0.
+  {
+    id: 'B32a',
+    why:
+      '47-GAPS B32: at the deadline the executor reads whether the thread started. Without it a ' +
+      'worker that never started is refused as `execution exceeded`, the reason a guest that ' +
+      'overran gets, and a requestor reads the module as at fault for a slow start-up.',
+    file: 'packages/core/src/executor/worker-executor.ts',
+    find: '    const started = this.#startedThreads.has(thread)\n',
+    replace: '    const started = true\n',
+    caughtBy: ['packages/core/src/executor/worker-executor.test.ts', 'packages/node/src/execution-deadline.node.test.ts'],
+    // Observed: `Tests  2 failed | 29 passed (31)`, `+   "reason": "execution exceeded 40ms on
+    // server-7"` (the unit case) and `"execution exceeded 300ms on node"` (the real thread).
+    signature: 'refuses a task whose thread never said it started, with its own reason',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
+  {
+    id: 'B32b',
+    why:
+      '47-GAPS B32: the tab\'s thread adapter routes the worker\'s start report to `onStart`. ' +
+      'Without it every tab thread counts as started when posted to, and a worker that never ' +
+      'started is refused as an overrun again.',
+    file: 'packages/browser/src/dom-thread.ts',
+    find: '    onStart: (handler: () => void) => {\n',
+    replace: '    onStartDropped: (handler: () => void) => {\n',
+    caughtBy: ['packages/browser/src/network-reach-composition.browser.test.ts'],
+    // Observed: `Tests  3 failed | 99 passed (102)`, `+   "reason": "execution exceeded 300ms on
+    // 12D3KooW…"` on each of the three engines.
+    signature: 'allows for a slow worker start: the deadline counts it, and the file deadline covers it',
+    signatureSource: 'test-title',
+    project: 'browser',
+  },
+  {
+    id: 'B32c',
+    why:
+      '47-GAPS B32: the Node thread entry reports its start before it can run a guest. Without ' +
+      'the report a guest that spins on a fresh thread reads as a thread that never started, ' +
+      'and a looping module escapes the reason that names it.',
+    file: 'packages/node/src/task-executor.worker-thread.ts',
+    find: '  port.postMessage(THREAD_STARTED)\n',
+    replace: '',
+    caughtBy: ['packages/node/src/execution-deadline.node.test.ts'],
+    // Observed: `Tests  1 failed | 3 passed (4)`, `+   "reason": "worker did not start within
+    // 3000ms on node"` on the first control. Re-pointed 2026-11-24 to a control with no
+    // deadline: `Tests  1 failed | 3 passed (4)`, `the thread never reported its start while its
+    // guest spun: expected false to be true`.
+    signature: 'reports its start on a cold thread whose guest spins',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
+  {
+    id: 'B32d',
+    why:
+      '47-GAPS B32: the tab\'s thread entry reports its start before it can run a guest. Without ' +
+      'the report a guest that spins on a fresh worker reads as a worker that never started, ' +
+      'and a looping module escapes the reason that names it.',
+    file: 'packages/browser/src/task-executor.worker.ts',
+    find: '  self.postMessage(THREAD_STARTED)\n',
+    replace: '',
+    caughtBy: ['packages/browser/src/worker-executor.browser.test.ts'],
+    // Observed: `Tests  3 failed`, `expected 'worker did not start within 600ms on …' to match
+    // /exceeded \d+ms/`, on each of the three engines. Re-pointed 2026-11-24 (47-GAPS B33): the
+    // spin case now starts its worker before the clock, so it would read this plant only by its
+    // own timeout (observed: `Test timed out in 60000ms`). Re-pointed again the same day to the
+    // cold-worker spin control, which holds what the spin case no longer does: observed `the
+    // worker never reported its start while its guest spun: expected false to be true`, and
+    // `expected [ 'answer true' ] to strictly equal [ 'started', 'answer true' ]` beside it, on
+    // each of the three engines.
+    signature: 'reports its start on a cold worker whose guest spins',
+    signatureSource: 'test-title',
+    project: 'browser',
+  },
+  // 47-GAPS B34: `stop()` releases what `start` armed after it built the node. Each plant
+  // observed by hand 2026-11-24 with the planted text shown, EXIT=1; restored by the surgical
+  // inverse, `cmp` 0.
+  {
+    id: 'B34a',
+    why:
+      '47-GAPS B34: `FabricNode.stop` runs the releases `start` armed last. Without it a stopped ' +
+      'node keeps its certificate renewal timer, which fires later and renews over a stopped ' +
+      'endpoint, and its `peer:identify` listeners.',
+    file: 'packages/node/src/fabric-node.ts',
+    find: '    for (const release of this.#armedByStart.splice(0)) release()\n',
+    replace: '    void this.#armedByStart\n',
+    caughtBy: ['packages/node/src/enrol-through-a-closed-door.node.test.ts'],
+    // Observed: `Tests  1 failed | 8 skipped (9)`, `before stop {"renewalTimers":1,"joiner":3,
+    // "door":2}: expected { Object (renewalTimers, joiner, ...) } to deeply equal`.
+    signature: 'holds no renewal timer and no peer-arrival listener after stop',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
+  {
+    id: 'B34b',
+    why:
+      '47-GAPS B34: `BrowserNode.stop` runs the releases `start` armed last. Without it a stopped ' +
+      'tab keeps its certificate renewal timer and its `peer:identify` listeners.',
+    file: 'packages/browser/src/browser-node.ts',
+    find: '    for (const release of this.#armedByStart.splice(0)) release()\n',
+    replace: '    void this.#armedByStart\n',
+    caughtBy: ['packages/browser/src/network-reach-composition.browser.test.ts'],
+    // Observed: `Tests  3 failed`, `before stop {"renewalTimers":1,"listeners":3}: expected {
+    // renewalTimers: 1, listeners: 3 } to deeply equal { renewalTimers: +0, listeners: +0 }`, on
+    // each of the three engines.
+    signature: 'holds no renewal timer and no peer-arrival listener after stop',
+    signatureSource: 'test-title',
+    project: 'browser',
+  },
+  // 47-GAPS B33: the spin case's worker started before the deadline's clock. Observed by hand
+  // 2026-11-24 with the planted text shown, EXIT=1; restored by the surgical inverse, `cmp` 0.
+  {
+    id: 'B33a',
+    why:
+      '47-GAPS B33: the spin case hands the executor a worker that has started, with its start ' +
+      'report replayed. Without the replay the executor reads the thread as never started and ' +
+      'the case cannot say whether a spinning guest was killed by the deadline.',
+    file: 'packages/browser/src/worker-executor.browser.test.ts',
+    find: "      if (type === 'message') queueMicrotask(() => listener(new MessageEvent('message', { data: THREAD_STARTED })))\n",
+    replace: '      void THREAD_STARTED\n',
+    caughtBy: ['packages/browser/src/worker-executor.browser.test.ts'],
+    // Observed: `Tests  3 failed | 27 passed (30)`, `expected 'worker did not start within 600ms
+    // on …' to match /exceeded \d+ms/`, on each of the three engines.
+    signature: 'fails a real spinning guest on time and computes again on the replacement thread',
+    signatureSource: 'test-title',
+    project: 'browser',
+  },
+  // 47-GAPS B36: a task that waited in the queue past its deadline, its guest never run, is
+  // refused as `queued past deadline <n>ms`, not as an overrun. Each plant observed by hand
+  // 2026-11-24 with the planted text shown, EXIT=1; restored by the surgical inverse, `cmp` 0.
+  {
+    id: 'B36a',
+    why:
+      '47-GAPS B36: a task that could not get a thread is marked as having waited. Without the ' +
+      'mark the tail drained at the head\'s expiry reads `worker did not start`, and nothing says ' +
+      'its budget went on the queue.',
+    file: 'packages/core/src/executor/worker-executor.ts',
+    find: '      if (waiting !== undefined) waiting.queued = true\n',
+    replace: '      void waiting\n',
+    caughtBy: ['packages/core/src/executor/worker-executor.test.ts', 'packages/node/src/execution-deadline.node.test.ts'],
+    // Observed: `Tests  2 failed | 32 passed (34)`, `+   "reason": "worker did not start within
+    // 40ms on server-7"` (the unit case) and `"worker did not start within 300ms on node"`.
+    signature: 'refuses a queued task whose thread never started as queued, not as an overrun',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
+  {
+    id: 'B36b',
+    why:
+      '47-GAPS B36: at the deadline the executor reads the mark for a task whose thread did not ' +
+      'start. Without the read a waited task gets the start reason, on a real thread too.',
+    file: 'packages/core/src/executor/worker-executor.ts',
+    find: '        : waiting.queued\n',
+    replace: '        : false\n',
+    caughtBy: ['packages/node/src/execution-deadline.node.test.ts', 'packages/core/src/executor/worker-executor.test.ts'],
+    // Observed: `Tests  2 failed | 32 passed (34)`, `+   "reason": "worker did not start within
+    // 300ms on node"` (the real thread) and the same text at 40ms on the unit case.
+    signature: 'refuses a task that waited for the only thread past its deadline as queued (47-GAPS B36)',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
+  {
+    id: 'B36c',
+    why:
+      '47-GAPS B36: a task that waited and whose thread started ran its guest, so it is still an ' +
+      'overrun. Without the started read first, a guest that spun after a wait gets the ' +
+      'non-blaming queued reason.',
+    file: 'packages/core/src/executor/worker-executor.ts',
+    find: '      reason: started\n',
+    replace: '      reason: started && !waiting.queued\n',
+    caughtBy: ['packages/core/src/executor/worker-executor.test.ts'],
+    // Observed: `Tests  2 failed | 27 passed (29)`, `+   "reason": "queued past deadline 40ms on
+    // server-7"`, on the control and on the pool's queued-budget case.
+    signature: 'still refuses a queued task whose thread started as an overrun',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
+  // 47-GAPS B35: the two Stop cases run on a worker that has started, so the guest spins when
+  // Stop lands. One plant, a Stop that kills only threads which have not started, signed once
+  // per case. Observed by hand 2026-11-24, EXIT=1; restored by the surgical inverse, `cmp` 0.
+  // On the cases before B35 the same plant left `leaves the main thread responsive throughout`
+  // green on all three engines (it asserted nothing after Stop), and the first case caught it
+  // only because its cold worker started inside 250 ms on a quiet host.
+  {
+    id: 'B35a',
+    why:
+      '47-GAPS B35: Stop takes away a thread whose guest is running. Without it the spinning ' +
+      'thread stays live after Stop, which a case on a cold worker cannot see.',
+    file: 'packages/core/src/executor/worker-executor.ts',
+    find: "    for (const thread of [...this.#live]) this.#discardThread(thread, 'executor stopped')\n",
+    replace: "    for (const thread of [...this.#live]) if (!this.#startedThreads.has(thread)) this.#discardThread(thread, 'executor stopped')\n",
+    caughtBy: ['packages/browser/src/worker-executor.browser.test.ts'],
+    // Observed: `Tests  9 failed | 27 passed (36)`, `expected true to be false` on
+    // `threadAlive`, three cases on each of the three engines.
+    signature: 'ends a task that would otherwise never end',
+    signatureSource: 'test-title',
+    project: 'browser',
+  },
+  {
+    id: 'B35b',
+    why:
+      '47-GAPS B35: the same plant, read by the responsiveness case, which now asserts the ' +
+      'outcome and the thread after Stop.',
+    file: 'packages/core/src/executor/worker-executor.ts',
+    find: "    for (const thread of [...this.#live]) this.#discardThread(thread, 'executor stopped')\n",
+    replace: "    for (const thread of [...this.#live]) if (!this.#startedThreads.has(thread)) this.#discardThread(thread, 'executor stopped')\n",
+    caughtBy: ['packages/browser/src/worker-executor.browser.test.ts'],
+    // Observed: `Stop must take the spinning thread away: expected true to be false`, on each
+    // of the three engines.
+    signature: 'leaves the main thread responsive throughout',
+    signatureSource: 'test-title',
+    project: 'browser',
+  },
+  // 47-GAPS B23, owner ruling 2026-11-23: the hosted runtime's name and version in the usage
+  // telemetry, length-capped, with the disclosure updated. Each plant observed by hand
+  // 2026-11-23 with the planted text shown, EXIT=1; restored by the surgical inverse, `cmp` true.
+  {
+    id: 'B23a',
+    why:
+      '47-GAPS B23: the funnel carries a runtime name cut to 15 characters. Without the cut the ' +
+      'sender sends up to the 128 that hello admits, and the collector refuses the whole report, ' +
+      'so a long-named runtime is never counted.',
+    file: 'packages/net/src/funnel-schema.ts',
+    find: 'const runtimeName = provider.name.slice(0, FUNNEL_RUNTIME_NAME_MAX_CHARS)',
+    replace: 'const runtimeName = provider.name',
+    caughtBy: ['packages/net/src/funnel-schema.test.ts'],
+    // Observed: `Tests  1 failed | 26 passed (27)`, `expected 'nnnn…' to be 'nnnn…'`.
+    signature: 'cuts an over-long name and version to exactly the cap',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
+  {
+    id: 'B23b',
+    why: '47-GAPS B23: the same cut for the runtime version, at 15 characters.',
+    file: 'packages/net/src/funnel-schema.ts',
+    find: 'const runtimeVersion = provider.version.slice(0, FUNNEL_RUNTIME_VERSION_MAX_CHARS)',
+    replace: 'const runtimeVersion = provider.version',
+    caughtBy: ['packages/net/src/funnel-schema.test.ts'],
+    // Observed: `Tests  1 failed | 26 passed (27)`, `expected 'vvvv…' to be 'vvvvvvvvvvvvvvv'`.
+    signature: 'cuts an over-long name and version to exactly the cap',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
+  {
+    id: 'B23c',
+    why:
+      '47-GAPS B23: the runtime report carries the name and version. Without them the report ' +
+      'says a runtime was hosted and not which, and the collector refuses it.',
+    file: 'packages/browser/src/funnel-reporter.ts',
+    find: "return this.#offer({ kind: 'runtime', population: this.#population, ...label })",
+    replace: "return this.#offer({ kind: 'runtime', population: this.#population } as FunnelReport)",
+    caughtBy: ['packages/browser/src/funnel-reporter.test.ts'],
+    // Observed: `Tests  2 failed`, `expected [ { kind: 'runtime', …(1) } ] to deeply equal
+    // [ { kind: 'runtime', …(3) } ]`.
+    signature: 'sends a runtime report with exactly the four fields, and no stage, hour or class',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
+  {
+    id: 'B23d',
+    why:
+      '47-GAPS B23: a runtime recorded after the page wired its telemetry reaches the observer. ' +
+      'Without this loop only the replay runs, and every runtime that says hello later is missing ' +
+      'from the funnel.',
+    file: 'packages/net/src/host-runtime.ts',
+    find: '    for (const observer of this.#observers) observer({ name: provider.name, version: provider.version })\n',
+    replace: '',
+    caughtBy: ['packages/net/src/host-runtime-protocol.test.ts'],
+    // Observed: `Tests  1 failed | 25 passed (26)`, `expected [ 'early@1' ] to deeply equal
+    // [ 'early@1', 'late@2' ]`.
+    signature: 'tells an observer the providers already recorded, then each new one once (47-GAPS B23)',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
+  {
+    id: 'B23e',
+    why: "47-GAPS B23 on the tab tier, as B23d is the unit's: a real hello through a real tab reaches the reporter's send port.",
+    file: 'packages/net/src/host-runtime.ts',
+    find: '    for (const observer of this.#observers) observer({ name: provider.name, version: provider.version })\n',
+    replace: '',
+    caughtBy: ['packages/browser/src/host-runtime.browser.test.ts'],
+    // Observed: `Tests  3 failed`, one per engine, `expected [] to deeply equal
+    // [ { kind: 'runtime', …(3) } ]`.
+    signature: '47-GAPS B23 - the hello name and version reach the funnel, capped, as the demo wires them',
+    signatureSource: 'test-title',
+    project: 'browser',
+  },
+  {
+    id: 'B23f',
+    why:
+      '47-GAPS B23: runtime names are not a closed list, so byRuntime is bounded by a cap. Without ' +
+      'the cap the map grows with every new name, and the record ceiling stops being a bound.',
+    file: 'packages/cloudflare/src/funnel-journal.ts',
+    find: 'const key = pair in byRuntime || distinct < FUNNEL_RUNTIME_KEYS_MAX ? pair : FUNNEL_RUNTIME_OVERFLOW_KEY',
+    replace: 'const key = pair in byRuntime || distinct >= 0 ? pair : FUNNEL_RUNTIME_OVERFLOW_KEY',
+    caughtBy: ['packages/cloudflare/src/funnel-journal.test.ts'],
+    // Observed: `Tests  1 failed | 18 passed (19)`, `expected 1 to be undefined`.
+    signature: 'folds a new pair past the cap into the overflow cell, and never evicts',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
+  {
+    id: 'B23g',
+    why:
+      '47-GAPS B23: the collector refuses a runtime label over its cap. Without the length check ' +
+      'a sender that does not cut can bank a label of any length.',
+    file: 'packages/net/src/funnel-schema.ts',
+    find: "return typeof value === 'string' && value.length <= max && RUNTIME_LABEL_PATTERN.test(value)",
+    replace: "return typeof value === 'string' && max > 0 && RUNTIME_LABEL_PATTERN.test(value)",
+    caughtBy: ['packages/net/src/funnel-schema.test.ts'],
+    // Observed: `Tests  1 failed | 26 passed (27)`, `expected { kind: 'runtime', …(3) } to be null`.
+    signature: 'the collector refuses a runtime report over the cap, outside the alphabet, or incomplete',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
+  {
+    id: 'B23h',
+    why:
+      '47-GAPS B23: the disclosure names the runtime name and its cap. Without the cap a visitor ' +
+      'is not told how much of a self-declared name leaves the device.',
+    file: 'packages/browser/src/disclosure.ts',
+    find: '`the runtime name, cut to ${String(FUNNEL_RUNTIME_NAME_MAX_CHARS)} characters, and the ` +',
+    replace: '`the runtime name, and the ` +',
+    caughtBy: ['packages/node/src/disclosure-four-elements.node.test.ts'],
+    // Observed: `Tests  1 failed | 8 passed (9)`, `expected 'Six named steps …' to contain
+    // 'the runtime name, cut to 15 characters'` (observed at the first cap, 32; re-run at 15).
+    signature: 'RUN-04: the counted record is enumerated, closed, and says what it does not hold',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
+  {
+    id: 'B23i',
+    why:
+      '47-GAPS B23: the deployed object holds a record banked before byRuntime existed. Without ' +
+      'this default the next deploy throws on that record and the funnel stops banking.',
+    file: 'packages/cloudflare/src/funnel-journal.ts',
+    find: "byRuntime: source['byRuntime'] === undefined ? {} : readCells(source, 'byRuntime'),",
+    replace: "byRuntime: readCells(source, 'byRuntime'),",
+    caughtBy: ['packages/cloudflare/src/funnel-journal.test.ts'],
+    // Observed: `Tests  1 failed | 18 passed (19)`, MalformedFunnelJournalError.
+    signature: 'reads a record banked before 2026-11-23, which has no byRuntime map, and banks onto it',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
+  {
+    id: 'B23j',
+    why:
+      '47-GAPS B23: the caps are 15 so that no admissible runtime label is identifier-shaped by ' +
+      "the store's own scan (16 hex or 22 base64url). At 16 a runtime can name its version with " +
+      "a 16-hex handle, it is banked, and the disclosure's no-identifier claim is false.",
+    file: 'packages/net/src/funnel-schema.ts',
+    find: 'export const FUNNEL_RUNTIME_VERSION_MAX_CHARS = 15',
+    replace: 'export const FUNNEL_RUNTIME_VERSION_MAX_CHARS = 16',
+    caughtBy: ['packages/cloudflare/src/funnel-collector.e2e.test.ts'],
+    // Observed by hand 2026-11-23: EXIT=1, `Tests  1 failed | 6 passed (7)`, `an identifier-shaped
+    // run is in the funnel record … expected '0123456789abcdef' to be null`. Restored by the
+    // surgical inverse; `cmp` true.
+    signature: 'holds no IP address and no cross-session identifier — every key, every byte',
+    signatureSource: 'test-title',
+    project: 'e2e',
+  },
+  {
+    id: 'PSL1',
+    why:
+      '47-GAPS B2: an exception rule (`!www.ck`) is what keeps a name under a wildcard rule registrable. Without it the check refuses `www.ck`, a grant the operator\'s list allows.',
+    file: 'packages/core/src/public-suffix.ts',
+    find: '    if (rules.exception.has(labels.slice(i).join(\'.\')))',
+    replace: '    if (false as boolean)',
+    caughtBy: ['packages/core/src/public-suffix.test.ts'],
+    // Observed by hand 2026-11-23 EXIT=1, `Tests  2 failed | 5 passed (7)`, `expected 'www.ck' to be 'ck'`. Restored by the surgical inverse; `cmp` 0.
+    signature: 'reads wildcard and exception rules: *.ck makes foo.ck a suffix, !www.ck makes www.ck registrable',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
+  {
+    id: 'PSL2',
+    why:
+      '47-GAPS B2: a wildcard rule (`*.ck`) makes every name one label under it a public suffix. Without it `foo.ck` reads as registrable, and a grant of it, which spans every `*.foo.ck` registrant, is accepted.',
+    file: 'packages/core/src/public-suffix.ts',
+    find: 'if (i + 1 < labels.length && rules.wildcard.has(',
+    replace: 'if (false as boolean && rules.wildcard.has(',
+    caughtBy: ['packages/core/src/public-suffix.test.ts'],
+    // Observed by hand 2026-11-23 EXIT=1, `Tests  2 failed | 5 passed (7)`, `expected 'ck' to be 'foo.ck'`. Restored by the surgical inverse; `cmp` 0.
+    signature: 'reads wildcard and exception rules: *.ck makes foo.ck a suffix, !www.ck makes www.ck registrable',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
+  {
+    id: 'PSL3',
+    why:
+      '47-GAPS B2: the case the gap names. Without this branch a grant of `*.co.uk` (every registrable domain under `co.uk`) is accepted with the check on.',
+    file: 'packages/core/src/public-suffix.ts',
+    find: '  if (publicSuffixOf(rules, base) === base) {',
+    replace: '  if (false as boolean) {',
+    caughtBy: ['packages/core/src/public-suffix.test.ts'],
+    // Observed by hand 2026-11-23 EXIT=1, `Tests  3 failed | 4 passed (7)`, `expected null to be 'spans every registrable domain under …'`. Restored by the surgical inverse; `cmp` 0.
+    signature: 'refuses a public suffix and a wildcard over one, and accepts a registrable domain and a wildcard under it',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
+  {
+    id: 'PSL4',
+    why:
+      '47-GAPS B2: an exact grant of a public suffix (`co.uk`, `github.io`). Without it the check accepts a grant naming a suffix itself.',
+    file: 'packages/core/src/public-suffix.ts',
+    find: '    return publicSuffixOf(rules, pattern) === pattern ?',
+    replace: '    return (false as boolean) ?',
+    caughtBy: ['packages/core/src/public-suffix.test.ts'],
+    // Observed by hand 2026-11-23 EXIT=1, `Tests  4 failed | 3 passed (7)`, `expected null to be 'is a public suffix in the operator\'s…'`. Restored by the surgical inverse; `cmp` 0.
+    signature: 'refuses a public suffix and a wildcard over one, and accepts a registrable domain and a wildcard under it',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
+  {
+    id: 'PSL5',
+    why:
+      '47-GAPS B2: a wildcard over a registrable name with a listed suffix under it (`*.hosting.example` beside `user.hosting.example`) spans more than one registrable domain. Without this scan it is accepted.',
+    file: 'packages/core/src/public-suffix.ts',
+    find: '    if (name.endsWith(under)) {',
+    replace: '    if (false as boolean) {',
+    caughtBy: ['packages/core/src/public-suffix.test.ts'],
+    // Observed by hand 2026-11-23 EXIT=1, `Tests  1 failed | 6 passed (7)`, `expected null to be 'spans more than one registrable domai…'`. Restored by the surgical inverse; `cmp` 0.
+    signature: 'refuses a wildcard with a listed suffix under it, a U-label rule by its A-label, and a single label',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
+  {
+    id: 'PSL6',
+    why:
+      '47-GAPS B2: a list with no rule (an empty file, a page of comments) would check only the implicit `*` rule while the operator believes the list is in force. Without this refusal it parses.',
+    file: 'packages/core/src/public-suffix.ts',
+    find: '  if (normal.size + wildcard.size + exception.size === 0) {',
+    replace: '  if (false as boolean) {',
+    caughtBy: ['packages/core/src/public-suffix.test.ts'],
+    // Observed by hand 2026-11-23 EXIT=1, `Tests  2 failed | 5 passed (7)`, `expected { ok: true, …(1) } to deeply equal { ok: false, line: +0, …(1) }`. Restored by the surgical inverse; `cmp` 0.
+    signature: 'refuses a malformed list by line, and a list with no rule, never reading either as off',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
+  {
+    id: 'PSL7',
+    why:
+      '47-GAPS B2: the grant is the intersection over a chain\'s links. Reading link 0 alone refuses a chain whose onward link narrows `*.co.uk` to `example.co.uk`, which grants one registrable domain.',
+    file: 'packages/core/src/public-suffix.ts',
+    find: 'onward.reduce((set, link) => intersectHostPatterns(set, link.hosts ?? []), first?.hosts ?? [])',
+    replace: '(first?.hosts ?? [])',
+    caughtBy: ['packages/core/src/public-suffix.test.ts'],
+    // Observed by hand 2026-11-23 EXIT=1, `Tests  1 failed | 6 passed (7)`, `expected { chain: +0, pattern: '*.co.uk', …(1) } to be null`. Restored by the surgical inverse; `cmp` 0.
+    signature: 'checks each chain\'s granted set, the intersection over its links, and names the chain',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
+  {
+    id: 'PSL8',
+    why:
+      '47-GAPS B2: a real list holds U-label rules and grants hold A-labels. Without the conversion a U-label rule fails the canonical form and the operator\'s whole list is refused.',
+    file: 'packages/core/src/public-suffix.ts',
+    find: '    .map(aLabelOf)',
+    replace: '    .map((label) => label)',
+    caughtBy: ['packages/core/src/public-suffix.test.ts'],
+    // Observed by hand 2026-11-23 EXIT=1, 6 of 7 failed, `fixture did not parse: "公司.cn" is not a rule: host "公司.cn" is not lower-case ASCII`. Restored by the surgical inverse; `cmp` 0.
+    signature: 'reads every rule kind, both sections, U-labels as A-labels, and only up to the first whitespace',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
+  {
+    id: 'PSL9',
+    why:
+      '47-GAPS B2: the Node tier\'s start check. Without it a programmatic `reachGrants.publicSuffixList` is never read, and a node given a list starts with a `*.co.uk` grant.',
+    file: 'packages/node/src/fabric-node.ts',
+    find: '    if (suffixList !== undefined) refusePublicSuffixGrants(',
+    replace: '    if (false as boolean) refusePublicSuffixGrants(',
+    caughtBy: ['packages/node/src/reach-fetch.node.test.ts'],
+    // Observed by hand 2026-11-23 (`-t "B2\\]"`): EXIT=1, `Tests  2 failed | 1 passed | 68 skipped (71)`, the start resolved where a rejection was expected (vitest printed `PrettyFormatPluginError` formatting the node). Restored by the surgical inverse; `cmp` 0.
+    signature: '[47-GAPS B2] with a public-suffix list, refuses to start by name with a suffix grant and starts with a registrable domain',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
+  {
+    id: 'PSL10',
+    why:
+      '47-GAPS B2, the owner\'s "off by default": with no list the start must be the old start. Run unconditionally on a node with grants, the check refuses every such node.',
+    file: 'packages/node/src/fabric-node.ts',
+    find: '    if (suffixList !== undefined) refusePublicSuffixGrants(suffixList,',
+    replace: '    if (options.reachGrants !== undefined) refusePublicSuffixGrants(suffixList ?? \'\',',
+    caughtBy: ['packages/node/src/reach-fetch.node.test.ts'],
+    // Observed by hand 2026-11-23 (`-t "B2\\]"`): EXIT=1, `Tests  1 failed | 2 passed | 68 skipped (71)`, `ReachSuffixConfigError: reachGrants.publicSuffixList holds no rule`. A first plant that ran it on every node failed the provider in `beforeAll` and named no case. Restored by the surgical inverse; `cmp` 0.
+    signature: '[47-GAPS B2] off by default: with no public-suffix list a *.co.uk grant starts and offers reach as before',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
+  {
+    id: 'PSL11',
+    why:
+      '47-GAPS B2: the tab\'s start check, PSL9\'s rule. Without it a tab given a list starts with a `*.co.uk` grant.',
+    file: 'packages/browser/src/browser-node.ts',
+    find: '    if (suffixList !== undefined) refusePublicSuffixGrants(',
+    replace: '    if (false as boolean) refusePublicSuffixGrants(',
+    caughtBy: ['packages/browser/src/network-reach-composition.browser.test.ts'],
+    // Observed by hand 2026-11-23 (`-t "B2\\]"`): EXIT=1, `Tests  3 failed | 3 passed | 63 skipped (69)`, one per engine, the start resolved. Restored by the surgical inverse; `cmp` 0.
+    signature: '[47-GAPS B2] with a public-suffix list a tab refuses a suffix grant and a bad list by name, and starts with a registrable domain',
+    signatureSource: 'test-title',
+    project: 'browser',
+  },
+  {
+    id: 'PSL12',
+    why:
+      '47-GAPS B2, "off by default" on the tab: PSL10\'s rule.',
+    file: 'packages/browser/src/browser-node.ts',
+    find: '    if (suffixList !== undefined) refusePublicSuffixGrants(suffixList,',
+    replace: '    if (options.reachGrants !== undefined) refusePublicSuffixGrants(suffixList ?? \'\',',
+    caughtBy: ['packages/browser/src/network-reach-composition.browser.test.ts'],
+    // Observed by hand 2026-11-23 (`-t "B2\\]"`): EXIT=1, `Tests  3 failed | 3 passed | 63 skipped (69)`, `ReachSuffixConfigError: reachGrants.publicSuffixList holds no rule` on all three engines. Restored by the surgical inverse; `cmp` 0.
+    signature: '[47-GAPS B2] off by default: a tab with a *.co.uk grant and no public-suffix list offers reach as before',
+    signatureSource: 'test-title',
+    project: 'browser',
+  },
+  {
+    id: 'PSL13',
+    why:
+      '47-GAPS B2: the agent\'s refusal names the flags and exits 2. Without it the node start refuses the grant instead (exit 1, no flag named).',
+    file: 'packages/node/src/bin/agent.ts',
+    find: '  if (wide !== null) refuse(',
+    replace: '  if (false as boolean) refuse(',
+    caughtBy: ['packages/node/src/agent-handshake.node.test.ts'],
+    // Observed by hand 2026-11-23 (`-t "B2\\]"`): EXIT=1, `Tests  1 failed | 7 skipped (8)`, `expected 'the agent exited early with 1: agent.…' to match /exited early with 2/`. Restored by the surgical inverse; `cmp` 0.
+    signature: '[47-GAPS B2] --public-suffix-list is off by default, refuses a suffix grant and a bad list by name, and passes a registrable domain',
+    signatureSource: 'test-title',
+    project: 'agents',
+  },
+  {
+    id: 'PSL14',
+    why:
+      '47-GAPS B2, "off by default" at the agent: without `--public-suffix-list` the grants go to the node as they are. Read unconditionally, an agent with `--reach-grants` alone exits 2.',
+    file: 'packages/node/src/bin/agent.ts',
+    find: '  if (suffixPath === undefined) return decoded.grants',
+    replace: '  if (false as boolean) return decoded.grants',
+    caughtBy: ['packages/node/src/agent-handshake.node.test.ts'],
+    // Observed by hand 2026-11-23 (`-t "B2\\]"`): EXIT=1, `Tests  1 failed | 7 skipped (8)`, `expected 'the agent exited early with 2: agent.…' to be 'started configured'`. Restored by the surgical inverse; `cmp` 0.
+    signature: '[47-GAPS B2] --public-suffix-list is off by default, refuses a suffix grant and a bad list by name, and passes a registrable domain',
+    signatureSource: 'test-title',
+    project: 'agents',
+  },
+  {
+    id: 'PSL15',
+    why:
+      '47-GAPS B2: a list with no grants to check checks nothing. Without this refusal `--public-suffix-list` alone starts an agent that checks nothing.',
+    file: 'packages/node/src/bin/agent.ts',
+    find: '    if (suffixPath !== undefined) refuse(',
+    replace: '    if (false as boolean) refuse(',
+    caughtBy: ['packages/node/src/agent-handshake.node.test.ts'],
+    // Observed by hand 2026-11-23 (`-t "B2\\]"`): EXIT=1, `Tests  1 failed | 7 skipped (8)`, `expected 'started none' to match /exited early with 2[\\s\\S]*--public-su…/`. Restored by the surgical inverse; `cmp` 0.
+    signature: '[47-GAPS B2] --public-suffix-list is off by default, refuses a suffix grant and a bad list by name, and passes a registrable domain',
+    signatureSource: 'test-title',
+    project: 'agents',
+  },
+  {
+    id: 'PSL16',
+    why:
+      '47-GAPS B2: a malformed list must stop the agent by name. Without this refusal the agent crashes on the unparsed list (exit 1, no line named).',
+    file: 'packages/node/src/bin/agent.ts',
+    find: '  if (!suffixes.ok) refuse(',
+    replace: '  if (false as boolean) refuse(',
+    caughtBy: ['packages/node/src/agent-handshake.node.test.ts'],
+    // Observed by hand 2026-11-23 (`-t "B2\\]"`): EXIT=1, `Tests  1 failed | 7 skipped (8)`, `expected 'the agent exited early with 1: agent.…' to match /exited early with 2[\\s\\S]*--public-su…/` (`TypeError: … reading 'exception'`). Restored by the surgical inverse; `cmp` 0.
+    signature: '[47-GAPS B2] --public-suffix-list is off by default, refuses a suffix grant and a bad list by name, and passes a registrable domain',
+    signatureSource: 'test-title',
+    project: 'agents',
+  },
+  {
+    id: 'TDC1',
+    why:
+      '47.1 G3(a), 47.2-02, 2026-11-26: the e2e TURN harness spawns the turnserver that ' +
+      'scripts/build-coturn.sh built into <repo>/.cache/coturn before it falls back to PATH. Without ' +
+      'the existence branch a fresh clone that ran the script still fails both TURN specs.',
+    file: 'packages/node/src/e2e-browser-launch.ts',
+    find: "existsSync(built) ? built : 'turnserver'",
+    replace: "false ? built : 'turnserver'",
+    caughtBy: ['packages/node/src/hermetic-fixtures.node.test.ts'],
+    // Observed by hand 2026-11-26: EXIT=1, `Tests  1 failed | 6 passed (7)`, `expected 'turnserver' to be '/var/folders/…/o2-coturn-prefix-…/.cache/coturn/bin/turnserver'`. Restored by the surgical inverse; `cmp` 0.
+    signature: 'answers the repo prefix’s turnserver when the script has built one',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
+  {
+    id: 'TDC2',
+    why:
+      '47.1 G3(a), 47.2-02, 2026-11-26: the refusal on a missing turnserver names the repo script, ' +
+      'so a developer is told the one command that fixes it with no system install.',
+    file: 'packages/node/src/e2e-browser-launch.ts',
+    find: '`  bash scripts/build-coturn.sh\\n` +',
+    replace: '`  bash scripts\\n` +',
+    caughtBy: ['packages/node/src/hermetic-fixtures.node.test.ts'],
+    // Observed by hand 2026-11-26: EXIT=1, `Tests  1 failed | 6 passed (7)`, `expected 'could not start \'turnserver\': Error…' to contain 'scripts/build-coturn.sh'`. Restored by the surgical inverse; `cmp` 0.
+    signature: 'names the build script in its refusal',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
+  // 47-GAPS B37, 47.2-03: the failure kind WorkerExecutor sets on each site the plan's table
+  // classifies (TDK1-TDK8), and one site it leaves absent (TDK9). Each plant swaps the kind
+  // for the other value; run alone, sequentially, on a host with other projects' jobs.
+  {
+    id: 'TDK1',
+    why:
+      '47-GAPS B37, 47.2-03, 2026-11-26: a guest failure the thread reports is filed as the task\'s. Swapped to \'node\', a module that traps reads as the node\'s fault and escapes the kind a classifier holds against the task.',
+    file: 'packages/core/src/executor/worker-executor.ts',
+    find: '        failure: response.failure === \'node\' ? \'node\' : \'task\',\n',
+    replace: '        failure: response.failure === \'node\' ? \'node\' : \'node\',\n',
+    caughtBy: ['packages/core/src/executor/worker-executor.test.ts'],
+    // Observed by hand 2026-11-26: EXIT=1, `Tests  2 failed | 40 passed (42)`, `-   "failure": "task"` / `+   "failure": "node"` on the B37 case and on the B32 answered-thread case. Restored by the surgical inverse; `cmp` 0.
+    // Re-anchored 2026-11-26 by 47.2-04: the line became the ternary that reads the thread's own `failure` (47.2-04 ruling); the plant keeps its meaning, the absent arm swapped to 'node'. Re-observed by the mutation runner in 47.2-04.
+    signature: 'files a guest failure the thread reports against the task',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
+  {
+    id: 'TDK2',
+    why:
+      '47-GAPS B37, 47.2-03, 2026-11-26: an output that does not decode is filed as the task\'s: the guest ran and its output is what failed. Swapped to \'node\', a guest returning garbage blames the node that ran it.',
+    file: 'packages/core/src/executor/worker-executor.ts',
+    find: 'the output it returned is what failed.\n          failure: \'task\',\n',
+    replace: 'the output it returned is what failed.\n          failure: \'node\',\n',
+    caughtBy: ['packages/core/src/executor/worker-executor.test.ts'],
+    // Observed by hand 2026-11-26: EXIT=1, `Tests  1 failed | 41 passed (42)`, `expected 'node' to be 'task'`. Restored by the surgical inverse; `cmp` 0.
+    signature: 'files an output that does not decode against the task',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
+  {
+    id: 'TDK3',
+    why:
+      '47-GAPS B37, 47.2-03, 2026-11-26: the started half of the #expire ternary: a guest that overran on a started thread is the task\'s. Swapped to \'node\', a looping module reads as a node condition, the misfiling the overrun reason was written to prevent.',
+    file: 'packages/core/src/executor/worker-executor.ts',
+    find: '      failure: started ? \'task\' : \'node\',\n',
+    replace: '      failure: started ? \'node\' : \'node\',\n',
+    caughtBy: ['packages/core/src/executor/worker-executor.test.ts', 'packages/node/src/execution-deadline.node.test.ts'],
+    // Observed by hand 2026-11-26: EXIT=1, `Tests  6 failed | 36 passed (42)`, `-   "failure": "task"` / `+   "failure": "node"`, including the real-thread case in execution-deadline. On the browser lane the same plant read `Tests  3 failed | 36 passed (39)`, `expected 'node' to be 'task'` on the spin case, on each of the three engines. Restored by the surgical inverse; `cmp` 0.
+    signature: 'refuses a task whose thread started and then never answered as an overrun, as before',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
+  {
+    id: 'TDK4',
+    why:
+      '47-GAPS B37, 47.2-03, 2026-11-26: the not-started half of the same ternary: a thread that never started ran no guest, waited or not (B32, B36). Swapped to \'task\', a slow start-up or a long queue blames the module.',
+    file: 'packages/core/src/executor/worker-executor.ts',
+    find: '      failure: started ? \'task\' : \'node\',\n',
+    replace: '      failure: started ? \'task\' : \'task\',\n',
+    caughtBy: ['packages/core/src/executor/worker-executor.test.ts', 'packages/node/src/execution-deadline.node.test.ts'],
+    // Observed by hand 2026-11-26: EXIT=1, `Tests  5 failed | 37 passed (42)`, `-   "failure": "node"` / `+   "failure": "task"`, on the unit B32 and B36 cases and both real-thread cases. Restored by the surgical inverse; `cmp` 0.
+    signature: 'refuses a task whose thread never said it started, with its own reason',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
+  {
+    id: 'TDK5',
+    why:
+      '47-GAPS B37, 47.2-03, 2026-11-26: the no-thread queued arm of #expire: a task that never got a thread ran no guest. Swapped to \'task\', a node that cannot build a thread blames the module that waited.',
+    file: 'packages/core/src/executor/worker-executor.ts',
+    find: '        reason: queuedReason,\n        failure: \'node\',\n',
+    replace: '        reason: queuedReason,\n        failure: \'task\',\n',
+    caughtBy: ['packages/core/src/executor/worker-executor.test.ts'],
+    // Observed by hand 2026-11-26: EXIT=1, `Tests  1 failed | 41 passed (42)`, `-   "failure": "node"` / `+   "failure": "task"`. Restored by the surgical inverse; `cmp` 0.
+    signature: 'files a queued task that never got a thread against the node',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
+  {
+    id: 'TDK6',
+    why:
+      '47-GAPS B37, 47.2-03, 2026-11-26: execute on a stopped executor, the first return: a stopped node runs no guest. Swapped to \'task\', a visitor\'s Stop blames every module offered after it.',
+    file: 'packages/core/src/executor/worker-executor.ts',
+    find: 'a stopped node runs no guest.\n    if (this.#terminated) {\n      return {\n        ok: false,\n        reason: \'executor stopped\',\n        failure: \'node\',\n',
+    replace: 'a stopped node runs no guest.\n    if (this.#terminated) {\n      return {\n        ok: false,\n        reason: \'executor stopped\',\n        failure: \'task\',\n',
+    caughtBy: ['packages/core/src/executor/worker-executor.test.ts'],
+    // Observed by hand 2026-11-26: EXIT=1, `Tests  1 failed | 41 passed (42)`, `-   "failure": "node"` / `+   "failure": "task"`. On the browser lane `Tests  3 failed | 36 passed (39)`, `expected 'task' to be 'node'` on `refuses further work once stopped, and stays stopped`, on each of the three engines. Restored by the surgical inverse; `cmp` 0.
+    signature: 'files a task offered to a stopped executor against the node',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
+  {
+    id: 'TDK7',
+    why:
+      '47-GAPS B37, 47.2-03, 2026-11-26: terminate() settles what is still pending, the tasks that were queued and never ran, as the node\'s. Swapped to \'task\', Stop blames the modules it kept from running.',
+    file: 'packages/core/src/executor/worker-executor.ts',
+    find: '        reason: \'executor stopped\',\n        failure: \'node\',\n      })\n    }\n',
+    replace: '        reason: \'executor stopped\',\n        failure: \'task\',\n      })\n    }\n',
+    caughtBy: ['packages/core/src/executor/worker-executor.test.ts'],
+    // Observed by hand 2026-11-26: EXIT=1, `Tests  1 failed | 41 passed (42)`, `-   "failure": "node"` / `+   "failure": "task"`. On the browser lane `Tests  3 failed | 36 passed (39)` on the B37 queued-at-Stop case, on each of the three engines. Restored by the surgical inverse; `cmp` 0.
+    signature: 'files a queued task at Stop against the node, and leaves the running one unclassified',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
+  {
+    id: 'TDK8',
+    why:
+      '47-GAPS B37, 47.2-03, 2026-11-26: execute\'s second stopped return, after the block reads: Stop landed while the blocks were read, and no guest ran. Swapped to \'task\', a Stop during a slow read blames the module.',
+    file: 'packages/core/src/executor/worker-executor.ts',
+    find: 'it was pressed to prevent.\n    if (this.#terminated) {\n      return {\n        ok: false,\n        reason: \'executor stopped\',\n        failure: \'node\',\n',
+    replace: 'it was pressed to prevent.\n    if (this.#terminated) {\n      return {\n        ok: false,\n        reason: \'executor stopped\',\n        failure: \'task\',\n',
+    caughtBy: ['packages/core/src/executor/worker-executor.test.ts'],
+    // Observed by hand 2026-11-26: EXIT=1, `Tests  1 failed | 41 passed (42)`, `-   "failure": "node"` / `+   "failure": "task"`. Restored by the surgical inverse; `cmp` 0.
+    signature: 'files a task whose blocks were still being read when Stop landed against the node',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
+  {
+    id: 'TDK9',
+    why:
+      '47-GAPS B37, 47.2-03, 2026-11-26: a task settled by #discardThread (a thread\'s onError, or a guest running at Stop) carries no kind: the table classifies neither. A kind set there would file a dead thread or a stopped guest as the node\'s with no ruling behind it.',
+    file: 'packages/core/src/executor/worker-executor.ts',
+    find: '      this.#running.delete(id)\n      this.#settle(id, { ok: false, reason })\n',
+    replace: '      this.#running.delete(id)\n      this.#settle(id, { ok: false, reason, failure: \'node\' })\n',
+    caughtBy: ['packages/core/src/executor/worker-executor.test.ts'],
+    // Observed by hand 2026-11-26: EXIT=1, `Tests  2 failed | 40 passed (42)`, `+   "failure": "node"` on the onError head and on the task running at Stop. On the browser lane `Tests  6 failed | 33 passed (39)`, `expected true to be false` on `'failure' in outcome`, two cases on each of the three engines. Restored by the surgical inverse; `cmp` 0.
+    signature: 'files a queued task at Stop against the node, and leaves the running one unclassified',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
+  {
+    id: 'TDW1',
+    why:
+      '47-GAPS B37, 47.2-04, 2026-11-26: the exec failure arm of encodeResponse puts `failure` on the wire when the outcome has one. Dropped, a node-filed failure leaves the executing node as a bare reason and the requestor files it as the task.',
+    file: 'packages/net/src/protocol.ts',
+    find: '            // 47-GAPS B37: on the wire only when the outcome has one, never as `undefined`.\n            ...(response.outcome.failure === undefined ? {} : { failure: response.outcome.failure }),\n',
+    replace: '            // 47-GAPS B37: on the wire only when the outcome has one, never as `undefined`.\n',
+    caughtBy: ['packages/net/src/churn.test.ts', 'packages/net/src/protocol.test.ts', 'packages/net/src/sovereign-execution.test.ts'],
+    // Observed by hand 2026-11-26: EXIT=1, `Tests  5 failed | 96 passed (101)`. Restored by the surgical inverse; `cmp` 0.
+    signature: 'round-trips an exec failure filed against the node',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
+  {
+    id: 'TDW2',
+    why:
+      '47-GAPS B37, 47.2-04, 2026-11-26: the exec failure arm of parseResponse reads `failure`. Dropped, every frame decodes as a peer built before the key and remoteDispatch files a node condition as the task.',
+    file: 'packages/net/src/protocol.ts',
+    find: '      const failure = parseFailureKind(record[\'failure\'])\n',
+    replace: '      const failure = parseFailureKind(undefined)\n',
+    caughtBy: ['packages/net/src/churn.test.ts', 'packages/net/src/protocol.test.ts', 'packages/net/src/sovereign-execution.test.ts'],
+    // Observed by hand 2026-11-26: EXIT=1, `Tests  6 failed | 95 passed (101)`. Restored by the surgical inverse; `cmp` 0.
+    signature: 'files a raw frame that says node as node',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
+  {
+    id: 'TDW3',
+    why:
+      '47-GAPS B37, 47.2-04, 2026-11-26: the decode rule reads only the exact strings task and node. Read as given, a peer can put any string in the field and a value no build knows reaches the classifier as a kind.',
+    file: 'packages/net/src/protocol.ts',
+    find: '  return value === \'task\' || value === \'node\' ? value : undefined\n',
+    replace: '  return typeof value === \'string\' ? (value as ExecutionFailureKind) : undefined\n',
+    caughtBy: ['packages/net/src/commit-reveal-wire.test.ts', 'packages/net/src/protocol.test.ts'],
+    // Observed by hand 2026-11-26: EXIT=1, `Tests  2 failed | 99 passed (101)`. Restored by the surgical inverse; `cmp` 0.
+    signature: 'reads an unrecognised exec failure kind as absent, never refused and never as node',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
+  {
+    id: 'TDW4',
+    why:
+      '47-GAPS B37, 47.2-04, 2026-11-26: an absent key reads as absent (R5). Read as node, every peer built before the key is filed as blaming nobody, and the old frames stop decoding as they did.',
+    file: 'packages/net/src/protocol.ts',
+    find: '  return value === \'task\' || value === \'node\' ? value : undefined\n',
+    replace: '  return value === \'task\' || value === \'node\' ? value : value === undefined ? \'node\' : undefined\n',
+    caughtBy: ['packages/net/src/churn.test.ts', 'packages/net/src/commit-reveal-wire.test.ts', 'packages/net/src/protocol.test.ts', 'packages/net/src/sovereign-execution.test.ts'],
+    // Observed by hand 2026-11-26: EXIT=1, `Tests  7 failed | 94 passed (101)`. Restored by the surgical inverse; `cmp` 0.
+    signature: 'decodes an exec failure frame with no failure key to the reason alone',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
+  {
+    id: 'TDW5',
+    why:
+      '47-GAPS B37, 47.2-04, 2026-11-26: the commit failure arm of encodeResponse carries `failure` (R4). Dropped, a commit refusal loses the kind the executor gave it.',
+    file: 'packages/net/src/protocol.ts',
+    find: '            // 47-GAPS B37: the commit refusal\'s kind, under the exec arm\'s rule.\n            ...(response.outcome.failure === undefined ? {} : { failure: response.outcome.failure }),\n',
+    replace: '            // 47-GAPS B37: the commit refusal\'s kind, under the exec arm\'s rule.\n',
+    caughtBy: ['packages/net/src/commit-reveal-wire.test.ts'],
+    // Observed by hand 2026-11-26: EXIT=1, `Tests  2 failed | 99 passed (101)`. Restored by the surgical inverse; `cmp` 0.
+    signature: 'carries the failure kind of an executor that failed into the commit reply',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
+  {
+    id: 'TDW6',
+    why:
+      '47-GAPS B37, 47.2-04, 2026-11-26: the commit failure arm of parseResponse reads `failure` (R4). Dropped, the commit refusal arrives with no kind.',
+    file: 'packages/net/src/protocol.ts',
+    find: '      const commitFailure = parseFailureKind(record[\'failure\'])\n',
+    replace: '      const commitFailure = parseFailureKind(undefined)\n',
+    caughtBy: ['packages/net/src/commit-reveal-wire.test.ts'],
+    // Observed by hand 2026-11-26: EXIT=1, `Tests  2 failed | 99 passed (101)`. Restored by the surgical inverse; `cmp` 0.
+    signature: 'round-trips a commit failure filed against the node, and encodes no key when it has none',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
+  {
+    id: 'TDW7',
+    why:
+      '47-GAPS B37, 47.2-04, 2026-11-26: agent.ts carries the executor failure kind into the commit refusal (R4, the :1667 site). Removed, a commit over a node-filed failure goes out with no kind.',
+    file: 'packages/net/src/agent.ts',
+    find: '              reason: outcome.reason,\n              ...(outcome.failure === undefined ? {} : { failure: outcome.failure }),\n',
+    replace: '              reason: outcome.reason,\n',
+    caughtBy: ['packages/net/src/commit-reveal-wire.test.ts'],
+    // Observed by hand 2026-11-26: EXIT=1, `Tests  1 failed | 100 passed (101)`. Restored by the surgical inverse; `cmp` 0.
+    signature: 'carries the failure kind of an executor that failed into the commit reply',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
+  {
+    id: 'TDW8',
+    why:
+      '47-GAPS B37, 47.2-04, 2026-11-26: agent.ts carries a replaced failure kind through the NET-10 egress replacement (R4, the :1710 site). Removed, a node-filed failure whose reason held the payload goes out with no kind.',
+    file: 'packages/net/src/agent.ts',
+    find: '      const replacedKind = outcome.ok ? undefined : outcome.failure\n',
+    replace: '      const replacedKind = outcome.ok ? undefined : undefined\n',
+    caughtBy: ['packages/net/src/sovereign-execution.test.ts'],
+    // Observed by hand 2026-11-26: EXIT=1, `Tests  1 failed | 100 passed (101)`. Restored by the surgical inverse; `cmp` 0.
+    signature: 'replaces a failure filed against the node that carried the payload with a refusal that keeps the kind',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
+  {
+    id: 'TDW9',
+    why:
+      '47-GAPS B37, 47.2-04, 2026-11-26: remoteDispatch files failure node as DispatchOutcome kind node (R3), from the key. Reverted to task for every failure, the B37 complaint returns: worker did not start is filed against the task.',
+    file: 'packages/net/src/churn.ts',
+    find: '      const kind = response.outcome.failure === \'node\' ? \'node\' : \'task\'\n',
+    replace: '      const kind = response.outcome.failure === \'node\' ? \'task\' : \'task\'\n',
+    caughtBy: ['packages/net/src/churn.test.ts'],
+    // Observed by hand 2026-11-26: EXIT=1, `Tests  3 failed | 98 passed (101)`. Restored by the surgical inverse; `cmp` 0.
+    signature: 'files a worker that did not start as node, from the executor through the agent to remoteDispatch',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
+  {
+    id: 'TDW10',
+    why:
+      '47-GAPS B37, 47.2-04 (orchestrator ruling 2026-11-26), 2026-11-26: orchestrator ruling (a): the thread files a cached module lost on replay as node, because the guest did not cause it. Dropped, the lost cache entry reads as the task.',
+    file: 'packages/core/src/executor/task-run.ts',
+    find: '        // 47.2-04 ruling: the guest did not cause a lost cache entry.\n        failure: \'node\',\n',
+    replace: '        // 47.2-04 ruling: the guest did not cause a lost cache entry.\n',
+    caughtBy: ['packages/core/src/executor/task-run.test.ts'],
+    // Observed by hand 2026-11-26: EXIT=1, `Tests  1 failed | 47 passed (48)`. Restored by the surgical inverse; `cmp` 0.
+    signature: 'refuses by name a re-post whose Module this thread no longer holds (47-GAPS A18)',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
+  {
+    id: 'TDW11',
+    why:
+      '47-GAPS B37, 47.2-04 (orchestrator ruling 2026-11-26), 2026-11-26: orchestrator ruling (c): the thread files a reply it cannot post back as node, because the guest did not cause it. Dropped, an unsendable reply reads as the task.',
+    file: 'packages/core/src/executor/task-run.ts',
+    find: '      // 47.2-04 ruling: the guest did not cause a reply that cannot be sent back.\n      failure: \'node\',\n',
+    replace: '      // 47.2-04 ruling: the guest did not cause a reply that cannot be sent back.\n',
+    caughtBy: ['packages/core/src/executor/task-run.test.ts'],
+    // Observed by hand 2026-11-26: EXIT=1, `Tests  2 failed | 46 passed (48)`. Restored by the surgical inverse; `cmp` 0.
+    signature: 'answers with the failure arm, naming what the post refused',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
+  {
+    id: 'TDW12',
+    why:
+      '47-GAPS B37, 47.2-04 (orchestrator ruling 2026-11-26), 2026-11-26: WorkerExecutor reads the thread reply failure node (orchestrator ruling). Ignored, rulings (a) and (c) are set by the thread and lost at the executor.',
+    file: 'packages/core/src/executor/worker-executor.ts',
+    find: '        failure: response.failure === \'node\' ? \'node\' : \'task\',\n',
+    replace: '        failure: response.failure === \'node\' ? \'task\' : \'task\',\n',
+    caughtBy: ['packages/core/src/executor/worker-executor.test.ts'],
+    // Observed by hand 2026-11-26: EXIT=1, `Tests  1 failed | 47 passed (48)`. Restored by the surgical inverse; `cmp` 0.
+    signature: 'files a thread refusal the thread filed against the node as the node',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
+  {
+    id: 'TDW13',
+    why:
+      '47-GAPS B37, 47.2-04, 2026-11-26: the egress replacement of a SUCCESS carries no kind: a successful output refused by the scan is a task condition (R4, agent.ts:732-734). A kind there would set a key on a refusal no executor classified.',
+    file: 'packages/net/src/agent.ts',
+    find: '      const replacedKind = outcome.ok ? undefined : outcome.failure\n',
+    replace: '      const replacedKind = outcome.ok ? \'task\' : outcome.failure\n',
+    caughtBy: ['packages/net/src/sovereign-execution.test.ts'],
+    // Observed by hand 2026-11-26: EXIT=1, `Tests  1 failed | 100 passed (101)`. Restored by the surgical inverse; `cmp` 0.
+    signature: 'replaces a success that carried the payload with a refusal that has no failure key',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
+  {
+    id: 'TDW14',
+    why:
+      '47-GAPS B37, 47.2-04, 2026-11-26: attestResults hands a failure back as the very object its inner executor returned, so the failure kind passes through the production signing wrapper and nothing is signed over a failure. Rebuilt from the reason alone, the wrapper drops the kind on every signing node.',
+    file: 'packages/core/src/executor/attesting-executor.ts',
+    find: '      if (!outcome.ok) return outcome\n',
+    replace: '      if (!outcome.ok) return { ok: false, reason: outcome.reason }\n',
+    caughtBy: ['packages/core/src/executor/attesting-executor.test.ts'],
+    // Observed by hand 2026-11-26: EXIT=1, `Tests  1 failed | 9 passed (10), expected { ok: false, …(1) } to be { ok: false, …(2) }`. Restored by the surgical inverse; `cmp` 0.
+    signature: 'returns a failure filed against the node by identity and signs nothing',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
+  {
+    id: 'TDW15',
+    why:
+      '47-GAPS B37, 47.2-04, 2026-11-26: remoteDispatch files only the exact node as kind node (R3). Filed node for any present kind, a failure the executor filed against the task escapes the task classification.',
+    file: 'packages/net/src/churn.ts',
+    find: '      const kind = response.outcome.failure === \'node\' ? \'node\' : \'task\'\n',
+    replace: '      const kind = response.outcome.failure !== undefined ? \'node\' : \'task\'\n',
+    caughtBy: ['packages/net/src/churn.test.ts'],
+    // Observed by hand 2026-11-26: EXIT=1, `Tests  1 failed | 12 passed (13)`. Restored by the surgical inverse; `cmp` 0.
+    signature: 'files an exec failure filed against the task as task',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
+  {
+    id: 'TDW16',
+    why:
+      '47-GAPS B37, 47.2-04 (orchestrator ruling 2026-11-26), 2026-11-26: a guest failure the thread reports carries no failure key, so WorkerExecutor reads it as the task. Set to node there, every trapping module blames the node that ran it.',
+    file: 'packages/core/src/executor/task-run.ts',
+    find: '  if (!outcome.ok) return { id, ok: false, reason: outcome.reason }\n',
+    replace: '  if (!outcome.ok) return { id, ok: false, reason: outcome.reason, failure: \'node\' }\n',
+    caughtBy: ['packages/core/src/executor/task-run.test.ts'],
+    // Observed by hand 2026-11-26: EXIT=1, `Tests  2 failed | 9 passed (11), expected true to be false`. Restored by the surgical inverse; `cmp` 0.
+    signature: 'files a module that does not compile with no failure key, so the caller reads it as the task',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
+  {
+    id: 'TDR1',
+    why:
+      '47-GAPS B23 limit (3), 47.2-05, 2026-11-26: the demo page is the one production caller of FunnelReporter.hostedRuntime. Without its observe line a runtime the running node hosts is never sent to the funnel, and byRuntime stays empty.',
+    file: 'packages/browser/demo/main.ts',
+    find: '    node.hostedRuntimes.observe((provider) => funnel.hostedRuntime(provider))\n',
+    replace: '',
+    caughtBy: ['packages/node/src/funnel-live.e2e.test.ts'],
+    // Observed by hand 2026-11-26: EXIT=1, `Tests  1 failed | 2 passed (3)`, `expected {} to deeply equal { 'o2-fixture|1.0.0': 1 }`. Restored by the surgical inverse; `cmp` 0.
+    signature: 'records a runtime on the running node and reads exactly its cell over GET /funnel',
+    signatureSource: 'test-title',
+    project: 'e2e',
+  },
+  // 47-GAPS B21, 47.2-06b, orchestrator ruling 2026-11-26 under owner delegation: a re-ask
+  // dropped by the reservation store's clear() is not a refusal. Each plant observed by hand
+  // 2026-11-26, unloaded; restored by the surgical inverse, `cmp` 0.
+  {
+    id: 'TDF1',
+    why:
+      '47-GAPS B21, 47.2-06b, 2026-11-26: a second ask dropped by the store clear() (another relay filled the last slot) goes to `configured`. Without it the dropped ask reads as refused and the door is never asked again, the order seen in 47.2-06 catch-r5.',
+    file: 'packages/libp2p/src/relay-reask.ts',
+    find: '        if (second.name === DROPPED) return configured()\n',
+    replace: '',
+    caughtBy: ['packages/libp2p/src/relay-reask.test.ts'],
+    // Observed by hand 2026-11-26: EXIT=1, `Tests  1 failed | 12 passed (13)`, `expected 'refused' to be 'held-as-configured'`. Restored by the surgical inverse; `cmp` 0.
+    signature: 'asks as configured when the store cleared its queue with the second ask in it',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
+  {
+    id: 'TDF2',
+    why:
+      '47-GAPS B21, 47.2-06b, 2026-11-26: each ask reads the store relay:found-enough-relays event. Without it a dropped ask ends only on its bound, and the unit case (bound 60 s) times out.',
+    file: 'packages/libp2p/src/relay-reask.ts',
+    find: '        resolve({ ok: false, name: DROPPED, message: \'the reservation queue was cleared with the ask in it\' })\n',
+    replace: '        void DROPPED\n',
+    caughtBy: ['packages/libp2p/src/relay-reask.test.ts'],
+    // Observed by hand 2026-11-26: EXIT=1, `Tests  2 failed | 11 passed (13)`, `Error: Test timed out in 5000ms.` (both cleared-queue cases). Restored by the surgical inverse; `cmp` 0.
+    signature: 'asks as configured when the store cleared its queue with the second ask in it',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
+  {
+    id: 'TDF3',
+    why:
+      '47-GAPS B21, 47.2-06b, 2026-11-26: a first ask dropped by the store clear() goes to `configured`, not to a second `discovered` ask that the full store would refuse.',
+    file: 'packages/libp2p/src/relay-reask.ts',
+    find: '        if (first.name === DROPPED) return configured()\n',
+    replace: '',
+    caughtBy: ['packages/libp2p/src/relay-reask.test.ts'],
+    // Observed by hand 2026-11-26: EXIT=1, `Tests  1 failed | 12 passed (13)`, `expected 'held-on-second-ask' to be 'held-as-configured'`. Restored by the surgical inverse; `cmp` 0.
+    signature: 'asks as configured when the store cleared its queue with the first ask in it',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
+  {
+    id: 'TDF4',
+    why:
+      '47-GAPS B21, 47.2-06b, 2026-11-26: the event is ignored when this node holds the relay, because its own job filled the slot. Without the hasReservation check a granted ask is read as dropped.',
+    file: 'packages/libp2p/src/relay-reask.ts',
+    find: '      if (!asker.hasReservation(peerId)) {\n        resolve(',
+    replace: '      if (true) {\n        resolve(',
+    caughtBy: ['packages/libp2p/src/relay-reask.test.ts'],
+    // Observed by hand 2026-11-26: EXIT=1, `Tests  1 failed | 12 passed (13)`, `expected 'refused' to be 'held'`. Restored by the surgical inverse; `cmp` 0.
+    signature: 'reads the event as its own when this node holds the relay that filled the slot',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
+  {
+    id: 'TDF5',
+    why:
+      '47-GAPS B21, 47.2-06b, 2026-11-26: a second ask that ends on its bound got no door answer, so it goes to `configured`. Without it the bound reads as a refusal, as at HEAD before this plan.',
+    file: 'packages/libp2p/src/relay-reask.ts',
+    find: '        if (second.name === BOUND) return configured()\n',
+    replace: '',
+    caughtBy: ['packages/libp2p/src/relay-reask.test.ts'],
+    // Observed by hand 2026-11-26: EXIT=1, `Tests  1 failed | 12 passed (13)`, `expected 'refused' to be 'held-as-configured'`. Restored by the surgical inverse; `cmp` 0.
+    signature: 'asks as configured when the second ask got no answer within its bound',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
+  {
+    id: 'TDF6',
+    why:
+      '47-GAPS B21, 47.2-06b, 2026-11-26: a store without addEventListener leaves RelayReask not ready. Without the check the re-ask runs deaf to the event and a dropped ask is read only on its bound.',
+    file: 'packages/libp2p/src/relay-reask.ts',
+    find: '  if (typeof addEventListener !== \'function\' || typeof removeEventListener !== \'function\') return null\n',
+    replace: '',
+    caughtBy: ['packages/libp2p/src/relay-reask.test.ts'],
+    // Observed by hand 2026-11-26: EXIT=1, `Tests  1 failed | 12 passed (13)`, `expected true to be false` (the deaf store). Restored by the surgical inverse; `cmp` 0.
+    signature: 'says so when no transport was wrapped, or the one wrapped has no reservation store',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
+  // 47.2-06c (47.2-GAPS G7, G8), 2026-11-26: spec-side fixes. Each plant observed by hand,
+  // restored by the surgical inverse, `cmp` 0.
+  {
+    id: 'TDG1',
+    why:
+      '47.2-GAPS G7, 47.2-06c, 2026-11-26: the residual case waits for the door decision that read the outsider certificate, not for its first one. Without it the wait returns on the out-of-budget refusal from before the outsider served records, and the wrong-issuer assertion reads that text, the red seen in the lane at 16e1d898.',
+    file: 'packages/node/src/enrolment-residual.node.test.ts',
+    find: '  return decision !== undefined && !OUT_OF_BUDGET.some((pattern) => pattern.test(decision.reason))\n',
+    replace: '  return decision !== undefined\n',
+    caughtBy: ['packages/node/src/enrolment-residual.node.test.ts'],
+    // Observed by hand 2026-11-26: EXIT=1, `Tests  1 failed | 4 skipped (5)`, `expected '12D3KooWAnCx5Lgr2no5JDP7iTJhbucYV4qbj…' to contain 'which is not a pinned provider'`. Restored by the surgical inverse; `cmp` 0.
+    signature: 'reads the wrong-issuer reason from the decision that read the certificate, when the first one was out of budget',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
+  {
+    id: 'TDG2',
+    why:
+      '47.2-GAPS G8, 47.2-06c, 2026-11-26: the B26 provider holds its rpc until the gate refused, not for a fixed time and not at the dial. Released at once, the joiner answers the gate before its deadline, the first RESERVE is not refused, and the case reads a premise it does not have.',
+    file: 'packages/node/src/enrol-through-a-closed-door.node.test.ts',
+    find: '    const hold = await holdingRpc(provider, () => relay.admissionDecisions.some((d) => !d.admitted))\n',
+    replace: '    const hold = await holdingRpc(provider, () => true)\n',
+    caughtBy: ['packages/node/src/enrol-through-a-closed-door.node.test.ts'],
+    // Observed by hand 2026-11-26: EXIT=1, `Tests  1 failed | 8 skipped (9)`, `AssertionError: expected null not to be null` (nothing was held). Restored by the surgical inverse; `cmp` 0.
+    signature: 'reserves the joiner on the gated relay once it holds a certificate',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
+  {
+    id: 'TDG3',
+    why:
+      '47.2-GAPS G3, 47.2-06d, 2026-11-26: stop drains the fabric endpoint before it closes it. Closed at once, a fabric handler still running got no reply and its sender waited out its 30 s timeout, and a request sent next got no named refusal.',
+    file: 'packages/node/src/fabric-node.ts',
+    find: '    await this.rpc.drain({ refusal: stoppingRefusal(this.peerId), withinMs: APP_STOP_DRAIN_WITHIN_MS })\n    this.rpc.close()\n',
+    replace: '    this.rpc.close()\n',
+    caughtBy: ['packages/node/src/app-endpoint.node.test.ts'],
+    // Observed by hand 2026-11-26: EXIT=1, `Tests  1 failed | 16 skipped (17)`, `AssertionError: expected { slow: 'silent', …(2) } to deeply equal { slow: null, …(2) }` (slow and stuck silent past the 10 s local bound; late `send-failed`). Restored by the surgical inverse; `cmp` 0.
+    signature: 'stop sends the reply to a fabric request in flight, and answers one past its bound and one that arrives meanwhile by name',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
+  {
+    id: 'TDG4',
+    why:
+      '47.2-GAPS G10, 47.2-06e, 2026-11-26: a reply whose send failed for any reason but this node\'s own refusal is sent once more. The requester holds no read that could see the failure, because a reply travels on a stream the responder opens, so without the second send a reply lost to an aborted connection costs the requester its whole 30 s timeout (16 `commit` replies in traced lane 6 at c54d99de).',
+    file: 'packages/net/src/rpc.ts',
+    find: '    if (this.#closed) throw cause\n',
+    replace: '    throw cause\n',
+    caughtBy: ['packages/net/src/rpc.test.ts', 'packages/node/src/app-endpoint.node.test.ts'],
+    // Observed by hand 2026-11-26: rpc.test.ts EXIT=1, `Tests  3 failed | 11 passed (14)`, `expected 'silent' to deeply equal { answered: 'commit' }`; app-endpoint.node.test.ts -t "[G10]" EXIT=1, `Tests  1 failed | 17 skipped (18)`, responder side `silent` with 1 rpc dial. Restored by the surgical inverse; `cmp` 0. Re-indented 2026-11-26 when the second send moved to `#sendAgain` (G12); re-run by `npm run test:mutations -- --only=TDG4`.
+    signature: '[G10] answers the requester when the first reply send fails with a reset, not at its timeout',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
+  // 47.2-GAPS G13, 47.2-10, orchestrator ruling 2026-11-26 (option b) under the owner's
+  // delegation: a door that read this node's certificate and refused it is not asked again.
+  // Each plant observed by hand 2026-11-26; restored by the surgical inverse, `cmp` 0.
+  {
+    id: 'TDG13',
+    why:
+      '47.2-GAPS G13, 47.2-10, 2026-11-26: a first ask the door refused with PERMISSION_DENIED, after this node answered its records request, is final. Without it the second ask is dropped when another relay fills the slot, the configured ask sends a third RESERVE, and the door refuses a certificate it already read a second time (admission-agents wrong-issuer arm: two refusal lines against the stranger one).',
+    file: 'packages/libp2p/src/relay-reask.ts',
+    find: "        if (first.message.includes(DENIED) && answered(peerId)) return { relay, kind: 'refused', reason: first.message }\n",
+    replace: '',
+    caughtBy: ['packages/libp2p/src/relay-reask.test.ts'],
+    // Observed by hand 2026-11-26: EXIT=1, `Tests  1 failed | 15 passed (16)`, `expected [ 'discovered', 'discovered', …(1) ] to deeply equal [ 'discovered' ]`. Restored by the surgical inverse; `cmp` 0.
+    signature: '[G13] sends nothing more when the door refused after it asked this node for its records',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
+  {
+    id: 'TDG13b',
+    why:
+      '47.2-GAPS G13, 47.2-10, 2026-11-26: RpcEndpoint.onRequest reports each request the served handler takes. Without the dispatch no tier learns which relay asked for records, so every refusal reads as made before the node could answer and the door is asked again.',
+    file: 'packages/net/src/rpc.ts',
+    find: '    if (this.#draining === null) for (const listener of this.#requestListeners) listener(from, body)\n',
+    replace: '    void this.#requestListeners\n',
+    caughtBy: ['packages/net/src/rpc.test.ts'],
+    // Observed by hand 2026-11-26: EXIT=1, `Tests  1 failed | 14 passed (15)`, `expected [] to deeply equal [ 'relay {"kind":"records"}' ]`. Restored by the surgical inverse; `cmp` 0.
+    signature: '[G13] reports a request the served handler takes, and not one that came before serve',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
+  {
+    id: 'TDG13c',
+    why:
+      '47.2-GAPS G13, 47.2-10, 2026-11-26: FabricNode passes RelayReask the relays whose records request it answered. Without it the agent tier never reads a refusal as final, and the wrong-issuer outsider prints two refusal lines against the stranger one.',
+    file: 'packages/node/src/fabric-node.ts',
+    find: '        (relay) => answeredRecords.has(relay.toString()),\n',
+    replace: '        () => answeredRecords.size < 0,\n',
+    caughtBy: ['packages/node/src/admission-agents.node.test.ts'],
+    // Observed by hand 2026-11-26: the whole file, EXIT=1, `Tests  1 failed | 5 passed (6)`, `expected [ …(2) ] to strictly equal [ Array(1) ]` at :1062, real 57.59. Restored by the surgical inverse; `cmp` 0.
+    signature: 'refuses a certificate from an unpinned issuer, and the joiner is told the same thing as one holding no certificate at all',
+    signatureSource: 'test-title',
+    project: 'agents',
+  },
+  {
+    id: 'TDG13d',
+    why:
+      '47.2-GAPS G13, 47.2-10, 2026-11-26: the other direction of TDG13c. A refusal the door made without this node having answered its records request must still be asked again (B25/B26, and B21 rides on it). A predicate that is always true makes every first refusal final, and the joiner whose enrolment outlasted the gate is never asked again.',
+    file: 'packages/node/src/fabric-node.ts',
+    find: '        (relay) => answeredRecords.has(relay.toString()),\n',
+    replace: '        () => answeredRecords.size >= 0,\n',
+    caughtBy: ['packages/node/src/enrol-through-a-closed-door.node.test.ts'],
+    // Observed by hand 2026-11-26 with enrolment-residual beside it: EXIT=1, `Tests  1 failed | 13 passed (14)`, `timed out waiting for the node’s own two re-asks after enrolment, both refused; observed {"failures":[{"kind":"refused","status":"PERMISSION_DENIED"},{"kind":"refused","status":"PERMISSION_DENIED"}]…` (enrolment-residual stayed green, so it does not carry this direction). Restored by the surgical inverse; `cmp` 0.
+    signature: 'does not retry a refused reservation on its own, and reconnecting is what gets the peer in',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
+  // 47.2-GAPS G13 (1'), 47.2-12, owner ruling 2026-11-27 ("Door says 'undecided'"): a door whose
+  // budget ran out before it decided answers RESOURCE_LIMIT_EXCEEDED, and the member asks again.
+  // TDG13e (47.2-11's "exactly once" key) is retired: RecordsAsks counts "at least once" again,
+  // so its anchor line no longer exists. Each plant observed by hand 2026-11-27; restored by the
+  // surgical inverse, `cmp` 0.
+  {
+    id: 'TDG13f',
+    why:
+      "47.2-GAPS G13 (1'), 47.2-12, owner ruling 2026-11-27: the gate marks an out-of-budget refusal so the relay answers RESOURCE_LIMIT_EXCEEDED. Without the mark the door answers PERMISSION_DENIED on the undecided path, a member that took the door's records asks reads it as final, and it is never reserved (the B21 symptom).",
+    file: 'packages/node/src/fabric-node.ts',
+    find: '      options.onUndecided?.(peerId)\n',
+    replace: '',
+    caughtBy: ['packages/node/src/enrolment-residual.node.test.ts'],
+    // Observed by hand 2026-11-27, on the case as committed (hold released on a heard undecided answer): `-t "G13f"` EXIT=1, `timed out waiting for the held member to be reserved after the door said it did not decide; observed {"decisions":[{…"admitted":false,…"did not answer a records request within 700ms","attempts":5,"ms":4039}],…"failures":[{"kind":"refused","status":"PERMISSION_DENIED"}],"heldMs":null,"reserved":[]}`. Restored by the surgical inverse; `cmp` 0.
+    signature: '[G13f] tells a member it did not hear in time that it did not decide, and the member asks again and is reserved',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
+  {
+    id: 'TDG13g',
+    why:
+      "47.2-GAPS G13 (1'), 47.2-12, owner ruling 2026-11-27: an undecided first ask is not a refusal and goes on to the second ask. Planted as final, a member whose answers reached the door late is never asked again.",
+    file: 'packages/libp2p/src/relay-reask.ts',
+    find: "        if (first.message.includes(DENIED) && answered(peerId)) return { relay, kind: 'refused', reason: first.message }\n",
+    replace:
+      "        if (first.message.includes(RELAY_UNDECIDED_STATUS)) return { relay, kind: 'refused', reason: first.message }\n        if (first.message.includes(DENIED) && answered(peerId)) return { relay, kind: 'refused', reason: first.message }\n",
+    caughtBy: ['packages/libp2p/src/relay-reask.test.ts', 'packages/node/src/enrolment-residual.node.test.ts'],
+    // Observed by hand 2026-11-27: relay-reask.test.ts EXIT=1, `Tests  2 failed | 18 passed (20)`, `expected [ { …(3) } ] to deeply equal [ { …(2) } ]` and `expected 'refused' to be 'held-as-configured'`; enrolment-residual `-t "G13f"` EXIT=1 (case as committed), `timed out waiting for the held member to be reserved …"failures":[{"kind":"undecided","status":"RESOURCE_LIMIT_EXCEEDED"}],"heldMs":3958,"reserved":[]}`. Restored by the surgical inverse; `cmp` 0.
+    signature: '[G13f] asks again, and ends held, when the door said it did not decide, though it asked this node',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
+  {
+    id: 'TDG13h',
+    why:
+      "47.2-GAPS G13 (1'), 47.2-12, owner ruling 2026-11-27: an undecided second ask goes to `configured`, as a bound does. Without it the second undecided answer reads as a refusal and the third ask is never sent.",
+    file: 'packages/libp2p/src/relay-reask.ts',
+    find: '        if (second.message.includes(RELAY_UNDECIDED_STATUS)) return configured()\n',
+    replace: '',
+    caughtBy: ['packages/libp2p/src/relay-reask.test.ts'],
+    // Observed by hand 2026-11-27: EXIT=1, `Tests  1 failed | 19 passed (20)`, `expected 'refused' to be 'held-as-configured'`. Restored by the surgical inverse; `cmp` 0.
+    signature: '[G13f] asks as configured when the second ask is undecided too, and stops at three asks',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
+  // 47.2-GAPS G2, 47.2-10, 2026-11-26: a lift killed from outside removes its container.
+  // Observed by hand 2026-11-26; restored by the surgical inverse, `cmp` 0.
+  {
+    id: 'TDG2s',
+    why:
+      '47.2-GAPS G2, 47.2-10, 2026-11-26: cli.ts removes the container it started when it is sent SIGTERM, SIGINT or SIGHUP. Without it a lift killed by spawnSync timeout or a caller kill() leaves its o2-lift-* container running (10-24 min seen after aot-dispatch, loading the VM until docker image inspect stopped answering).',
+    file: 'tools/aot/cli.ts',
+    find: '    const removed = name === null ? Promise.resolve() : removeContainer(docker, name)\n',
+    replace: '    const removed = Promise.resolve(name)\n',
+    caughtBy: ['tools/aot/cli.node.test.ts'],
+    // Observed by hand 2026-11-26: `-t "G2"` EXIT=1, `Tests  2 failed | 35 skipped (37)`; stub case `expected [ …(2) ] to include 'rm --force o2-lift-…'`; real-docker case `expected 'o2-lift-… Up Less than a second' to be ''` (that container removed by hand by its name). Restored by the surgical inverse; `cmp` 0.
+    signature: '[G2] removes the container it started when it is sent SIGTERM, and exits 143',
+    signatureSource: 'test-title',
+    project: 'aot',
+  },
+  // 47.2-GAPS G16, 47.2-11, 2026-11-26: an in-process lift whose process dies removes its
+  // container. Observed by hand; restored by the surgical inverse, `cmp` 0.
+  {
+    id: 'TDG16',
+    why:
+      '47.2-GAPS G16, 47.2-11, 2026-11-26: liftElf tracks the container of a caller that did not take its name, and removes it on SIGTERM, SIGINT, SIGHUP or exit. Without it an in-process lift killed by GNU timeout (which signals the whole process group) leaves its o2-lift-* container running: seen 14 and 2 minutes after lift.node.test.ts was killed in 47.2-10.',
+    file: 'tools/aot/lift.ts',
+    find: '    if (options.onContainer === undefined) trackContainer(containerName, docker)\n',
+    replace: '',
+    caughtBy: ['tools/aot/cli.node.test.ts'],
+    // Observed by hand 2026-11-26: `-t "G16|G2"` EXIT=1, `Tests  2 failed | 2 passed | 35 skipped (39)`; both [G16] cases red, `expected [] to have a length of 1` (no `rm --force o2-lift-…` invocation), the two G2 cases green. Restored by the surgical inverse; `cmp` 0.
+    signature: '[G16] removes the container when its process group is sent SIGTERM, as GNU timeout does',
+    signatureSource: 'test-title',
+    project: 'aot',
+  },
+  {
+    id: 'TDL1',
+    why:
+      '47.2-08, 2026-11-26: the NET-17 case reads one `@libp2p/utils` across the lock. Every family member the 2026-11-23 patch releases move asks for `@libp2p/utils ^7.4.6`, so a bump that leaves the two exact 7.4.5 pins behind nests a second copy, and two copies of one type vocabulary is the failure CLAUDE.md records for `@libp2p/interface`. The plant puts a nested 7.4.4 entry in the lock.',
+    file: 'package-lock.json',
+    find: '    "node_modules/@libp2p/utils": {\n',
+    replace:
+      '    "node_modules/@libp2p/zz/node_modules/@libp2p/utils": {\n      "version": "7.4.4"\n    },\n    "node_modules/@libp2p/utils": {\n',
+    caughtBy: ['packages/node/src/transport-bounds.node.test.ts'],
+    // Observed by hand 2026-11-26 on the 3.5.1 family: `-t "NET-17"` EXIT=1, `Tests  1 failed | 38 skipped (39)`, `AssertionError: expected [ '7.4.4', '7.4.5' ] to have a length of 1 but got 2` at the utils line. Restored by the surgical inverse; `cmp` 0.
+    signature: 'resolves one @libp2p/interface and one @libp2p/crypto, at 5.2.0 or later, across the whole install',
+    signatureSource: 'test-title',
+    project: 'node',
+  },
 ]
 
 /**

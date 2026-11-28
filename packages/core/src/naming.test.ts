@@ -1,15 +1,25 @@
 import { ed25519 } from '@noble/curves/ed25519.js'
 import { describe, expect, it } from 'vitest'
 import { toHex } from './capability.ts'
-import { canonicalCid } from './canonical/encode.ts'
+import { canonicalCid, encodeCanonical } from './canonical/encode.ts'
+import type { CanonicalValue } from './canonical/encode.ts'
 import {
   decodeNameRecord,
   encodeNameRecord,
   SignedNameResolver,
+  HostListError,
   signName,
   signNameDelegation,
 } from './naming.ts'
 import type { NameDelegation, NameRecord } from './naming.ts'
+import {
+  canonicalHostPatterns,
+  describeHostListRefusal,
+  hostMatchesPattern,
+  intersectHostPatterns,
+  isCanonicalHostList,
+} from './reach-hosts.ts'
+import type { HostListRefusal } from './reach-hosts.ts'
 import type { CID } from 'multiformats/cid'
 
 /**
@@ -441,6 +451,470 @@ describe('CAP-01 — a module can declare it wants network reach', () => {
     expect(decodeNameRecord(JSON.stringify({ ...good, wantsNetworkReach: 'yes' }))).toBeNull()
     expect(decodeNameRecord(JSON.stringify({ ...good, wantsNetworkReach: 1 }))).toBeNull()
     expect(decodeNameRecord(JSON.stringify(good))).not.toBeNull()
+  })
+})
+
+/**
+ * CAP-03 — a module's signed declaration names the HTTPS hosts it wants.
+ *
+ * Three claims, each held as bytes rather than as a sentence: the list is inside the signature
+ * (altering, adding or stripping a host is `bad-signature`); a record without the list hashes
+ * exactly as it did before the field existed (two literals captured from earlier commits, not
+ * two calls to today's `signName`); and the canonical form refuses, at signing and at decode,
+ * every spelling the owner's decision of 2026-11-20 rules out — never folding one into another.
+ */
+describe('CAP-03 - a module declares the hosts it wants', () => {
+  const seed = new Uint8Array(32).fill(31)
+
+  // A 253-character name and a 254-character one, built from labels that are each valid, so the
+  // only rule either can break is the whole-name bound.
+  const name253 = `${'a'.repeat(63)}.${'b'.repeat(63)}.${'c'.repeat(63)}.${'d'.repeat(61)}`
+  const name254 = `${'a'.repeat(63)}.${'b'.repeat(63)}.${'c'.repeat(63)}.${'d'.repeat(62)}`
+  // The same bound on a wildcard entry, counted over the whole entry including `*.`: the
+  // shortest host `*.base` can match is one character and a dot longer than `base`, so an entry
+  // over 253 could match no valid host at all.
+  const wild253 = `*.${'a'.repeat(63)}.${'b'.repeat(63)}.${'c'.repeat(63)}.${'d'.repeat(59)}`
+  const wild254 = `*.${'a'.repeat(63)}.${'b'.repeat(63)}.${'c'.repeat(63)}.${'d'.repeat(60)}`
+
+  it('[probe CAP-03/boundary] accepts a 63-character label, a 253-character name and a two-label wildcard', () => {
+    expect(name253.length).toBe(253)
+    expect(wild253.length).toBe(253)
+    for (const entry of [
+      `${'a'.repeat(63)}.example.com`,
+      name253,
+      wild253,
+      '*.co.uk',
+      '*.example.com',
+      'api.example.com',
+      'xn--bcher-kva.example',
+      'a-b.example.com',
+      'intranet',
+    ]) {
+      const result = canonicalHostPatterns([entry])
+      expect(result, entry).toEqual({ ok: true, patterns: [entry] })
+    }
+  })
+
+  it('[probe CAP-03/encoding] produces every refusal arm, each from an input that breaks exactly that rule', () => {
+    expect(name254.length).toBe(254)
+    expect(wild254.length).toBe(254)
+    const cases: readonly (readonly [readonly string[], HostListRefusal['kind']])[] = [
+      [[], 'empty'],
+      [['API.example.com'], 'not-lower-case-ascii'],
+      [['bücher.example'], 'not-lower-case-ascii'],
+      [['https://api.example.com'], 'has-scheme-port-path-or-userinfo'],
+      [['api.example.com:443'], 'has-scheme-port-path-or-userinfo'],
+      [['api.example.com/v1'], 'has-scheme-port-path-or-userinfo'],
+      [['user@api.example.com'], 'has-scheme-port-path-or-userinfo'],
+      [['api.example.com?q'], 'has-scheme-port-path-or-userinfo'],
+      [['api.example.com#f'], 'has-scheme-port-path-or-userinfo'],
+      [['127.0.0.1'], 'ip-literal'],
+      // Forms WHATWG URL parsing reads as 127.0.0.1 (measured with `new URL('https://…/')` on
+      // Node 24): a last label that is all digits, or `0x` and hex, is a number to a URL parser.
+      [['127.1'], 'ip-literal'],
+      [['2130706433'], 'ip-literal'],
+      [['0x7f.0.0.1'], 'ip-literal'],
+      [['0177.0.0.1'], 'ip-literal'],
+      [['a.0x10'], 'ip-literal'],
+      [['[::1]'], 'ip-literal'],
+      [['::1'], 'ip-literal'],
+      [['localhost'], 'loopback-name'],
+      [['api.localhost'], 'loopback-name'],
+      [['*.localhost'], 'loopback-name'],
+      [['*.a.localhost'], 'loopback-name'],
+      [['a.*.example.com'], 'bad-wildcard'],
+      [['*example.com'], 'bad-wildcard'],
+      [['*.*.example.com'], 'bad-wildcard'],
+      [['*'], 'bad-wildcard'],
+      [['*.com'], 'wildcard-too-broad'],
+      [[`${'a'.repeat(64)}.example.com`], 'label-too-long'],
+      [[name254], 'name-too-long'],
+      [[wild254], 'name-too-long'],
+      [['example.com.'], 'bad-label'],
+      [[''], 'bad-label'],
+      [['a..example.com'], 'bad-label'],
+      [['-a.example.com'], 'bad-label'],
+      [['a-.example.com'], 'bad-label'],
+      [['a_b.example.com'], 'bad-label'],
+      [['a b.example.com'], 'bad-label'],
+      [['xn--a.example'], 'bad-a-label'],
+    ]
+    const seen = new Set<string>()
+    for (const [list, kind] of cases) {
+      const result = canonicalHostPatterns(list)
+      expect(result.ok, JSON.stringify(list)).toBe(false)
+      if (result.ok) continue
+      expect(result.refusal.kind, JSON.stringify(list)).toBe(kind)
+      expect(describeHostListRefusal(result.refusal).length).toBeGreaterThan(0)
+      seen.add(result.refusal.kind)
+    }
+    // Every arm of the union, by name, so an arm no input can reach is a failure here.
+    expect([...seen].sort()).toEqual(
+      [
+        'bad-label',
+        'bad-wildcard',
+        'empty',
+        'has-scheme-port-path-or-userinfo',
+        'ip-literal',
+        'label-too-long',
+        'loopback-name',
+        'name-too-long',
+        'not-lower-case-ascii',
+        'wildcard-too-broad',
+        'bad-a-label',
+      ].sort(),
+    )
+  })
+
+  it('[47-GAPS A2] validates an xn-- label as Punycode by decoding it and encoding it back, with no engine table', () => {
+    // Every row is a literal, not a call to `node:url`, because this file also runs on the
+    // browser lane. Cross-checked on 2026-11-21 against Node 24, label by label: every "decodes
+    // to" note is what `node:punycode`'s `decode` returns, and every row refused here either
+    // throws in `node:punycode` or is left unchanged by `url.domainToUnicode`. The reverse does
+    // not hold: `domainToUnicode` also leaves `xn--6a`, `xn--dn32g` and `xn--a-ecp` unchanged,
+    // and this table accepts them. Those three rows are the named limit (47-GAPS B3).
+    const rows: readonly (readonly [string, 'ok' | HostListRefusal['kind'], string])[] = [
+      ['xn--bcher-kva.example', 'ok', 'decodes to bücher'],
+      ['xn--mnchen-3ya.de', 'ok', 'decodes to münchen'],
+      ['xn--fiqs8s.cn', 'ok', 'decodes to 中国'],
+      ['xn--ls8h.la', 'ok', 'decodes to U+1F4A9, an astral code point'],
+      ['xn--de-jg4avhby1noc0d.com', 'ok', 'basic code points and inserted ones mixed'],
+      ['xn--bcher-kva.xn--fiqs8s', 'ok', 'two A-labels in one name'],
+      ['*.xn--fiqs8s.cn', 'ok', 'an A-label under a wildcard'],
+      ['xn--6a.example', 'ok', 'decodes to U+00A0, the first code point past the C1 range (IDNA disallows it: the named limit)'],
+      ['xn--a.example', 'bad-a-label', 'decodes to U+0080, a C1 control'],
+      ['xn--5a.example', 'bad-a-label', 'decodes to U+009F, the last C1 control'],
+      ['xn--abc.example', 'bad-a-label', 'decodes to U+0082 U+0081 U+0080'],
+      ['*.xn--a.example', 'bad-a-label', 'a C1 control under a wildcard'],
+      ['xn--bcher-kva9.example', 'bad-a-label', 'ends inside a digit run'],
+      ['xn---x.example', 'bad-a-label', 'a leading "-" where a digit belongs; without that check, the run ends inside a digit'],
+      ['xn---a.example', 'bad-a-label', 'a leading "-" where a digit belongs; without that check, it decodes and fails the round trip'],
+      ['xn--zzzzzzzzzzzz.example', 'bad-a-label', 'ends inside a digit run, after three complete ones'],
+      ['xn--99999999.example', 'bad-a-label', 'overflows first (node:punycode: "Overflow: input needs wider integers")'],
+      ['xn--9999999999a.example', 'bad-a-label', 'overflows inside a run that ends, so only the three bounds stand between it and a decode that never returns'],
+      ['xn--ib9b.example', 'bad-a-label', 'decodes to U+D800, a surrogate'],
+      ['xn--zy0c.example', 'bad-a-label', 'decodes to U+DFFF, a surrogate'],
+      ['xn--en32g.example', 'bad-a-label', 'decodes to U+110000, past the last code point'],
+      ['xn--dn32g.example', 'ok', 'decodes to U+10FFFF, the last code point (IDNA disallows it: the named limit)'],
+      ['xn--a-ecp.ru', 'ok', 'decodes to "a" U+2488, which IDNA disallows (the named limit)'],
+      ['xn--.example', 'bad-label', 'ends in "-", refused before Punycode is read'],
+      ['xn--ab-.example', 'bad-label', 'all basic code points, ends in "-"'],
+    ]
+    const wrong = rows.flatMap(([entry, expected, note]) => {
+      const result = canonicalHostPatterns([entry])
+      const got = result.ok ? 'ok' : result.refusal.kind
+      return got === expected ? [] : [`${entry} (${note}): got ${got}, expected ${expected}`]
+    })
+    expect(wrong).toEqual([])
+    const refused = canonicalHostPatterns(['xn--a.example'])
+    expect(refused.ok).toBe(false)
+    if (refused.ok) return
+    expect(describeHostListRefusal(refused.refusal)).toContain('xn--a.example')
+  })
+
+  it('[probe CAP-03/empty] refuses a present but empty list, and signName will not sign one', async () => {
+    expect(canonicalHostPatterns([])).toEqual({ ok: false, refusal: { kind: 'empty' } })
+    expect(isCanonicalHostList([])).toBe(false)
+    const cid = await cidFor('empty-hosts')
+    expect(() =>
+      signName(seed, { name: 'empty', cid, version: 1, expiresAt: LATER, wantsNetworkReach: true, wantedHosts: [] }),
+    ).toThrow(HostListError)
+  })
+
+  it('de-duplicates and sorts by code unit when signing, and a decoder only accepts the list already in that form', () => {
+    expect(canonicalHostPatterns(['b.example.com', 'a.example.com', 'b.example.com'])).toEqual({
+      ok: true,
+      patterns: ['a.example.com', 'b.example.com'],
+    })
+    expect(isCanonicalHostList(['a.example.com', 'b.example.com'])).toBe(true)
+    expect(isCanonicalHostList(['b.example.com', 'a.example.com'])).toBe(false)
+    expect(isCanonicalHostList(['a.example.com', 'a.example.com'])).toBe(false)
+    expect(isCanonicalHostList(['A.example.com'])).toBe(false)
+    expect(isCanonicalHostList('a.example.com')).toBe(false)
+    expect(isCanonicalHostList([1])).toBe(false)
+    expect(isCanonicalHostList(null)).toBe(false)
+  })
+
+  it('[probe CAP-03/boundary] matches a wildcard at any depth and never its apex; matches an exact host by string equality only', () => {
+    expect(hostMatchesPattern('a.example.com', '*.example.com')).toBe(true)
+    expect(hostMatchesPattern('a.b.example.com', '*.example.com')).toBe(true)
+    expect(hostMatchesPattern('example.com', '*.example.com')).toBe(false)
+    expect(hostMatchesPattern('aexample.com', '*.example.com')).toBe(false)
+    expect(hostMatchesPattern('.example.com', '*.example.com')).toBe(false)
+    expect(hostMatchesPattern('api.example.com', 'api.example.com')).toBe(true)
+    expect(hostMatchesPattern('a.api.example.com', 'api.example.com')).toBe(false)
+    expect(hostMatchesPattern('API.example.com', 'api.example.com')).toBe(false)
+  })
+
+  it('[47-GAPS A1] matches nothing for a host that is a wildcard or not canonical, or for a pattern that is not canonical', () => {
+    // Each `false` row below was `true` before the fix: the comparison is string arithmetic, and
+    // a host that is not canonical can end with `.example.com` without being under it.
+    const rows: readonly (readonly [string, string, boolean])[] = [
+      ['..example.com', '*.example.com', false],
+      ['x..example.com', '*.example.com', false],
+      ['evil.com/.example.com', '*.example.com', false],
+      ['user@x.example.com', '*.example.com', false],
+      ['*.a.example.com', '*.example.com', false],
+      ['*.example.com', '*.example.com', false],
+      ['a.com', '*.com', false],
+      ['a.b.localhost', '*.b.localhost', false],
+      // Controls: a canonical host under a canonical pattern still matches.
+      ['a.example.com', '*.example.com', true],
+      ['a.b.example.com', '*.example.com', true],
+      ['xn--bcher-kva.example.com', '*.example.com', true],
+    ]
+    const wrong = rows.flatMap(([host, pattern, expected]) =>
+      hostMatchesPattern(host, pattern) === expected ? [] : [`${host} under ${pattern}: expected ${expected}`],
+    )
+    expect(wrong).toEqual([])
+
+    // The wildcard-with-wildcard arm of the intersection never calls hostMatchesPattern, so it
+    // refuses a non-canonical pattern itself. Before the fix both of these returned `*..example.com`.
+    expect(intersectHostPatterns(['*..example.com'], ['*.example.com'])).toEqual([])
+    expect(intersectHostPatterns(['*.example.com'], ['*..example.com'])).toEqual([])
+    expect(intersectHostPatterns(['*.example.com'], ['*.api.example.com'])).toEqual(['*.api.example.com'])
+  })
+
+  it('intersects exact with exact, exact with wildcard, and wildcard with wildcard, keeping the more specific', () => {
+    expect(intersectHostPatterns(['a.example.com'], ['a.example.com'])).toEqual(['a.example.com'])
+    expect(intersectHostPatterns(['a.example.com'], ['b.example.com'])).toEqual([])
+    expect(intersectHostPatterns(['a.b.example.com'], ['*.example.com'])).toEqual(['a.b.example.com'])
+    expect(intersectHostPatterns(['*.example.com'], ['a.b.example.com'])).toEqual(['a.b.example.com'])
+    expect(intersectHostPatterns(['example.com'], ['*.example.com'])).toEqual([])
+    expect(intersectHostPatterns(['*.example.com'], ['*.api.example.com'])).toEqual(['*.api.example.com'])
+    expect(intersectHostPatterns(['*.api.example.com'], ['*.example.com'])).toEqual(['*.api.example.com'])
+    expect(intersectHostPatterns(['*.example.com'], ['*.example.com'])).toEqual(['*.example.com'])
+    expect(intersectHostPatterns(['*.example.com'], ['*.example.org'])).toEqual([])
+    expect(intersectHostPatterns(['*.ample.com'], ['*.example.com'])).toEqual([])
+    expect(intersectHostPatterns([], ['*.example.com'])).toEqual([])
+    expect(
+      intersectHostPatterns(['a.example.com', '*.example.org'], ['*.example.com', 'b.example.org', 'c.example.net']),
+    ).toEqual(['a.example.com', 'b.example.org'])
+  })
+
+  it('[probe CAP-03/concurrency] never mutates its arguments and returns the same answer every time', () => {
+    const left = Object.freeze(['b.example.com', '*.example.org', 'b.example.com'])
+    const right = Object.freeze(['*.example.com', 'x.example.org'])
+    const first = [canonicalHostPatterns(left), intersectHostPatterns(right, ['*.example.org'])]
+    const second = [canonicalHostPatterns(left), intersectHostPatterns(right, ['*.example.org'])]
+    expect(second).toEqual(first)
+    expect(left).toEqual(['b.example.com', '*.example.org', 'b.example.com'])
+    expect(right).toEqual(['*.example.com', 'x.example.org'])
+  })
+
+  it('signs the canonical list, and refuses to sign a non-canonical one or one without the reach declaration', async () => {
+    const cid = await cidFor('declares-hosts')
+    const fields = { name: 'hosts', cid, version: 1, expiresAt: LATER, wantsNetworkReach: true } as const
+    const record = signName(seed, { ...fields, wantedHosts: ['b.example.com', 'a.example.com', 'b.example.com'] })
+    expect(record.wantedHosts).toEqual(['a.example.com', 'b.example.com'])
+    expect(new SignedNameResolver([record.signer]).accept(record, NOW).ok).toBe(true)
+
+    const tooBroad = (() => {
+      try {
+        signName(seed, { ...fields, wantedHosts: ['*.com'] })
+      } catch (error) {
+        return error
+      }
+      return undefined
+    })()
+    expect(tooBroad).toBeInstanceOf(HostListError)
+    expect((tooBroad as HostListError).reason).toEqual({ kind: 'wildcard-too-broad', entry: '*.com' })
+
+    const withoutReach = (() => {
+      try {
+        signName(seed, { name: 'hosts', cid, version: 1, expiresAt: LATER, wantedHosts: ['a.example.com'] })
+      } catch (error) {
+        return error
+      }
+      return undefined
+    })()
+    expect(withoutReach).toBeInstanceOf(HostListError)
+    expect((withoutReach as HostListError).reason).toEqual({ kind: 'without-network-reach' })
+  })
+
+  it('refuses the signed set reordered as not canonical, and a host altered, added or stripped after signing as bad-signature', async () => {
+    const cid = await cidFor('declares-hosts-2')
+    const record = signName(seed, {
+      name: 'hosts2',
+      cid,
+      version: 1,
+      expiresAt: LATER,
+      wantsNetworkReach: true,
+      wantedHosts: ['api.example.com', '*.cdn.example.com'],
+    })
+    const resolver = new SignedNameResolver([record.signer])
+    expect(resolver.accept(record, NOW).ok).toBe(true)
+
+    // The control that pins `payloadOf`'s sort and de-duplication: the same set, reordered and
+    // with a duplicate, is the same payload, so its signature verifies, and `accept` then
+    // refuses it as `bad-host-list` (47-GAPS A3), the rule both decoders apply. If `payloadOf`
+    // hashed the list as given, this would read `bad-signature` instead, so the refusal's NAME
+    // is what this line checks.
+    const sameSet = { ...record, wantedHosts: ['api.example.com', '*.cdn.example.com', 'api.example.com'] }
+    const sameSetResult = resolver.accept(sameSet, NOW)
+    expect(sameSetResult.ok).toBe(false)
+    if (!sameSetResult.ok) expect(sameSetResult.failure).toEqual({ kind: 'bad-host-list', name: 'hosts2', problem: 'not-canonical' })
+
+    const altered = { ...record, wantedHosts: ['*.cdn.example.com', 'evil.example.com'] }
+    const added = { ...record, wantedHosts: ['*.cdn.example.com', 'api.example.com', 'evil.example.com'] }
+    // Stripped by omitting the key, not by setting it to `undefined`.
+    const { wantedHosts: _dropped, ...stripped } = record
+    for (const forged of [altered, added, stripped]) {
+      const result = resolver.accept(forged, NOW)
+      expect(result.ok).toBe(false)
+      if (result.ok) continue
+      expect(result.failure.kind).toBe('bad-signature')
+    }
+  })
+
+  it('[47-GAPS A3] refuses, by name and without throwing, a record whose host list no decoder would produce, even with a valid signature', async () => {
+    // Signed by hand, outside `signName`, which refuses all of these: the point is a record whose
+    // signature really verifies, so only the host-list rule in `accept` can refuse it. The value
+    // is `payloadOf`'s, field for field.
+    const signer = toHex(ed25519.getPublicKey(seed))
+    const cid = await cidFor('hand-signed-hosts')
+    const handSigned = (fields: { readonly wantsNetworkReach?: boolean; readonly wantedHosts: readonly string[] }): NameRecord => {
+      const unsigned = { name: 'hand', cid, version: 1, expiresAt: LATER, signer, ...fields }
+      const value: CanonicalValue = {
+        name: unsigned.name,
+        cid,
+        version: unsigned.version,
+        expiresAt: unsigned.expiresAt,
+        signer,
+        ...(fields.wantsNetworkReach === undefined ? {} : { wantsNetworkReach: fields.wantsNetworkReach }),
+        wantedHosts: [...new Set(fields.wantedHosts)].sort(),
+      }
+      const encoded = encodeCanonical(value)
+      if (!encoded.ok) throw new Error('fixture not encodable')
+      // Cast through `unknown`: `wantsNetworkReach: false` is a value the type refuses and a
+      // record cast from JSON can carry.
+      return { ...unsigned, signature: toHex(ed25519.sign(encoded.bytes, seed)) } as unknown as NameRecord
+    }
+    const problemOf = (record: unknown): string => {
+      const result = new SignedNameResolver([signer]).accept(record as NameRecord, NOW)
+      return result.ok ? 'ok' : result.failure.kind === 'bad-host-list' ? result.failure.problem : result.failure.kind
+    }
+
+    expect(problemOf(handSigned({ wantsNetworkReach: true, wantedHosts: ['api.example.com'] }))).toBe('ok')
+    const rows: readonly (readonly [string, unknown, string])[] = [
+      ['hosts without the reach declaration', handSigned({ wantedHosts: ['api.example.com'] }), 'without-network-reach'],
+      ['hosts beside wantsNetworkReach: false', handSigned({ wantsNetworkReach: false, wantedHosts: ['api.example.com'] }), 'without-network-reach'],
+      ['a wildcard over one label', handSigned({ wantsNetworkReach: true, wantedHosts: ['*.com'] }), 'not-canonical'],
+      ['an empty list', handSigned({ wantsNetworkReach: true, wantedHosts: [] }), 'not-canonical'],
+      ['an invalid A-label', handSigned({ wantsNetworkReach: true, wantedHosts: ['xn--a.example'] }), 'not-canonical'],
+      // A record cast from JSON: these used to throw a TypeError out of `payloadOf`.
+      ['a number', { ...handSigned({ wantsNetworkReach: true, wantedHosts: ['api.example.com'] }), wantedHosts: 7 }, 'not-a-list'],
+      ['a list holding a number', { ...handSigned({ wantsNetworkReach: true, wantedHosts: ['api.example.com'] }), wantedHosts: [7] }, 'not-a-list'],
+      ['a string', { ...handSigned({ wantsNetworkReach: true, wantedHosts: ['api.example.com'] }), wantedHosts: 'api.example.com' }, 'not-a-list'],
+    ]
+    const wrong = rows.flatMap(([name, record, expected]) => {
+      let got: string
+      try {
+        got = problemOf(record)
+      } catch (error) {
+        got = `threw ${String(error)}`
+      }
+      return got === expected ? [] : [`${name}: got ${got}, expected ${expected}`]
+    })
+    expect(wrong).toEqual([])
+  })
+
+  it('[47-GAPS A19] refuses a record or a delegation that is not an object, by name and without throwing', async () => {
+    const cid = await cidFor('not-an-object')
+    const record = signName(seed, { name: 'object', cid, version: 1, expiresAt: LATER })
+    const signer = record.signer
+    const verdictOf = (offered: unknown): string => {
+      try {
+        const result = new SignedNameResolver([signer]).accept(offered as NameRecord, NOW)
+        return result.ok ? 'ok' : result.failure.kind === 'malformed-record' ? `malformed-record ${result.failure.field}` : result.failure.kind
+      } catch (error) {
+        return `threw ${String(error)}`
+      }
+    }
+    expect(verdictOf(record)).toBe('ok')
+    const rows: readonly (readonly [string, unknown, string])[] = [
+      ['null', null, 'malformed-record record'],
+      ['a string', 'object', 'malformed-record record'],
+      ['a list', [record], 'malformed-record record'],
+      ['delegation null', { ...record, delegation: null }, 'malformed-record delegation'],
+      ['delegation a string', { ...record, delegation: 'root' }, 'malformed-record delegation'],
+      ['delegation a list', { ...record, delegation: [] }, 'malformed-record delegation'],
+      // From a signer that is not an anchor, so `#authorise` reads the delegation first.
+      ['delegation null under a delegate', { ...record, signer: toHex(ed25519.getPublicKey(new Uint8Array(32).fill(32))), delegation: null }, 'malformed-record delegation'],
+    ]
+    const wrong = rows.flatMap(([name, offered, expected]) => {
+      const got = verdictOf(offered)
+      return got === expected ? [] : [`${name}: got ${got}, expected ${expected}`]
+    })
+    expect(wrong).toEqual([])
+  })
+
+  it('signs a wantsNetworkReach record with no wantedHosts to the exact bytes signed before the field existed', async () => {
+    // The 707ec0e case in CAP-01 above pins a record that declares nothing. This one pins the
+    // other record shape that already existed before CAP-03: one that declares
+    // `wantsNetworkReach: true` and names no host. Comparing two calls to today's `signName`
+    // would prove only that the function agrees with itself, so the signature below is a
+    // LITERAL, captured on 2026-11-20 by running `signName` from `naming.ts` as it stood at
+    // commit 120550c1 — before `wantedHosts` existed anywhere in it (`grep -c wantedHosts` on
+    // that file is 0) — against the fixture built here. The fixture: private key = 32 bytes of
+    // `0x2a` (42), name `"declares-reach-no-hosts"`, `version: 1`, `expiresAt:
+    // 2_000_000_000_000`, cid = `canonicalCid({ artifact: 'declares-reach-no-hosts' })`,
+    // `wantsNetworkReach: true`. Route taken, the 707ec0e case's route: `git show
+    // 120550c1:packages/core/src/naming.ts` written to a temporary file inside
+    // `packages/core/src/`, `signName` imported from it by a temporary script run once under
+    // Node's `--experimental-strip-types`, the signature printed and pasted below, then both
+    // files deleted and `git status --porcelain packages/core/src/` confirmed empty.
+    // `git diff --stat 120550c1 HEAD -- packages/core/src/canonical packages/core/src/capability.ts
+    // packages/core/src/naming.ts` was empty when measured that day, before 47-02 touched
+    // `naming.ts`, so the old `signName` ran against today's `encodeCanonical` and ed25519.
+    const priv = new Uint8Array(32).fill(42)
+    const cid = await cidFor('declares-reach-no-hosts')
+    const record = signName(priv, {
+      name: 'declares-reach-no-hosts',
+      cid,
+      version: 1,
+      expiresAt: 2_000_000_000_000,
+      wantsNetworkReach: true,
+    })
+
+    expect(record.signer).toBe('197f6b23e16c8532c6abc838facd5ea789be0c76b2920334039bfa8b3d368d61')
+    expect(record.signature).toBe(
+      '35c6178e874027895d172132d5fc9f9037ed98f666cd1a9ed95ee242d2a4eb8837b7d5c260c1b1b654040bdddf74b50c803584a4e36cca28d394190d49236f00',
+    )
+    expect(Object.hasOwn(record, 'wantedHosts')).toBe(false)
+    const encoded: Record<string, unknown> = JSON.parse(encodeNameRecord(record))
+    expect('wantedHosts' in encoded).toBe(false)
+  })
+
+  it('round-trips the list through the JSON line so it still verifies, and refuses every non-canonical rewrite whole', async () => {
+    const cid = await cidFor('declares-hosts-3')
+    const record = signName(seed, {
+      name: 'hosts3',
+      cid,
+      version: 1,
+      expiresAt: LATER,
+      wantsNetworkReach: true,
+      wantedHosts: ['api.example.com', '*.cdn.example.com'],
+    })
+    const back = decodeNameRecord(encodeNameRecord(record))
+    expect(back?.wantedHosts).toEqual(['*.cdn.example.com', 'api.example.com'])
+    expect(new SignedNameResolver([record.signer]).accept(back as NameRecord, NOW).ok).toBe(true)
+
+    const good: Record<string, unknown> = JSON.parse(encodeNameRecord(record))
+    expect(decodeNameRecord(JSON.stringify(good))).not.toBeNull()
+    const { wantsNetworkReach: _reach, ...withoutReach } = good
+    for (const rewritten of [
+      { ...good, wantedHosts: [] },
+      { ...good, wantedHosts: ['api.example.com', '*.cdn.example.com'] },
+      { ...good, wantedHosts: ['*.cdn.example.com', 'api.example.com', 'api.example.com'] },
+      { ...good, wantedHosts: ['*.cdn.example.com', 'API.example.com'] },
+      { ...good, wantedHosts: '*.cdn.example.com' },
+      { ...good, wantedHosts: ['*.cdn.example.com', 7] },
+      { ...good, wantedHosts: null },
+      withoutReach,
+    ]) {
+      expect(decodeNameRecord(JSON.stringify(rewritten)), JSON.stringify(rewritten['wantedHosts'])).toBeNull()
+    }
   })
 })
 

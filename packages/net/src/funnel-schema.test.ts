@@ -10,9 +10,12 @@ import {
   FUNNEL_POPULATION,
   FUNNEL_QUESTIONS,
   FUNNEL_RECORD_CEILING_BYTES,
+  FUNNEL_RUNTIME_NAME_MAX_CHARS,
+  FUNNEL_RUNTIME_VERSION_MAX_CHARS,
   FUNNEL_SCHEMA_DIGEST,
   FUNNEL_STAGES,
   FUNNEL_UNKNOWN_COUNTRY,
+  funnelRuntimeLabel,
   funnelSchemaDigest,
   isFunnelCountry,
   isFunnelHourBucket,
@@ -42,14 +45,19 @@ import {
  * The floor case exists because cases 2 and 4 both pass perfectly over an empty list.
  */
 describe('the funnel schema is designed backward from exactly three questions', () => {
-  it('asks exactly three questions, and the count is a literal', () => {
-    // The literal 3, never `FUNNEL_QUESTIONS.length`. An assertion that reads the value it
+  it('asks exactly four questions, and the count is a literal', () => {
+    // The literal, never `FUNNEL_QUESTIONS.length`. An assertion that reads the value it
     // tests moves with it, and this repository has twice had a plant stay green that way.
-    expect(FUNNEL_QUESTIONS.length).toBe(3)
+    //
+    // AMENDED 2026-11-23: 3 -> 4. The fourth question is `hosted-runtime-mix`, added by owner
+    // ruling (47-GAPS B23). This literal moved in the same commit as the schema, as
+    // `FUNNEL_QUESTIONS`' docblock requires of a fourth entry.
+    expect(FUNNEL_QUESTIONS.length).toBe(4)
     expect([...FUNNEL_QUESTIONS]).toEqual([
       'scaling-curve',
       'webrtc-failure-by-country-and-class',
       'diurnal-churn',
+      'hosted-runtime-mix',
     ])
   })
 
@@ -168,13 +176,16 @@ describe('the stored record is bounded by construction', () => {
   it('derives its cell count from the closed lists rather than restating it', () => {
     // 13 676, written as the literal it is. The arithmetic is in the module; this is the
     // reading, and a reading that recomputed the sum would agree with any sum.
-    expect(FUNNEL_MAX_CELLS).toBe(13_676)
+    //
+    // AMENDED 2026-11-23 (47-GAPS B23): 13 676 -> 13 741, the 65 `byRuntime` cells.
+    expect(FUNNEL_MAX_CELLS).toBe(13_741)
     expect(FUNNEL_CELL_BOUNDS.map((bound) => bound.map)).toEqual([
       'entered',
       'stalledAt',
       'byStageHour',
       'webrtcAttempts',
       'webrtcOutcomes',
+      'byRuntime',
     ])
   })
 
@@ -260,6 +271,78 @@ describe('a report is parsed strictly and nothing is defaulted', () => {
   it('refuses a body that is not an object at all', () => {
     for (const refused of [null, 'string', 42, [], undefined]) {
       expect(parseFunnelReport(refused)).toBeNull()
+    }
+  })
+})
+
+/**
+ * 47-GAPS B23, owner ruling 2026-11-23: the hosted runtime's name and version, length-capped.
+ *
+ * The sending side truncates to the cap and the collector refuses anything over it. The
+ * figures are literals, as in the cases above: a case that read the cap from the constant
+ * would move with it.
+ */
+describe('a hosted runtime is carried by its own capped name and version, and nothing else', () => {
+  it('the caps are 15 and 15 characters, below the store\'s identifier-shaped runs', () => {
+    // 15, not the first cut's 32 and 16: `funnel-collector.e2e.test.ts` treats 16 hex or 22
+    // base64url characters as an identifier, and a label at the cap must not be one.
+    expect(FUNNEL_RUNTIME_NAME_MAX_CHARS).toBe(15)
+    expect(FUNNEL_RUNTIME_VERSION_MAX_CHARS).toBe(15)
+  })
+
+  it('carries both fields as they are when they fit', () => {
+    expect(funnelRuntimeLabel({ name: 'o2-reference', version: '1.2.0+build.7' })).toEqual({
+      runtimeName: 'o2-reference',
+      runtimeVersion: '1.2.0+build.7',
+    })
+  })
+
+  it('cuts an over-long name and version to exactly the cap', () => {
+    const label = funnelRuntimeLabel({ name: 'n'.repeat(128), version: 'v'.repeat(64) })
+    expect(label?.runtimeName).toBe('n'.repeat(15))
+    expect(label?.runtimeVersion).toBe('v'.repeat(15))
+    // And a value one under, at and one over the cap: only the one over is cut.
+    expect(funnelRuntimeLabel({ name: 'a'.repeat(14), version: '1' })?.runtimeName).toHaveLength(14)
+    expect(funnelRuntimeLabel({ name: 'a'.repeat(15), version: '1' })?.runtimeName).toHaveLength(15)
+    expect(funnelRuntimeLabel({ name: 'a'.repeat(16), version: '1' })?.runtimeName).toHaveLength(15)
+  })
+
+  it('sends nothing for a value outside the label alphabet, rather than rewriting it', () => {
+    for (const name of ['me@example.org', 'a b', 'path/to', 'a|b', 'caf\u00e9', '']) {
+      expect(funnelRuntimeLabel({ name, version: '1' }), `name ${JSON.stringify(name)}`).toBeNull()
+    }
+    expect(funnelRuntimeLabel({ name: 'ok', version: '1 2' })).toBeNull()
+  })
+
+  it('the collector accepts a runtime report and carries only its four fields', () => {
+    const report = {
+      kind: 'runtime',
+      population: 'opted-in-only',
+      runtimeName: 'o2-reference',
+      runtimeVersion: '1',
+      ip: '1.2.3.4',
+      stage: 'first-task',
+    }
+    expect(parseFunnelReport(report)).toEqual({
+      kind: 'runtime',
+      population: 'opted-in-only',
+      runtimeName: 'o2-reference',
+      runtimeVersion: '1',
+    })
+  })
+
+  it('the collector refuses a runtime report over the cap, outside the alphabet, or incomplete', () => {
+    const valid = { kind: 'runtime', population: 'opted-in-only', runtimeName: 'r', runtimeVersion: '1' }
+    expect(parseFunnelReport({ ...valid, runtimeName: 'a'.repeat(15) })).not.toBeNull()
+    expect(parseFunnelReport({ ...valid, runtimeName: 'a'.repeat(16) })).toBeNull()
+    expect(parseFunnelReport({ ...valid, runtimeVersion: '1'.repeat(15) })).not.toBeNull()
+    expect(parseFunnelReport({ ...valid, runtimeVersion: '1'.repeat(16) })).toBeNull()
+    expect(parseFunnelReport({ ...valid, runtimeName: 'a|b' })).toBeNull()
+    expect(parseFunnelReport({ ...valid, population: 'everyone' })).toBeNull()
+    for (const field of ['population', 'runtimeName', 'runtimeVersion']) {
+      const partial: Record<string, unknown> = { ...valid }
+      delete partial[field]
+      expect(parseFunnelReport(partial), `a runtime report with no ${field} was accepted`).toBeNull()
     }
   })
 })
