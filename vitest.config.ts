@@ -1315,9 +1315,19 @@ const NODE_MEASUREMENT = {
    * `real` 1725.88 s, load 20.53 -> 22.82; the red file is `aot-dispatch` (SC5's limit). The 13
    * new node-lane cases came in 47.2-10 and 47.2-11 (G13's unit cases). `4607 + 160 = 4767`.
    * `files` did not move.
+   *
+   * **`tests` 4767 -> 4772 on 2026-11-27 (Phase 47.2, plan 12, the final gate)**, read off two
+   * full-lane runs at `9339ab96`, each run alone: `npx vitest run --project node`: `Test Files
+   * 257 passed | 4 skipped (261)`, `Tests 4574 passed | 38 skipped (4612)`, EXIT=0, `real` 109.28 s,
+   * load 25.88 -> 20.43. `npx vitest run --project agents`: `Test Files 1 failed | 30 passed (31)`,
+   * `Tests 157 passed | 3 skipped (160)`, EXIT=1, `real` 1707.09 s, load 16.78 -> 17.58; the red
+   * file is `aot-dispatch` (SC5's limit). The 5 new node-lane cases are 47.2-12's G13 (1') work:
+   * +3 cases (two `[G13e]` retired, four `[G13f]` unit cases and one node case added) and +2
+   * per-entry cases in `mutation-guard.node.test.ts` (ledger TDG13e retired, TDG13f/g/h added).
+   * `4612 + 160 = 4772`. `files` did not move.
    */
   files: 292,
-  tests: 4767,
+  tests: 4772,
   /**
    * Sum of the per-file costs the table below records, over **every** file of **both**
    * projects: 1 098 805 ms for the `node` project's 198 files by the accounted window, plus
