@@ -289,6 +289,14 @@ describe('the recorded measurement still describes this repository', () => {
     // The node project must keep refusing `tools/**` explicitly. Without this the two
     // projects would both collect the container specs and each run them.
     expect(CONFIG).toContain("'tools/**',")
+    // 2026-11-22 (47-GAPS A14): the specs that start agent processes run in the `agents`
+    // project, carved out of `packages/**` by a rule rather than by a glob. This file still
+    // models `node` and `agents` as ONE population, `NODE_PROJECT_FILES`, because that is the
+    // population `NODE_MEASUREMENT.files` and `MEASURED_NODE_SPANS` were measured over (the
+    // `files` docblock says so). Which lane holds which file is
+    // `agent-lane-census.node.test.ts`'s, read from vitest's own collection.
+    expect(CONFIG).toContain("name: 'agents'")
+    expect(CONFIG).toContain('...AGENT_SPECS,')
   })
 
   it('has not drifted further from the measured file count than the tolerance allows', () => {

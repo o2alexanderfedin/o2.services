@@ -21,14 +21,23 @@
  *
  * This file is what stops a seventh appearing. It is a **text check over the corpus**, in the
  * manner of `reachability-guard.node.test.ts`: cheap, total, and it names the file.
+ *
+ * It also covers where the shared harness finds coturn for the e2e TURN specs: the repo prefix
+ * `scripts/build-coturn.sh` writes, before PATH (47.1 G3(a), 47.2-02).
  */
 
-import { readFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { execFileSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { HERMETIC_PROXY, launchFixtureBrowser } from './e2e-browser-launch.ts'
+import {
+  HERMETIC_PROXY,
+  coturnMissingMessage,
+  launchFixtureBrowser,
+  turnserverCommand,
+} from './e2e-browser-launch.ts'
 
 const ROOT = fileURLToPath(new URL('../../..', import.meta.url))
 
@@ -86,5 +95,39 @@ describe('every e2e fixture gets its browser from the shared launcher', () => {
     // The anti-vacuity leg: the two cases above read text and a constant, and would both pass on
     // a tree where `launchFixtureBrowser` had been deleted.
     expect(typeof launchFixtureBrowser).toBe('function')
+  })
+})
+
+describe('47.1 G3(a): the e2e TURN specs find coturn in the repo prefix before PATH', () => {
+  // Each case builds its own root, so none depends on whether this host's `.cache/coturn` exists.
+  // The PATH half is not a case here: a plant on it would go red only on a host with no
+  // `turnserver` on PATH, which measures the host and not the code (orchestrator ruling R6).
+  it('answers the repo prefix’s turnserver when the script has built one', () => {
+    const root = mkdtempSync(join(tmpdir(), 'o2-coturn-prefix-'))
+    try {
+      const bin = join(root, '.cache', 'coturn', 'bin')
+      mkdirSync(bin, { recursive: true })
+      writeFileSync(join(bin, 'turnserver'), '')
+      expect(turnserverCommand(root)).toBe(join(bin, 'turnserver'))
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+
+  it('answers the bare name, so PATH decides, when no prefix exists', () => {
+    const root = mkdtempSync(join(tmpdir(), 'o2-coturn-empty-'))
+    try {
+      expect(turnserverCommand(root)).toBe('turnserver')
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+
+  it('names the build script in its refusal', () => {
+    const cause = 'Error: spawn turnserver ENOENT'
+    const message = coturnMissingMessage(cause)
+    expect(message).toContain('scripts/build-coturn.sh')
+    expect(message).toContain(cause)
+    expect(message).toContain('a skip would be a vacuous green')
   })
 })

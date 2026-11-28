@@ -132,10 +132,21 @@ describe('frames reach the connection they belong to', () => {
   })
 
   it('resets on a text frame rather than ignoring it', () => {
-    // Matches `acceptWebSocket` on the other path: ignoring leaves the peer waiting for a
-    // reply to something that was never read.
-    const { sockets, socket } = adopted()
+    // Ignoring leaves the peer waiting for a reply to something that was never read.
+    // RE-SITED 2026-11-22 (47-GAPS B15): the reset itself (`status` leaves 'open') was asserted
+    // only in `websocket-connection.test.ts`, through the deleted `acceptWebSocket`. This case
+    // read just the outcome and the registry size, which an ignored frame also satisfies.
+    // Plant that reddens this: in `message`, return 'delivered' for a string without
+    // `onRemoteReset()`.
+    const sockets = new HibernatableSockets()
+    const socket = new FakeSocket()
+    const connection = sockets.adopt(new FakeState(), socket, {
+      remoteAddr: REMOTE,
+      log: defaultLogger().forComponent('test'),
+    })
+    expect(connection.status).toBe('open')
     expect(sockets.message(socket, 'hello')).toBe('delivered')
+    expect(connection.status).not.toBe('open')
     expect(sockets.size).toBe(1)
   })
 

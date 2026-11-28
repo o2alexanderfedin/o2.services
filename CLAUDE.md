@@ -64,6 +64,7 @@ manifest and coverage report, not by a quorum.
   and not explained. What survives unchanged is the conclusion — the relay is a signaling
   channel — but it survives on the 64 KiB reading rather than the 128 KiB one. Working:
   `.planning/consults/2026-08-24-cloudflare-as-a-fabric-node-measured.md` §15
+  **AMENDED 2026-11-21 (Phase 47.1)** — on `/o2/rpc/2.0.0` a message that the relay data limit cuts is refused as truncated, by name, and never delivered short; `/o2/rpc/1.0.0`, still offered until the hosted node is redeployed, keeps the old reading.
 - **WebRTC data path**: 16 KiB max message (hardcoded in js-libp2p); Chromium
   closes the channel above 256 KiB and does not reassemble Firefox's fragments.
   The browser mesh cannot carry bulk data — partials must stay small (§3.5) and
@@ -113,6 +114,51 @@ manifest and coverage report, not by a quorum.
 | Node.js | `24.x` LTS ("Krypton", currently `24.18.0`) | Server/backbone runtime | Active LTS. Node 26.5.0 is Current but not yet LTS (promotes Oct 2026). Node 24 has stable `WebAssembly`, `node:test`, and full Web Crypto — enough that no polyfills are needed for parity with the browser. |
 ### libp2p modules — the exact browser + Node set
 
+> **BUMPED AGAIN ON 2026-11-26, PHASE 47.2, AND HELD.** The manifests now pin `libp2p` 3.5.2,
+> `circuit-relay-v2` 4.2.18, `identify` 4.1.19, `kad-dht` 16.4.10, `ping` 3.1.18, `tcp` 11.0.33,
+> `utils` 7.4.6, `webrtc` 7.0.3 and `websockets` 10.1.26, moved as one commit (`94f21d5a`; the
+> pre-bump commit is `4d9c65ae`). `@libp2p/interface` 3.4.0, `@libp2p/crypto` 5.2.0, `keychain`
+> 6.1.10, `logger` 6.2.16, `peer-id` 6.0.18, `record` 4.0.15, `http` 2.0.6 and the
+> `@chainsafe`, `@ipshipyard` and `@multiformats` pins did not move (latest equals the pin, 47.2-RESEARCH § "Pins versus latest"). The lock
+> also moved four transitive family members (`peer-store`, `peer-collections`,
+> `interface-internal`, `multistream-select`) and `@libp2p/noise` 17.0.8, added
+> `@libp2p/webrtc/node_modules/p-timeout` 8.1.0 and dropped `netmask`; the owner approved the
+> fourteen moving members ("Approve all 14") after a registry and provenance check (47.2-08). `npm ls
+> --all` reads one `@libp2p/interface` (3.4.0, 30 references), one `@libp2p/crypto` (5.2.0, 14)
+> and one `@libp2p/utils` (7.4.6, 17), and `tsc` exits 0. **The gate:** the whole
+> `transport-bounds.node.test.ts` file, 5 runs of 5 at `EXIT=0`, `39 passed (39)` and 0 skipped
+> in each, so the heap case ran every time; one-minute load 11.34 -> 10.10 across them (32
+> cores), `real` 19.22-19.59 s. The 22 ledger entries on `libp2p-transport.ts` and TDL1 (a
+> second `@libp2p/utils` planted in the lock) were 23 of 23 caught. At the phase gate
+> (47.2-09, `f05e7661`) the node, browser and e2e lanes read `EXIT=0` on their first runs and
+> the mutation ledger 172 of 172 caught. The agents lane's one new red reads the same on the
+> pre-bump tree, so it is not the bump's (47.2-GAPS G13). **The Phase 47.1 note's list of what
+> "the manifests now pin" is superseded by this one**; that note is kept as its history.
+>
+> **BUMPED AGAIN ON 2026-11-21, PHASE 47.1, AND HELD.** The manifests now pin `libp2p` 3.5.1,
+> `@libp2p/interface` 3.4.0, `@libp2p/crypto` 5.2.0, `@libp2p/utils` 7.4.5, `circuit-relay-v2`
+> 4.2.17, `identify` 4.1.18, `kad-dht` 16.4.9, `keychain` 6.1.10, `logger` 6.2.16, `peer-id`
+> 6.0.18, `ping` 3.1.17, `tcp` 11.0.32, `webrtc` 7.0.2 and `websockets` 10.1.25, moved as one
+> commit. `record` 4.0.15, `http` 2.0.6, `@chainsafe/libp2p-noise` 17.0.0,
+> `@chainsafe/libp2p-yamux` 8.0.1, `@ipshipyard/libp2p-auto-tls` 2.0.2 and
+> `@multiformats/multiaddr` 13.0.3 did not move (no newer release). `npm ls` reads one
+> `@libp2p/interface` (3.4.0, 30 references), one `@libp2p/crypto` (5.2.0, 14) and one
+> `@libp2p/utils` (7.4.5, 17), and `tsc` exits 0. The two duplicates this branch's lock carried
+> under `packages/cloudflare` before the bump are gone, and a NET-17 case in `transport-bounds.node.test.ts` reads
+> the lock to keep it so. **The red control, from Phase 47.1's research:** on the reverted
+> 2026-08-31 tree the old 8 MiB + 1 case was red 3 of 3, and the latest set was green 5 of 5 on
+> the old framing, same harness and host. **The gate, on the bumped tree:** the whole
+> `transport-bounds.node.test.ts` file, 5 runs of 5 at `EXIT=0`, 39 passed and 0 skipped in each,
+> so the heap case ran every time. The one-minute load was 10.71-12.15 across them (32 cores),
+> and `(user+sys)/real` was 0.40-0.41. **The cause of the 2026-08-31 regression was never
+> bisected**, and this bump does not explain it. What changed is the protocol: the fabric rpc is
+> now length-prefixed on `/o2/rpc/2.0.0`, so the bound is this project's own whatever the
+> library version, and a cut message is refused as a named truncation, never delivered short.
+> The bump also moved `main-event` 1.0.4 -> 1.0.5, which fixes the listener defect
+> `peer-gate.node.test.ts` pinned. **The sentence "The versions in this table are the ones in
+> force" in the note below is superseded:** the manifests pin the set above. The rows keep their
+> old numbers for their role text, as that note already says.
+>
 > **BUMPED AND REVERTED ON 2026-08-31, THE SAME DAY. The versions in this table are the ones
 > in force; the list below is the set that was tried.** The family bump is held by a measured
 > regression, not by a doubt: `transport-bounds.node.test.ts`'s NET-08 case reddened on the
@@ -162,7 +208,7 @@ manifest and coverage report, not by a quorum.
 | `@libp2p/tls` | `3.1.6` | **NO** | YES | Optional second connection encrypter on the backbone (cheaper handshake than Noise on TCP). Node only. |
 | `@libp2p/identify` | `4.1.10` | YES | YES | **Required in practice.** AutoNAT, DCUtR, AutoTLS, and relay discovery all depend on it. Export both `identify()` and `identifyPush()`. |
 | `@libp2p/ping` | `3.1.9` | YES | YES | Liveness probing — the "confirm liveness on connect" step in design §3.4, and the load-probe leg of power-of-d-choices. |
-| `@libp2p/kad-dht` | `16.4.0` | **see below** | server mode | **INSTALLED AND WIRED — CORRECTED 2026-08-22.** This cell read *"NOT INSTALLED — no DHT exists in this repository today"* until then. It was true when written and stopped being true 69 seconds later: `16.4.0` landed at `eb42af7` and is now pinned exactly in three workspace manifests (`packages/libp2p/package.json:12`, `packages/browser/package.json:14`, `packages/node/package.json:16`), and `kadDHT()` is constructed at `packages/browser/src/browser-node.ts:1430` (`clientMode: true`, `:1432`) and `packages/node/src/fabric-node.ts:1979` (`clientMode: !canRelay`, `:1981`), both on the private keyspace `/o2/kad/1.0.0` (`packages/libp2p/src/dht-record-index.ts:78`). See [DHT reality check](#dht-reality-check). The claim that a browser "never gets a dialable address, so it stays a client" is **false**: `browser-node.ts:197` listens on `['/p2p-circuit', '/webrtc']`. Whether kad-dht's server-mode promotion accepts a relayed address is unverified. *(SUPERSEDED 2026-08-22 — it was measured on 2026-08-14 and promotion **does** accept a relayed address. A tab's `/webrtc` listen addr resolves to `<relay>/p2p-circuit/webrtc/p2p/<self>`, which passes `!isPrivate(ma) && !Circuit.exactMatch(ma)` — `node_modules/@libp2p/kad-dht/src/kad-dht.ts:347`, a predicate installed only when `clientMode` is left unset at `:340`. So leaving it unset makes a node's DHT role follow the relay's network position.)* Set `clientMode` explicitly rather than relying on promotion — both tiers now do. **WIRED IS NOT USED — CORRECTED 2026-08-23, and this is the third correction on this one cell.** Everything above stayed true and the keyspace still carried nothing, because two settings neither `protocol` nor `clientMode` covers were left at their Amino defaults. (1) `peerInfoMapper` defaults to `removePrivateAddressesMapper` (`src/kad-dht.ts:179`) and `onPeerConnect` drops a peer with no addresses left after mapping (`:403-406`) — so on loopback, on a LAN, and behind a relay **no peer was ever added to a routing table**: measured on two `server`-mode nodes that had completed identify and held each other as peers, where a `put` yielded no events at all and `getClosestPeers` never returned. Both tiers now pass `passthroughMapper`, because membership of `/o2/kad/1.0.0` is decided by a certificate and not by address class. (2) `validators` was registered and `selectors` was not, and `bestRecord` throws `MissingSelectorError` for an unknown namespace (`record/selectors.ts:23-25`) — so the keyspace accepted every write and errored on every read, swallowed by `DhtRecordIndex`'s catch and presenting as *"the DHT holds nothing"*. Both tiers now register `o2RecordSelector`. **A private DHT needs four settings, not two**: `protocol`, `clientMode`, `peerInfoMapper`, `selectors`. Read across two processes by `packages/node/src/dht-registration.node.test.ts`. |
+| `@libp2p/kad-dht` | `16.4.0` | **see below** | server mode | **INSTALLED AND WIRED — CORRECTED 2026-08-22.** This cell read *"NOT INSTALLED — no DHT exists in this repository today"* until then. It was true when written and stopped being true 69 seconds later: `16.4.0` landed at `eb42af7` and is now pinned exactly in three workspace manifests (`packages/libp2p/package.json:12`, `packages/browser/package.json:14`, `packages/node/package.json:16`), and `kadDHT()` is constructed at `packages/browser/src/browser-node.ts:1430` (`clientMode: true`, `:1432`) and `packages/node/src/fabric-node.ts:1979` (`clientMode: !canRelay`, `:1981`), both on the private keyspace `/o2/kad/1.0.0` (`packages/libp2p/src/dht-record-index.ts:78`). See [DHT reality check](#dht-reality-check). The claim that a browser "never gets a dialable address, so it stays a client" is **false**: `browser-node.ts:197` listens on `['/p2p-circuit', '/webrtc']`. Whether kad-dht's server-mode promotion accepts a relayed address is unverified. *(SUPERSEDED 2026-08-22 — it was measured on 2026-08-14 and promotion **does** accept a relayed address. A tab's `/webrtc` listen addr resolves to `<relay>/p2p-circuit/webrtc/p2p/<self>`, which passes `!isPrivate(ma) && !Circuit.exactMatch(ma)` — `node_modules/@libp2p/kad-dht/src/kad-dht.ts:347`, a predicate installed only when `clientMode` is left unset at `:340`. So leaving it unset makes a node's DHT role follow the relay's network position.)* Set `clientMode` explicitly rather than relying on promotion — both tiers now do. **WIRED IS NOT USED — CORRECTED 2026-08-23, and this is the third correction on this one cell.** Everything above stayed true and the keyspace still carried nothing, because two settings neither `protocol` nor `clientMode` covers were left at their Amino defaults. (1) `peerInfoMapper` defaults to `removePrivateAddressesMapper` (`src/kad-dht.ts:179`) and `onPeerConnect` drops a peer with no addresses left after mapping (`:403-406`) — so on loopback, on a LAN, and behind a relay **no peer was ever added to a routing table**: measured on two `server`-mode nodes that had completed identify and held each other as peers, where a `put` yielded no events at all and `getClosestPeers` never returned. Both tiers now pass `passthroughMapper`, because membership of `/o2/kad/1.0.0` is decided by a certificate and not by address class. *(AMENDED 2026-11-23, 47-GAPS B24 — that clause stated an intent nothing enforced: until then **nothing** decided membership by certificate, every routing table took every peer that spoke the protocol, and a gated relay served the direct address of a peer it had refused in its own `FIND_NODE` replies. Owner ruling: a peer enters a routing table, and appears in replies, only if it holds a valid certificate from a pinned issuer. `FabricDhtGate` (`packages/libp2p/src/fabric-dht-gate.ts`) wraps `routingTable.add`, `peerRouting.getClosestPeersOffline` and `providers.getProviders` on the kad instance — `peerInfoMapper` is not the hook, it misses `query/manager.ts:224`, the peer-store restore and the `GET_VALUE` reply — and reads the node's own `PeerVerifier`. A node gates when it pins issuers in `trustedIssuers` or a pinned `relayAdmission`; a node that pins neither is open as before. **So membership is decided by a certificate only on nodes that pin an issuer**: an unpinned node still holds and names uncertified peers, which is the stated limit. **AMENDED AGAIN 2026-11-23 (47-GAPS B24, two further owner rulings).** Relays and seeds hold certificates, and no relay is exempt: `bin/seed.ts` enrols through `--provider-addr --user-key`, the `bin/agent.ts` pair, into `FabricNodeOptions.enrollment`. A tab that pins an issuer drops an uncertified relay from its routing table: `owner-domain-tabs.e2e.test.ts` is red with its fixture relay unenrolled and green enrolled. The hosted node holds no certificate until it is redeployed, so until then a gated tab gets no DHT peer through it and discovers by rendezvous. The gate never closes a connection, and it re-asks on a schedule, not on a fixed 5 s cycle: a definite refusal (no, invalid or untrusted certificate) is final for the connection until a new connection or an identify-push; no answer is re-asked at 5 s doubling to 5 min; an acceptance is re-checked at its `expiresAt`. "Asked once" holds for the gate only: `verifiedPeers` still re-asks `no-records` at its own 5 s floor when a block fetch reads it.)* (2) `validators` was registered and `selectors` was not, and `bestRecord` throws `MissingSelectorError` for an unknown namespace (`record/selectors.ts:23-25`) — so the keyspace accepted every write and errored on every read, swallowed by `DhtRecordIndex`'s catch and presenting as *"the DHT holds nothing"*. Both tiers now register `o2RecordSelector`. **A private DHT needs four settings, not two**: `protocol`, `clientMode`, `peerInfoMapper`, `selectors`. Read across two processes by `packages/node/src/dht-registration.node.test.ts`. |
 | `@libp2p/dcutr` | `3.0.24` | **effectively no** | YES | DCUtR is implemented in JS and works. But hole-punching needs a transport that can *listen* on a punched port — browsers can't. **Browser NAT traversal is WebRTC's own ICE, not DCUtR.** DCUtR is for Node↔Node behind NAT. |
 | `@libp2p/autonat` / `@libp2p/autonat-v2` | `3.0.24` / `2.1.0` | pointless | YES | Reachability detection. Meaningless in a browser (never reachable). Use v2 on new backbone nodes; keep v1 for interop with older go-libp2p. |
 | `@libp2p/tcp` | `11.0.24` | **NO** | YES | Backbone only. |
@@ -309,7 +355,7 @@ manifest and coverage report, not by a quorum.
   satisfies `canRelay` and does not promote. Full working:
   `.planning/consults/2026-08-14-kad-dht-server-mode-promotion.md`
 - **Querying the Amino DHT from a browser is impractical.** Amino peers advertise TCP/QUIC. Use **delegated routing over HTTP** (`https://delegated-ipfs.dev`, or self-hosted [someguy](https://github.com/ipfs/someguy)) with `filterAddrs` restricted to browser-dialable protocols. Helia's browser defaults do exactly this and additionally keep `kadDHT({clientMode:true})` as a secondary router.
-- **Run a private DHT for the fabric's own keyspace — and a distinct `protocol` is one of four settings, not the whole job.** Set `protocol` (e.g. `/o2/kad/1.0.0`) so your scheduling records don't pollute — and aren't polluted by — Amino. `@libp2p/kad-dht` supports multiple named DHT instances side by side, as its own docs demonstrate for LAN + Amino. **Measured 2026-08-23: `protocol` + `clientMode` alone produce a keyspace that is inert in both directions.** Also set `peerInfoMapper: passthroughMapper` — the default strips private addresses, and a peer left with none is silently never added to the routing table, which on loopback and LAN is every peer — and register a `selectors` entry beside every `validators` entry, or every read throws `MissingSelectorError` and a caller that catches query failures reads it as an empty keyspace. See the `@libp2p/kad-dht` row above for the readings.
+- **Run a private DHT for the fabric's own keyspace — and a distinct `protocol` is one of four settings, not the whole job.** Set `protocol` (e.g. `/o2/kad/1.0.0`) so your scheduling records don't pollute — and aren't polluted by — Amino. `@libp2p/kad-dht` supports multiple named DHT instances side by side, as its own docs demonstrate for LAN + Amino. **Measured 2026-08-23: `protocol` + `clientMode` alone produce a keyspace that is inert in both directions.** Also set `peerInfoMapper: passthroughMapper` — the default strips private addresses, and a peer left with none is silently never added to the routing table, which on loopback and LAN is every peer — and register a `selectors` entry beside every `validators` entry, or every read throws `MissingSelectorError` and a caller that catches query failures reads it as an empty keyspace. **AMENDED 2026-11-23 (47-GAPS B24): four settings make the keyspace work, and none of them decides who is in it.** That is `FabricDhtGate`, installed by both tiers on any node that pins an issuer — see the `@libp2p/kad-dht` row. See the `@libp2p/kad-dht` row above for the readings.
 - **S/Kademlia (design §3.4's fix for eclipse attacks) is not implemented in js-libp2p.** The docs say the implementation is "largely based on the Kademlia white paper, augmented with notions from S/Kademlia, Coral and mainlineDHT" — that is not the same as disjoint-path lookups. Treat sybil/eclipse resistance as **build**, not **configure**, and lean on `@libp2p/keychain` + provider-signed enrollment (§3.9) instead.
 ## WASM execution detail
 ### The engine
@@ -360,8 +406,8 @@ manifest and coverage report, not by a quorum.
 | Avoid | Why | Use Instead |
 |-------|-----|-------------|
 | `@chainsafe/libp2p-gossipsub@14.1.2` | **Looks current (published 2026-04-21) but depends on `@libp2p/interface ^2.0.0`** — it is a libp2p **v2** package. Gossipsub moved *into* the js-libp2p monorepo. | `@libp2p/gossipsub@16.0.5` |
-| `@libp2p/noise@1.0.1` | Published 2025-09, homepage points at `packages/connection-encrypter-noise` — **a directory that no longer exists on `main`.** An abandoned monorepo-absorption attempt. Never updated since. | `@chainsafe/libp2p-noise@17.0.0` (confirmed in libp2p's own integration tests) |
-| `@libp2p/yamux@8.0.1` | Same story — abandoned monorepo fork, no `stream-multiplexer-yamux` directory on `main`. | `@chainsafe/libp2p-yamux@8.0.1` |
+| `@libp2p/noise@1.0.1` | Published 2025-09, homepage points at `packages/connection-encrypter-noise` — **a directory that no longer exists on `main`.** An abandoned monorepo-absorption attempt. Never updated since. **AMENDED 2026-11-21 (Phase 47.1) — stale.** `@libp2p/noise` is now a live monorepo package, 17.0.7, published 2026-10-19, homepage `packages/connection-encrypter-noise`, and `@libp2p/webrtc@7` depends on it (`^17.0.7`), so it is in this tree transitively. This repository keeps `@chainsafe/libp2p-noise` in its own configs because moving the encrypter is a separate decision, not because the package is abandoned. | `@chainsafe/libp2p-noise@17.0.0` (confirmed in libp2p's own integration tests) |
+| `@libp2p/yamux@8.0.1` | Same story — abandoned monorepo fork, no `stream-multiplexer-yamux` directory on `main`. **AMENDED 2026-11-21 (Phase 47.1) — stale.** `@libp2p/yamux` is now a live monorepo package, 8.0.7, published 2026-10-19, homepage `packages/stream-multiplexer-yamux`. This repository keeps `@chainsafe/libp2p-yamux` in its own configs because moving the muxer is a separate decision. | `@chainsafe/libp2p-yamux@8.0.1` |
 | `@libp2p/mplex@12.0.27` | **Self-deprecated in its own source:** *"a simple stream multiplexer that has been deprecated. Please use `@chainsafe/libp2p-yamux` instead."* No backpressure — will deadlock under the load a compute fabric generates. (Helia still lists it in defaults for legacy interop; you do not need that.) | `@chainsafe/libp2p-yamux@8.0.1` |
 | `tsup@8.5.1` | **README opens with:** *"This project is not actively maintained anymore. Please consider using tsdown instead."* | `tsdown@0.22.14` |
 | `ipfs`, `ipfs-core`, `ipfs-http-client`, `js-ipfs` | All npm-deprecated: *"js-IPFS has been deprecated in favour of Helia."* Last touched 2023. | `helia@7.1.1` + `@helia/*` |
@@ -396,7 +442,7 @@ manifest and coverage report, not by a quorum.
 ## Version Compatibility
 | Package A | Compatible With | Notes |
 |-----------|-----------------|-------|
-| `libp2p@3.3.6` | `@libp2p/interface@^3.2.5` | Every `@libp2p/*` module must resolve to interface v3. A v2 module (e.g. `@chainsafe/libp2p-gossipsub@14`) will type-check-fail or fail at runtime with confusing symbol errors. |
+| `libp2p@3.3.6` | `@libp2p/interface@^3.2.5` | Every `@libp2p/*` module must resolve to interface v3. A v2 module (e.g. `@chainsafe/libp2p-gossipsub@14`) will type-check-fail or fail at runtime with confusing symbol errors. **AMENDED 2026-11-21 (Phase 47.1)** — superseded by `libp2p@3.5.1` with one `@libp2p/interface@3.4.0` across the whole install, measured by `npm ls @libp2p/interface --all` (30 references, one version). **AMENDED 2026-11-26 (Phase 47.2)** — `libp2p@3.5.2` is in force, and `npm ls --all` still reads one `@libp2p/interface` (3.4.0, 30 references), one `@libp2p/crypto` (5.2.0) and one `@libp2p/utils` (7.4.6). |
 | `libp2p@3.x` | `@multiformats/multiaddr@13.x` | Stated explicitly in the migration guide. Not optional. |
 | `libp2p@3.x` | `multiformats@^14.0.0` | Add an npm `overrides` pin to prevent a v13 from sneaking in transitively. |
 | `libp2p@3.x` | `uint8arrays@^6.1.1`, `uint8arraylist@^3.0.2` | v5/v2 respectively will produce type mismatches at stream boundaries. |
@@ -507,6 +553,18 @@ it looks like ceremony.
   `(user+sys)/real` **5.37**, `aot` alone is 1181.61 s at **0.090** — one computes, the other
   waits on a container. Run together they take **2872.08 s** and six load-sensitive node specs
   fall over. Separate lanes are both faster and greener than the combination.
+  **AMENDED 2026-11-26 (Phase 47.2)** — the 11/11 reading was taken on the arm64 Apple laptop
+  that `21-VERIFICATION.md:38-39` names (model `MacBookPro18,3`, Docker 29.4.0). On the x86_64
+  OrbStack host of Phase 47.2 the arm64 image runs emulated, and one lift run alone takes
+  1886-2099 s against `LIFT_TIMEOUT_MS` (600 s) and the 900 s hooks, so the lane reads `EXIT=1`
+  there (47.2-01, measured; not killed, not out of memory when run alone).
+  **`agents` is new as of 2026-11-22 and it is a LANE too; run it on its own, like `aot`.** It
+  holds every `packages/**` `.node.test.ts` that starts an agent process (`AGENT_SPECS` in
+  `vitest.config.ts`: resolves `./bin/agent.ts` and calls `spawn(`, or imports
+  `processFabric`), at `fileParallelism: false`. Owner ruling 2026-11-22, 47-GAPS A14.
+  `agent-lane-census.node.test.ts` checks that every spawner is in `agents`, none is in
+  `node`, and none is dropped. Measured: `node` fell from ~131 s to ~81 s real; `agents`
+  alone is ~11-12 minutes.
 - **Prefer a comparative reading to an absolute one.** An absolute threshold silently encodes
   the machine, the load and the I/O weather of the day it was written, and then fails
   somewhere else for reasons that have nothing to do with the code. A ratio taken *within one

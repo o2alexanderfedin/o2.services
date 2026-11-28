@@ -33,6 +33,13 @@
  * is what was measured in all three. The wording in the other two was not measured and
  * is deliberately not written down here.
  *
+ * **The second half changed on 2026-11-22 (CAP-04, plan 47-11).** The WASI host now offers
+ * an `o2` namespace to every task, empty without a fetch session, so the native module
+ * meets a namespace that lacks its functions and the engine names the first missing one:
+ * under V8 `Import #0 "o2" "input_len": function import requires a callable`, and on Firefox
+ * `import object field 'input_len' is not a Function`, which no longer names `o2`. The
+ * spec now asserts containment of `input_len`, and it is still one honest refusal.
+ *
  * The predicate reads the module's *declared* imports, which the module itself
  * supplies. That declaration is not a credential and is not treated as one: a module
  * that declares imports it does not use, or uses imports it did not declare, fails at

@@ -48,7 +48,9 @@
  * assigned on a hibernatable socket at all. That last one is deliberately NOT asserted either
  * way — the spike lesson that made `acceptWebSocket` set it on the real socket was measured on
  * the `addEventListener` path, and carrying a reading across acceptance paths is the class of
- * error this package has already corrected twice.
+ * error this package has already corrected twice. (`acceptWebSocket` was deleted on 2026-11-22
+ * as the superseded path, 47-GAPS B15, so nothing in the tree sets `binaryType` now; the
+ * question stays open here.)
  */
 
 import { CloudflareWebSocketConnection, remoteAddrFromRequest } from './websocket-connection.ts'
@@ -128,8 +130,9 @@ export class HibernatableSockets {
   /**
    * Route one frame, or close a socket whose session is gone.
    *
-   * A text frame on a live connection is reset rather than ignored, matching `acceptWebSocket`
-   * on the other path: ignoring leaves the peer waiting for a reply to something never read.
+   * A text frame on a live connection is reset rather than ignored: ignoring leaves the peer
+   * waiting for a reply to something never read. (The deleted `acceptWebSocket` path did the
+   * same; 47-GAPS B15, 2026-11-22.)
    */
   message(socket: CloudflareWebSocket, data: ArrayBuffer | string): FrameOutcome {
     const connection = this.#live.get(socket)
@@ -238,8 +241,8 @@ export interface AcceptInboundInit {
  * limitation that does not exist. The lines are now driven end to end by
  * `inbound-listener.e2e.test.ts`. See the matching correction on `worker.ts`'s `#upgrade`.
  *
- * **The upgrade is deliberately NOT awaited**, and that is the same rule `acceptWebSocket`
- * records on the other acceptance path: no byte moves until the 101 response is returned, so
+ * **The upgrade is deliberately NOT awaited**, and that is the same rule the deleted
+ * `acceptWebSocket` recorded on the superseded acceptance path (47-GAPS B15): no byte moves until the 101 response is returned, so
  * awaiting the upgrade before returning it deadlocks by construction — `@libp2p/websockets`'
  * own listener does not await it either.
  *

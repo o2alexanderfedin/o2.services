@@ -13,6 +13,7 @@
  */
 
 import { Worker } from 'node:worker_threads'
+import { isThreadStarted } from '@o2/core'
 import type { ComputeThread, WorkerTaskRequest, WorkerTaskResponse } from '@o2/core'
 
 /**
@@ -32,7 +33,15 @@ export function workerThread(): ComputeThread {
       worker.postMessage(request)
     },
     onResponse: (handler: (response: WorkerTaskResponse) => void) => {
-      worker.on('message', handler)
+      worker.on('message', (message: WorkerTaskResponse) => {
+        if (!isThreadStarted(message)) handler(message)
+      })
+    },
+    // 47-GAPS B32: the entry's start report, kept off `onResponse` because it answers no task.
+    onStart: (handler: () => void) => {
+      worker.on('message', (message: unknown) => {
+        if (isThreadStarted(message)) handler()
+      })
     },
     onError: (handler: (reason: string) => void) => {
       worker.on('error', (cause: Error) => {

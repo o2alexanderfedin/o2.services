@@ -27,6 +27,7 @@ import type {
   Delegation,
   EnrollmentAuthority,
   EnrollmentRequest,
+  ExecutionOutcome,
   Executor,
   LocalCapacity,
   RecordIndex,
@@ -291,6 +292,38 @@ export function declinedWhilePaused(kind: AgentRequest['kind']): kind is Decline
  */
 export function pausedRefusal(nodeId: string): string {
   return `paused: ${nodeId} is declining all work right now`
+}
+
+/**
+ * 47-REVIEW WR-03 - the reason a node gives for work that arrives after its `stop()` began.
+ *
+ * `stopping: ` beside `paused: `, and not the same word: a paused node is coming back, a
+ * stopping one is not, and a requestor reads the two differently. It names the node, for the
+ * reason {@link pausedRefusal} does.
+ */
+export function stoppingRefusal(nodeId: string): string {
+  return `stopping: ${nodeId} is stopping and takes no new work`
+}
+
+/**
+ * 47-REVIEW WR-03 - wrap `inner` so a task that arrives once `live()` reads false is refused by
+ * name, at once, and runs nothing.
+ *
+ * A node's `stop()` drains its app endpoints for up to a second and only then closes the fabric
+ * endpoint and terminates its tasks. Without this an `exec` taken inside that window started,
+ * could fetch, and had its reply dropped by the close, so the requestor waited out its whole
+ * timeout. Refused here, the reply is sent while the endpoint is still open. Both factories
+ * compose it directly inside the signing layer, so `exec` and `commit` pass it. A `combine`
+ * runs no executor and is not gated here; it runs in-process and touches no network.
+ */
+export function refusesWhileStopping(inner: Executor, live: () => boolean): Executor {
+  return {
+    nodeId: inner.nodeId,
+    execute(task) {
+      if (!live()) return Promise.resolve({ ok: false, reason: stoppingRefusal(inner.nodeId) })
+      return inner.execute(task)
+    },
+  }
 }
 
 /**
@@ -1568,7 +1601,11 @@ export function serveAgent(options: AgentOptions): void {
       // handler catch, which replies `{error: …}`. `parseResponse` does not
       // recognise that shape, so the requestor reported the response *malformed*
       // and the actual reason was lost on the way home.
-      let outcome
+      //
+      // 47-GAPS B37, 47.2-04, R4: the two failures this branch builds itself
+      // (`unauthorized:`, `execution failed on`) carry no `failure` key, because there
+      // is no executor kind to carry; they read as `task` at `remoteDispatch`.
+      let outcome: ExecutionOutcome
       try {
         // Authorisation first. The ordering is the requirement: refusing after
         // execution would already have run the module against the owner's data.
@@ -1632,7 +1669,15 @@ export function serveAgent(options: AgentOptions): void {
         // cross on this frame at all — it crosses on the `reveal`, which does its own
         // NET-10 scan.
         if (!outcome.ok) {
-          return encodeResponse({ kind: 'commit', outcome: { ok: false, reason: outcome.reason } })
+          // 47-GAPS B37, R4: the executor's kind goes out on the commit refusal too.
+          return encodeResponse({
+            kind: 'commit',
+            outcome: {
+              ok: false,
+              reason: outcome.reason,
+              ...(outcome.failure === undefined ? {} : { failure: outcome.failure }),
+            },
+          })
         }
         const hashed = await canonicalCid(outcome.output)
         if (!hashed.ok) {
@@ -1672,10 +1717,20 @@ export function serveAgent(options: AgentOptions): void {
       // the guarantee.
       const candidateBody = encodeResponse({ kind: 'exec', outcome })
       const violated = refusedReason(egress, from, candidateBody, executor.nodeId)
+      // 47-GAPS B37, R4: the replacement keeps a kind only from a failure that had one. A
+      // success refused here is a task condition (its output would have leaked), so no key.
+      const replacedKind = outcome.ok ? undefined : outcome.failure
       const body =
         violated === null
           ? candidateBody
-          : encodeResponse({ kind: 'exec', outcome: { ok: false, reason: violated } })
+          : encodeResponse({
+              kind: 'exec',
+              outcome: {
+                ok: false,
+                reason: violated,
+                ...(replacedKind === undefined ? {} : { failure: replacedKind }),
+              },
+            })
       // Given back here rather than where the hold was taken, because the frame it
       // exists to be scanned against is *this reply*, which has not been sent yet at
       // the moment `execute` resolves. `rpc.ts` invokes this in a `finally` around the

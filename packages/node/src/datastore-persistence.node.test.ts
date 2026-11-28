@@ -1,8 +1,8 @@
-import { mkdtemp, readdir, rm } from 'node:fs/promises'
+import { mkdtemp, readdir, rm, stat } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Key } from 'interface-datastore'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { FabricNode } from './fabric-node.ts'
 import type { IdentityProtection } from '@o2/libp2p'
 import { FsDatastore } from './fs-datastore.ts'
@@ -181,6 +181,82 @@ describe('DATA-08 — a node keeps its libp2p state across a restart', () => {
 
       expect(node.libp2p.peerId.toString().length).toBeGreaterThan(0)
       await expect(readdir(join(workdir, '.datastore'))).rejects.toThrow()
+    },
+    TIMEOUT_MS,
+  )
+})
+
+/**
+ * 47-GAPS A14, `sovereign-at-rest`'s `ENOTEMPTY` on `rmdir … /.datastore`, found by measurement.
+ *
+ * A probe logging every `FsDatastore` write in that file, 2026-11-21, found a write about 1000 ms
+ * after each node's `stop()` had resolved, after the teardown's `rm` had begun, in all three of
+ * its cases. Each was `/peers/<self>` from `PersistentPeerStore.patch` on a timer: libp2p's
+ * address manager debounces its own record by 1000 ms, a transport closing during `stop()`
+ * schedules one, and `stop()` does not cancel it. An `rm` that listed the directory before that
+ * write and removed it after is the `ENOTEMPTY`. In the restart case the first node wrote into
+ * the directory the second node was by then running on.
+ *
+ * The case below waits for that write to be attempted, rather than for a fixed time, and then
+ * reads the directory. Without `FsDatastore.close` in `FabricNode.stop()` the record is rewritten.
+ */
+describe('47-GAPS A14 - a stopped node writes nothing more into its datastore', () => {
+  it('refuses a write after close, by name and as a rejection, and keeps reads open', async () => {
+    const dir = join(workdir, 'closed')
+    const store = new FsDatastore(dir)
+    await store.put(new Key('/kept'), new Uint8Array([1]))
+    store.close()
+    await expect(Promise.resolve().then(() => store.put(new Key('/late'), new Uint8Array([2])))).rejects.toThrow(
+      /is closed: put \/late refused/,
+    )
+    await expect(Promise.resolve().then(() => store.delete(new Key('/kept')))).rejects.toThrow(/is closed: delete \/kept refused/)
+    // A rejection, never a synchronous throw: a caller's `.catch` must see it.
+    const late = store.put(new Key('/late'), new Uint8Array([2]))
+    expect(late).toBeInstanceOf(Promise)
+    await expect(late).rejects.toThrow(/is closed/)
+    expect(await store.get(new Key('/kept'))).toEqual(new Uint8Array([1]))
+    expect(await readdir(dir)).toHaveLength(1)
+  })
+
+  it(
+    'leaves its datastore directory unchanged when the address manager writes after stop()',
+    async () => {
+      const dir = join(workdir, 'node')
+      const node = await start(dir)
+      const self = node.libp2p.peerId
+      const put = vi.spyOn(FsDatastore.prototype, 'put')
+      try {
+        await node.stop()
+        nodes.length = 0
+        const datastore = join(dir, '.datastore')
+        const snapshot = async (): Promise<string[]> =>
+          Promise.all(
+            (await readdir(datastore)).sort().map(async (name) => {
+              const info = await stat(join(datastore, name))
+              return `${name} ${info.size} ${info.mtimeMs}`
+            }),
+          )
+        const atStop = await snapshot()
+        const afterStop = put.mock.calls.length
+        // Wait for the late write itself: the debounced patch of THIS node's own record. Matched
+        // by key, because an earlier case's node writes its own record late too, and a wait that
+        // took that one ended before this node's and passed with the defect present.
+        const selfKey = `/peers/${self.toCID().toString()}`
+        const selfRecord = (call: readonly unknown[]): boolean => String(call[0]) === selfKey
+        const deadline = Date.now() + 15_000
+        while (!put.mock.calls.slice(afterStop).some(selfRecord) && Date.now() < deadline) {
+          await new Promise((resolve) => setTimeout(resolve, 50))
+        }
+        expect(
+          put.mock.calls.slice(afterStop).some(selfRecord),
+          `no write after stop() for ${self.toString()} - the measured writer did not run`,
+        ).toBe(true)
+        // Let a write the refusal did not stop reach the disk before reading.
+        await new Promise((resolve) => setTimeout(resolve, 100))
+        expect(await snapshot()).toStrictEqual(atStop)
+      } finally {
+        put.mockRestore()
+      }
     },
     TIMEOUT_MS,
   )

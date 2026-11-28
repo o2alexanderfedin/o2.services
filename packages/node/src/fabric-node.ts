@@ -103,18 +103,24 @@ import {
   DEFAULT_MAX_CONCURRENT_TASKS,
   DutyCycleGovernor,
   EnrollmentAuthority,
+  FetchSessions,
   LocalCapacity,
   MemoryBlockstore,
+  NETWORK_REACH_FEATURE,
   SelfRecordIndex,
   SignedNameResolver,
   StartOutcomeLedger,
   WorkerExecutor,
   attestResults,
+  grantNetworkReach,
   guardModuleProvenance,
   guardNetworkReach,
   guardSovereignty,
   isStartBrowserLabel,
   publishCapabilities,
+  reachSessionForRecord,
+  refuseDeclaredReach,
+  refusePublicSuffixGrants,
   requestEnrollment,
   subtleUserSigner,
   verifyCapabilityRecord,
@@ -124,24 +130,33 @@ import type {
   Blockstore,
   BrowserFamily,
   CanonicalValue,
+  Delegation,
   Executor,
   IssuanceBudget,
+  NameRecord,
   NodeCertificate,
   NodeRecords,
   NodeSovereignty,
   PublicKeyHex,
+  ReachLogEntry,
+  ReachOffer,
+  ReachSessionResult,
   RecordIndex,
+  ResolveResult,
   ResultAttestor,
   SelfRecordIndexOptions,
   StartOutcome,
   StartReport,
   StartReportingConsent,
+  Transport,
 } from '@o2/core'
 import {
   CountingExecutor,
   EgressGuard,
+  FetchService,
   FetchingBlockstore,
   GovernedExecutor,
+  HostedRuntimes,
   RpcBlockSource,
   RpcEndpoint,
   RpcRecordIndex,
@@ -150,10 +165,11 @@ import {
   encodeRequest,
   enrolOverRpc,
   parseResponse,
+  refusesWhileStopping,
   serveAgent,
   withholdingFrom,
 } from '@o2/net'
-import type { EnrolOutcome } from '@o2/net'
+import type { EnrolOutcome, FetchPort } from '@o2/net'
 import { createLibp2p } from 'libp2p'
 import { peerIdFromString } from '@libp2p/peer-id'
 import type { Libp2p, PeerId } from '@libp2p/interface'
@@ -170,6 +186,8 @@ import {
   RecordPublisher,
   LIBP2P_MAX_CONNECTIONS,
   LIBP2P_MAX_INCOMING_PENDING_CONNECTIONS,
+  MAX_INBOUND_MESSAGES_IN_FLIGHT_PER_PEER,
+  AppProtocolRefusedError,
   Libp2pTransport,
   O2_KAD_PROTOCOL,
   O2_RECORD_NAMESPACE,
@@ -181,6 +199,11 @@ import {
   startCertificateRenewal,
   RELAY_MAX_RESERVATION_TTL_MS,
   PeerVerifier,
+  RecordsAsks,
+  RelayReask,
+  RELAY_UNDECIDED_STATUS,
+  ADMITS_NO_PEER,
+  FabricDhtGate,
   admitsAnyPeer,
   audienceKeyOf,
   generateSeed,
@@ -208,6 +231,8 @@ import {
   loadOrCreateSealedSeed,
   saveCertificate,
 } from './identity-store.ts'
+import { createAddressPinner, createPinnedHttpsPort, refuseUngrantedListing } from './reach-address.ts'
+import type { Resolve } from './reach-address.ts'
 import type { ReservationWatcher } from './reservation-watch.ts'
 import { workerThread } from './worker-thread.ts'
 
@@ -531,6 +556,22 @@ export interface FabricNodeOptions {
    * different subjects, and a key pinned for one says nothing about the other.
    */
   readonly trustedIssuers?: readonly PublicKeyHex[]
+  /**
+   * CAP-04 - the operator's network-reach configuration. With it, a node that verifies signed
+   * artifacts and holds a certificate builds its one `FetchService`; without it, the node has
+   * none, offers no network reach ({@link FabricNode.offersNetworkReach} is `false`), and
+   * every declaring task is refused as a capability mismatch.
+   *
+   * **Optional, unlike `trustAnchors`, and that is a recorded deviation from the named-absence
+   * idiom.** Measured 2026-11-20: 194 `trustAnchors:` sites in 108 files construct a node, so a
+   * required option would rewrite all of them. And absence here is the strictest posture -
+   * no fetch service at all - so a default makes no security claim, which is the reason
+   * `trustAnchors` has none.
+   *
+   * Keys and chains reach a Node-tier node from a file, never from argv: a delegation chain
+   * on a command line is in every process listing. `bin/agent.ts --reach-grants <path>` names the file (47-18).
+   */
+  readonly reachGrants?: ReachGrantsOption
   /**
    * Tasks this node will run at once before it refuses an `exec` request with its
    * own words — SCHED-06.
@@ -939,11 +980,67 @@ export const RELAY_ADMISSION_DEADLINE_MS = 3_500
  *
  * That is also the mechanism behind the unexplained 30 s silence `peer-verifier.ts`'s header
  * records from 2026-08-01.
+ *
+ * **An ask that outlives its interval is re-issued, not abandoned** — B20, 2026-11-23. Under
+ * host load answers to live asks arrived 22-47 ms after their interval closed, and the gate
+ * used to discard them, so a peer that answered every ask was refused for not answering. Every
+ * ask now stays live until {@link RELAY_ADMISSION_DEADLINE_MS}, and the first answer decides.
  */
 export const RELAY_ADMISSION_ATTEMPT_MS = 700
 
 /** Pause between asks, so a peer that is still starting is not spun on. */
 export const RELAY_ADMISSION_RETRY_GAP_MS = 100
+
+/**
+ * CAP-04 - what an operator configures for network reach ({@link FabricNodeOptions.reachGrants}).
+ *
+ * `operatorKey` and `chains` are the operator's grant material, held for 47-13's grant adapter,
+ * which turns them into each task's `FetchScope`. `port` replaces the production port, which
+ * only a test harness does. `addresses` is the enterprise address listing (47-GAPS A15, o2
+ * #63): per host, the addresses or CIDR ranges it may resolve to. A private, loopback or
+ * link-local address is reachable only when listed; a host with no listing may resolve only to
+ * publicly routable addresses. See `reach-address.ts`.
+ */
+export interface ReachGrantsOption {
+  readonly operatorKey: PublicKeyHex
+  readonly chains: readonly (readonly Delegation[])[]
+  readonly port?: FetchPort
+  readonly addresses?: Readonly<Record<string, readonly string[]>>
+  /**
+   * 47-GAPS B2 (added 2026-11-23; owner ruling "only if optional") - the TEXT of a public-suffix
+   * list in the Public Suffix List's format, which the operator supplies; none is bundled.
+   * `bin/agent.ts --public-suffix-list <path>` reads it from a file. **Absent (the default),
+   * nothing is checked** and a grant of `*.co.uk` is accepted as before. Present, start refuses
+   * by name a chain whose granted set holds a public suffix (`co.uk`, `github.io`) or a wildcard
+   * wider than one registrable domain (`*.co.uk`), and refuses a list that does not parse or
+   * holds no rule. Which rules are read, and the implicit `*` rule's effect on single-label
+   * names, are in `@o2/core`'s `public-suffix.ts`.
+   */
+  readonly publicSuffixList?: string
+  /**
+   * Replaces the operating system resolver the pinner asks. Only a test harness sets this, so
+   * a hermetic name such as `reach.o2.test` can be pinned through a real node.
+   */
+  readonly resolve?: Resolve
+}
+
+/**
+ * How many fetch-service decisions a node keeps, newest last ({@link FabricNode.reachLog}).
+ * The admission log's reasoning, unchanged: a refusal nobody can read cannot be acted on, and
+ * an unbounded array on a process meant to run for weeks is a leak.
+ */
+export const REACH_LOG_LIMIT = 64
+
+/**
+ * APP-02 / CAP-04 (47-19) - the pieces `FabricNode.openReachSession` builds an app session from,
+ * named once in the factory beside the task path that uses the same ones.
+ */
+interface AppReach {
+  readonly accept: (record: NameRecord, now: number) => ResolveResult
+  readonly offer: ReachOffer
+  readonly nodeKey: PublicKeyHex
+  readonly log: (entry: ReachLogEntry) => void
+}
 
 /**
  * How many admission decisions a node keeps.
@@ -983,8 +1080,115 @@ export interface RelayAdmissionGateOptions {
   readonly deadlineMs?: number
   readonly attemptMs?: number
   readonly retryGapMs?: number
+  /**
+   * Called with a peer's id when this gate refuses it **out of budget**: no `records` answer was
+   * read before the deadline, so nothing was decided (47.2-GAPS G13 (1'), owner ruling
+   * 2026-11-27). {@link UndecidedReservations.mark} is what a relay passes, so the refusal
+   * reaches the wire as `RESOURCE_LIMIT_EXCEEDED`. Never called on a decided refusal.
+   */
+  readonly onUndecided?: (peerId: string) => void
   /** Observes every decision, admitted and refused alike. */
   readonly onDecision?: (decision: AdmissionDecision) => void
+}
+
+/** 47-GAPS B24 — whether the DHT's issuer set is exactly the verifier's, as sets. */
+function sameIssuers(a: ReadonlySet<PublicKeyHex>, b: readonly PublicKeyHex[]): boolean {
+  const other = new Set(b)
+  return a.size === other.size && [...a].every((issuer) => other.has(issuer))
+}
+
+/**
+ * The relay side of 47.2-GAPS G13 (1'): a reservation the admission gate refused **out of
+ * budget** is answered `RESOURCE_LIMIT_EXCEEDED` ({@link RELAY_UNDECIDED_STATUS}), not
+ * `PERMISSION_DENIED`.
+ *
+ * The owner's ruling, answered to the orchestrator on 2026-11-27, *"Door says 'undecided'"*:
+ * when a gated relay's door runs out of its time budget before it has decided on a peer, it does
+ * not answer `PERMISSION_DENIED`; it answers a distinct, non-final refusal, and the member's
+ * `RelayReask` asks again on it. A door that decided (an unpinned issuer, no certificate) still
+ * answers `PERMISSION_DENIED`, so those two peers stay indistinguishable. The new answer says only
+ * that the door did not hear the peer in time.
+ *
+ * ## How the status reaches the wire, and why it stays fail-closed
+ *
+ * The gater hook is a boolean, and `@libp2p/circuit-relay-v2`'s `handleReserve` writes
+ * `PERMISSION_DENIED` itself when the hook returns `true`. So the gate still returns `true` on
+ * the undecided path, and calls {@link mark} first. {@link wrap} wraps the server instance's
+ * `handleReserve` (public on the installed declaration) and hands it a stream whose writer turns
+ * that one `PERMISSION_DENIED` into `RESOURCE_LIMIT_EXCEEDED`, through the library's own codec
+ * (the enum's string name). It rewrites no other status, and never to `OK`. If the method is
+ * absent the server is returned unwrapped and the undecided refusal is `PERMISSION_DENIED`, as
+ * before the ruling: never a grant.
+ *
+ * The gate is still evaluated once per RESERVE, inside `handleReserve`, so the ask count and the
+ * 3.5 s budget are unchanged. A relayed connection is refused by the library before the gate
+ * runs, with no mark, so it stays `PERMISSION_DENIED`.
+ *
+ * **A stated limit:** the mark is per peer, not per RESERVE. Two RESERVEs from one peer decided
+ * at the same time (one out of budget, one decided) could swap their statuses, or the mark could be
+ * cleared first and the undecided one go out as `PERMISSION_DENIED`. Neither direction grants
+ * anything. The joining side sends one RESERVE at a time to a relay.
+ *
+ * Not armed (the open posture, which supplies no gate): {@link wrap} returns the factory as given.
+ */
+export class UndecidedReservations {
+  readonly #armed: boolean
+  readonly #peers = new Set<string>()
+
+  constructor(armed: boolean) {
+    this.#armed = armed
+  }
+
+  /** The gate refused `peerId` out of budget, in the RESERVE now being handled. */
+  mark(peerId: string): void {
+    this.#peers.add(peerId)
+  }
+
+  /** Wrap `circuitRelayServer()`'s factory so the instance libp2p builds answers as above. */
+  wrap<C, T>(factory: (components: C) => T): (components: C) => T {
+    if (!this.#armed) return factory
+    return (components: C): T => {
+      const server = factory(components)
+      const handleReserve = (server as { handleReserve?: unknown }).handleReserve
+      if (typeof handleReserve !== 'function') return server
+      ;(server as { handleReserve: unknown }).handleReserve = async (hop: ReserveHop, options: unknown): Promise<void> => {
+        const peer = hop.connection.remotePeer.toString()
+        try {
+          await handleReserve.call(server, { ...hop, stream: this.#relabelling(peer, hop.stream) }, options)
+        } finally {
+          this.#peers.delete(peer)
+        }
+      }
+      return server
+    }
+  }
+
+  #relabelling(peer: string, stream: ReserveHop['stream']): ReserveHop['stream'] {
+    return {
+      ...stream,
+      pb: (proto: unknown) => {
+        const inner = stream.pb(proto)
+        return {
+          ...inner,
+          write: async (message: unknown, options?: unknown) => {
+            const status = (message as { readonly status?: unknown } | null)?.status
+            if (status === 'PERMISSION_DENIED' && this.#peers.delete(peer)) {
+              return inner.write({ ...(message as object), status: RELAY_UNDECIDED_STATUS }, options)
+            }
+            return inner.write(message, options)
+          },
+        }
+      },
+    }
+  }
+}
+
+/** The part of `@libp2p/circuit-relay-v2`'s `HopProtocolOptions` that {@link UndecidedReservations} reads. */
+interface ReserveHop {
+  readonly connection: { readonly remotePeer: { toString(): string } }
+  readonly stream: {
+    readonly pb: (proto: unknown) => { readonly write: (message: unknown, options?: unknown) => Promise<void> }
+  }
 }
 
 /**
@@ -1102,7 +1306,22 @@ export function relayAdmissionGate(
     const deadline = startedAt + deadlineMs
     let lastReason = `${peerId} was not asked for a certificate within ${deadlineMs}ms`
 
-    while (Date.now() < deadline) {
+    // B20, 2026-11-23 — **every ask stays live until the deadline, and the first answer from
+    // any of them decides.** Until then each ask was abandoned when its window closed, and its
+    // answer was thrown away if it came later. Measured under host load on
+    // `gated-seed.e2e.test.ts`: this relay's own event loop stalled, the windows fired late,
+    // and peers' answers to abandoned asks arrived 22-47 ms after their windows closed — read
+    // by nobody. A gate that discards answers it is still inside its budget to read refuses a
+    // peer "for not answering" that did answer. A refused peer never retries, so for an enrolled
+    // peer that refusal would last until it reconnects. `RELAY_ADMISSION_ATTEMPT_MS` is how
+    // often to ask again, not how long an answer stays worth reading. Neither number moved.
+    const answer: { body?: CanonicalValue } = {}
+    let answered: () => void = () => {}
+    const anyAnswer = new Promise<void>((resolve) => {
+      answered = resolve
+    })
+
+    while (answer.body === undefined && Date.now() < deadline) {
       const rpc = options.rpc()
       if (rpc === null) {
         lastReason = `this relay was not yet serving when ${peerId} asked for a reservation`
@@ -1111,20 +1330,42 @@ export function relayAdmissionGate(
       }
 
       attempts += 1
-      let body: CanonicalValue | null = null
-      try {
-        body = await withBudget(rpc.request(peerId, encodeRequest({ kind: 'records', nodeKey: expected })), attemptMs)
-      } catch (cause) {
-        // The destroyed-request case, and the reason this is a loop. Retry rather than wait.
-        lastReason = `${peerId} did not answer a records request within ${attemptMs}ms`
-        void cause
-      }
+      const ask = rpc.request(peerId, encodeRequest({ kind: 'records', nodeKey: expected }))
+      // Attached before the window below, so a settled ask records its body before the window
+      // that is waiting on it resolves. A rejection is swallowed here: an abandoned ask that
+      // fails later must not surface as an unhandled rejection anywhere in the process.
+      ask.then(
+        (body) => {
+          if (answer.body === undefined) {
+            answer.body = body
+            answered()
+          }
+        },
+        () => {},
+      )
+      await askWindow(ask, anyAnswer, attemptMs)
+      if (answer.body !== undefined) break
 
-      if (body === null) {
-        await new Promise((resolve) => setTimeout(resolve, retryGapMs))
-        continue
-      }
+      // The destroyed-request case, and the reason this is a loop: ask again rather than wait
+      // on this one alone. It stays live, and its answer still counts if it comes.
+      lastReason = `${peerId} did not answer a records request within ${attemptMs}ms`
+      await askWindow(new Promise<never>(() => {}), anyAnswer, retryGapMs)
+    }
 
+    // Out of time, or answered. **One more turn of the event loop before refusing**, so an
+    // answer that arrived while this process was stalled is read rather than raced: Node runs
+    // expired timers before it polls sockets, so after a stall the deadline is seen before
+    // the bytes that beat it are.
+    if (answer.body === undefined) await new Promise((resolve) => setTimeout(resolve, 0))
+    const body = answer.body
+    if (body === undefined) {
+      // Out of budget. **Refuse.** This is the branch that must never become "allow".
+      // It is the one undecided exit: no answer was read, so the door says so on the wire.
+      options.onUndecided?.(peerId)
+      return decide(false, lastReason)
+    }
+
+    {
       const response = parseResponse(body)
       if (response === null || response.kind !== 'records') {
         // An answer, just not one to this question. Definitive: a peer that replies with the
@@ -1159,31 +1400,28 @@ export function relayAdmissionGate(
       if (!verdict.ok) return decide(false, `${peerId} refused: ${verdict.reason}`)
       return decide(true, `${peerId} holds a certificate from a pinned issuer`)
     }
-
-    // Out of budget. **Refuse.** This is the branch that must never become "allow".
-    return decide(false, lastReason)
   }
 }
 
 /**
- * Settle `work` within `ms`, or reject.
+ * Wait until `ask` settles, `anyAnswer` settles, or `ms` passes — whichever is first.
  *
  * `RpcEndpoint.request` takes no per-request budget — it uses the endpoint's own
  * `timeoutMs`, which on a `FabricNode` defaults to 30 s, six times libp2p's whole reservation
- * ceiling. Racing it is therefore the only way to bound one ask. The loser is left to settle
- * on its own and its rejection is swallowed, because an abandoned ask that rejects later must
- * not surface as an unhandled rejection in an unrelated part of the process.
+ * ceiling. So the window is raced here rather than passed in. It never rejects: the caller
+ * reads the outcome off what the asks recorded, not off how the window ended.
  */
-async function withBudget<T>(work: Promise<T>, ms: number): Promise<T> {
-  work.catch(() => {})
+async function askWindow(ask: Promise<unknown>, anyAnswer: Promise<void>, ms: number): Promise<void> {
   let timer: ReturnType<typeof setTimeout> | undefined
   try {
-    return await Promise.race([
-      work,
-      new Promise<never>((_resolve, reject) => {
-        timer = setTimeout(() => {
-          reject(new Error(`no answer within ${ms}ms`))
-        }, ms)
+    await Promise.race([
+      ask.then(
+        () => {},
+        () => {},
+      ),
+      anyAnswer,
+      new Promise<void>((resolve) => {
+        timer = setTimeout(resolve, ms)
       }),
     ])
   } finally {
@@ -1349,13 +1587,16 @@ async function resolveCertificate(parts: {
  * `AgentOptions.egress.sovereignInputs` already states, for the same reason, which is why
  * the argument is `store`.
  *
- * **`features: []` is honest, not a stub.** No feature-detection dependency exists in this
- * repository — `wasm-feature-detect` is recommended in `CLAUDE.md` and is not installed,
- * and `packages/browser/src/wasm-probes.ts` builds probe modules and detects no engine
- * features. `discoverExecutors` only excludes on features a caller actually asked for
- * (`core/src/discovery.ts:279-285`), so an empty list excludes nobody. Populating it
- * belongs with Phase 18's `discoverExecutors` wiring, which is the first thing that reads
- * the field.
+ * **`features` carries one string, `network-reach`, and only on a node that offers it.**
+ * CAP-04 (47-17): a node publishes {@link NETWORK_REACH_FEATURE} exactly when it built a
+ * fetch service, so advertisement follows the same construction rule as the
+ * `reach-not-offered` refusal and the two cannot disagree. No engine probe decides it (owner
+ * decision 2026-11-20: under trap-and-replay every engine supplies the guest's waiting
+ * mechanism). Every other node publishes `[]`, the payload it signed before the string
+ * existed, so the change is additive. No other feature is published: no feature-detection
+ * dependency exists in this repository (`wasm-feature-detect` is recommended in `CLAUDE.md`
+ * and is not installed), and `discoverExecutors` only excludes on features a caller asked
+ * for (`core/src/discovery.ts`, `missing-features`).
  *
  * **`sovereignFor` carries `certificate.userKey`, never `sovereignty.ownerId`**, and the
  * reason has to be written down or somebody will "simplify" it back.
@@ -1402,12 +1643,13 @@ function recordsFrom(
   certificate: NodeCertificate | null,
   identity: NodeIdentity,
   canExecuteSovereign: boolean,
+  offersNetworkReach: boolean,
 ): NodeRecords | 'holds-no-records' {
   if (certificate === null) return 'holds-no-records'
   return {
     certificate,
     capabilities: publishCapabilities(identity.seed, {
-      features: [],
+      features: offersNetworkReach ? [NETWORK_REACH_FEATURE] : [],
       sovereignFor: canExecuteSovereign ? [certificate.userKey] : [],
       issuedAt: certificate.issuedAt,
       expiresAt: certificate.expiresAt,
@@ -1424,6 +1666,7 @@ function ownRecords(
   canExecuteSovereign: boolean,
   store: Blockstore,
   withhold: SelfRecordIndexOptions['withhold'],
+  offersNetworkReach: boolean,
 ): SelfRecordIndex {
   return new SelfRecordIndex({
     nodeKey: identity.nodeKey,
@@ -1431,7 +1674,7 @@ function ownRecords(
     // A thunk, not a value — AUTH-04 renewal. `SelfRecordIndexOptions.records` carries the
     // argument in full; the short form is that this node's certificate changes under this
     // index while it is running, and a snapshot would go on serving the expired one.
-    records: () => recordsFrom(holder.current, identity, canExecuteSovereign),
+    records: () => recordsFrom(holder.current, identity, canExecuteSovereign, offersNetworkReach),
     withhold,
   })
 }
@@ -1613,6 +1856,92 @@ async function sweepUnreadableKeychain(
   return removed
 }
 
+/**
+ * APP-01 (o2 #60) - an app transport that delivers an inbound message only to an admitted peer.
+ *
+ * `admits` is the node's `PeerVerifier.admitsInbound`. A message is handed to the app's
+ * endpoint only after it resolves true, and dropped when it resolves false or rejects. A
+ * message that arrives while its sender's verdict is still pending waits for that verdict: it
+ * is neither delivered early nor dropped for being early.
+ *
+ * **The wait has its own bound, because the transport's does not reach it.** The inbound
+ * backlog in `libp2p-transport.ts` counts the bytes of a peer's UNFINISHED reads, and a read
+ * gives its bytes back before the message is dispatched here. So a message held for a pending
+ * verdict is counted nowhere, and a peer that never answers its records request keeps its
+ * verdict pending for a whole RPC budget. Each peer may therefore hold at most `maxHeldBytes`
+ * here, which the caller sizes as the transport's own backlog budget (its per-message cap
+ * times `MAX_INBOUND_MESSAGES_IN_FLIGHT_PER_PEER`); a message past it is dropped, and
+ * `onRefused` is told, because the sender learns only by its own timeout and a refused sender
+ * sees exactly that too (47-GAPS A5). The bound is in bytes and not in messages on purpose: a count of four, tried first, dropped a burst of
+ * small requests on a node that pins nobody, whose verdicts settle a microtask later but
+ * whose messages can arrive several to a tick. Outbound is untouched: `send`, `peers` and
+ * `localId` are `inner`'s.
+ *
+ * Declared in both node factories with the same text, so the two tiers compose an app
+ * endpoint identically.
+ */
+function admittedOnly(
+  inner: Transport,
+  admits: (peer: string) => Promise<boolean>,
+  maxHeldBytes: number,
+  onRefused: () => void,
+): Transport {
+  return {
+    get localId(): string {
+      return inner.localId
+    },
+    get peers(): readonly string[] {
+      return inner.peers
+    },
+    send: (to, message) => inner.send(to, message),
+    onMessage: (handler) => {
+      const waiting = new Map<string, number>()
+      const release = (peer: string, bytes: number): void => {
+        const left = (waiting.get(peer) ?? bytes) - bytes
+        if (left > 0) waiting.set(peer, left)
+        else waiting.delete(peer)
+      }
+      return inner.onMessage((from, message) => {
+        const bytes = message.byteLength
+        const held = waiting.get(from) ?? 0
+        if (held + bytes > maxHeldBytes) {
+          onRefused()
+          return
+        }
+        waiting.set(from, held + bytes)
+        void admits(from).then(
+          (ok) => {
+            release(from, bytes)
+            if (ok) handler(from, message)
+          },
+          () => {
+            release(from, bytes)
+          },
+        )
+      })
+    },
+  }
+}
+
+/**
+ * 47-GAPS B11 - how long `stop` lets each app endpoint's handlers finish before it answers the
+ * requests still running by name (`RpcEndpoint.drain`'s bound, for a release `stop` starts).
+ *
+ * A stated choice, not a measurement: a fifth of the 5000 ms a plain release allows, because a
+ * node that is stopping should stop, and a handler that has not answered within a second of
+ * the stop is answered with the release's refusal rather than waited for. `browser-node.ts` uses the
+ * same figure.
+ */
+const APP_STOP_DRAIN_WITHIN_MS = 1_000
+
+/**
+ * 47.2-GAPS G3 - what a stopping node's fabric endpoint answers a request with once its own
+ * drain began (`RpcEndpoint.drain`'s refusal). `browser-node.ts` uses the same text.
+ */
+function stoppingRefusal(peerId: string): string {
+  return `${peerId} is stopping, so its fabric endpoint answers no new request`
+}
+
 export class FabricNode {
   readonly libp2p: Libp2p
   readonly transport: Libp2pTransport
@@ -1741,6 +2070,8 @@ export class FabricNode {
    * verdict would be new public surface with no production caller.
    */
   readonly #verifier: PeerVerifier
+  /** 47-GAPS B24 — see `FabricDhtGate`. Stopped beside `#verifier`. */
+  readonly #dhtGate: { readonly gate: FabricDhtGate; readonly ownVerifier: PeerVerifier | null } | null
   /** See {@link registrationRefusal}. Mutable because it is written once, after start. */
   #registrationRefusal: string | undefined
   readonly #publisher: RecordPublisher | null
@@ -1768,6 +2099,62 @@ export class FabricNode {
    * who it turned away.
    */
   readonly #admissionLog: readonly AdmissionDecision[]
+  /**
+   * CAP-04 - this node's one fetch service, or `null` when it cannot honestly offer network
+   * reach. Held privately for 47-13's grant adapter, which opens each task's session over it.
+   */
+  readonly #fetchService: FetchService | null
+  /**
+   * CAP-02 - the grant adapter's operator lines on a node with no fetch service (a declaring
+   * task refused because reach is not offered). On a node with a service those lines go into
+   * the service's own ring instead, so a node's reach log is always ONE ring in one order.
+   */
+  readonly #declinedReach: readonly string[]
+  /**
+   * APP-02 / CAP-04 (47-19) - what {@link openReachSession} builds an app session from: the
+   * resolver provenance uses, the offer the grant adapter uses, and the one reach log.
+   */
+  readonly #appReach: AppReach
+  /**
+   * APP-01 - the app endpoints this node has open, by protocol id.
+   *
+   * A protocol id is entered here before its transport starts, so a second call for the same
+   * id is refused even while the first is still registering. {@link stop} releases every one, and
+   * {@link releaseAppEndpoint} removes one only after its transport has stopped (47-GAPS B10), so
+   * a reopen never registers the id while the old registration is still there.
+   */
+  readonly #apps = new Map<
+    string,
+    {
+      rpc: RpcEndpoint | null
+      transport: Libp2pTransport | null
+      refusedAwaitingVerdict: number
+      released: Promise<void> | null
+    }
+  >()
+  /**
+   * 47-GAPS B11: set when {@link stop} begins. An app endpoint asked for from then on is refused,
+   * and one whose open finishes meanwhile stops its own transport and is refused, so a stopping
+   * node never hands out an endpoint it is about to tear down.
+   */
+  readonly #lifecycle: { stopping: boolean }
+  /**
+   * 47-GAPS B30: the relay re-ask started after `serveAgent`, not awaited. {@link stop} stops it
+   * first, so an ask still pending settles at once and holds no timer past the stop.
+   */
+  readonly #relayReask: RelayReask
+  /**
+   * 47-GAPS B34: what `start` armed after it built this node (the record publisher, the
+   * certificate renewal, the peer-arrival sweep and the announcer or relay top-up). Each is on
+   * `undo` too, which runs only when a start fails; {@link stop} runs them, so a stopped node
+   * holds no renewal timer and no `peer:identify` listener. Each release is idempotent.
+   */
+  readonly #armedByStart: (() => void)[] = []
+  /**
+   * The libp2p datastore this node created in its own directory, or `null` when it has none or
+   * was handed one. {@link stop} closes it last (47-GAPS A14): see `FsDatastore.close`.
+   */
+  readonly #ownDatastore: FsDatastore | null
 
   private constructor(parts: {
     libp2p: Libp2p
@@ -1793,10 +2180,18 @@ export class FabricNode {
     authority: EnrollmentAuthority | null
     certificates: CertificateHolder
     verifier: PeerVerifier
+    /** 47-GAPS B24. The DHT gate, and its own verifier when it is not `verifier`. */
+    dhtGate: { readonly gate: FabricDhtGate; readonly ownVerifier: PeerVerifier | null } | null
     relayFailures: readonly RelayDialFailure[]
     sovereignCids: SovereignCids | 'forgets-sovereignty-between-jobs'
     startLedger: StartOutcomeLedger
     admissionLog: readonly AdmissionDecision[]
+    fetchService: FetchService | null
+    declinedReach: readonly string[]
+    appReach: AppReach
+    ownDatastore: FsDatastore | null
+    lifecycle: { stopping: boolean }
+    relayReask: RelayReask
   }) {
     this.libp2p = parts.libp2p
     this.transport = parts.transport
@@ -1821,10 +2216,17 @@ export class FabricNode {
     this.#authority = parts.authority
     this.#certificates = parts.certificates
     this.#verifier = parts.verifier
+    this.#dhtGate = parts.dhtGate
     this.#admissionLog = parts.admissionLog
+    this.#fetchService = parts.fetchService
+    this.#declinedReach = parts.declinedReach
+    this.#appReach = parts.appReach
     this.#relayFailures = parts.relayFailures
     this.#sovereignCids = parts.sovereignCids
     this.#startLedger = parts.startLedger
+    this.#ownDatastore = parts.ownDatastore
+    this.#lifecycle = parts.lifecycle
+    this.#relayReask = parts.relayReask
   }
 
   /**
@@ -2004,6 +2406,17 @@ export class FabricNode {
     options: FabricNodeOptions,
     undo: (() => Promise<void> | void)[],
   ): Promise<FabricNode> {
+    // 47-GAPS B22: first, before anything is acquired, and whether or not this node will build
+    // a fetch service: an address listing naming a host no chain could grant pins nothing, so
+    // the host the operator meant may resolve to any public address. Refused by name.
+    const listing = options.reachGrants?.addresses
+    if (listing !== undefined) refuseUngrantedListing(listing, options.reachGrants?.chains ?? [])
+    // 47-GAPS B2 (owner ruling 2026-11-23, "only if optional"): the public-suffix check runs
+    // only when the operator gave a list. Unset, this line does nothing and the start below is
+    // the start before the option existed. Set, a malformed list or a grant wider than one
+    // registrable domain refuses start by name (`ReachSuffixConfigError`), never falls back to off.
+    const suffixList = options.reachGrants?.publicSuffixList
+    if (suffixList !== undefined) refusePublicSuffixGrants(suffixList, options.reachGrants?.chains ?? [])
     // SCHED-01 — the local-only tier, wrapped so the provider announcer learns what this
     // node comes to hold. **It announces nothing here**, and cannot: `libp2p.services.dht`
     // does not exist until `createLibp2p` below, which needs the identity that is read
@@ -2116,6 +2529,9 @@ export class FabricNode {
     const gate = relayAdmissionGate({
       admission: options.relayAdmission,
       rpc: () => serving,
+      onUndecided: (peerId) => {
+        undecided.mark(peerId)
+      },
       onDecision: (decision) => {
         // Bounded, because this is a per-reservation event on a long-lived process and an
         // unbounded array is a leak with a good reason attached. The newest are what an
@@ -2124,6 +2540,9 @@ export class FabricNode {
         if (admissionLog.length > ADMISSION_LOG_LIMIT) admissionLog.splice(0, admissionLog.length - ADMISSION_LOG_LIMIT)
       },
     })
+    // 47.2-GAPS G13 (1'), owner ruling 2026-11-27: an out-of-budget refusal goes out as
+    // `RESOURCE_LIMIT_EXCEEDED`. Armed only where there is a gate; see the class.
+    const undecided = new UndecidedReservations(gate !== undefined)
 
     // DATA-08 — **what survives a restart**, and it now does by default.
     //
@@ -2142,11 +2561,11 @@ export class FabricNode {
     // Bound to a name rather than spread inline because W4's certificate cache writes into
     // **this same store**: two constructions would be two stores over one directory, and
     // the second would be the one nothing could read.
-    const libp2pDatastore: Datastore | undefined =
-      options.datastore ??
-      (options.blockstoreDir === undefined
-        ? undefined
-        : new FsDatastore(nodePathJoin(options.blockstoreDir, '.datastore')))
+    const ownDatastore: FsDatastore | null =
+      options.datastore !== undefined || options.blockstoreDir === undefined
+        ? null
+        : new FsDatastore(nodePathJoin(options.blockstoreDir, '.datastore'))
+    const libp2pDatastore: Datastore | undefined = options.datastore ?? ownDatastore ?? undefined
 
     // AUTH-07 criterion 3 — the DEK the keychain writes its stored private keys under.
     //
@@ -2182,6 +2601,12 @@ export class FabricNode {
       }
     }
 
+    // 47-GAPS B26 — holds the relay transport so a refused RESERVE can be asked again.
+    const relayReask = new RelayReask()
+    // 47-GAPS B30 — a start that fails after the re-ask began leaves no ask pending.
+    undo.push(() => {
+      relayReask.stop()
+    })
     const libp2p = await createLibp2p({
       // AUTH-01. Without this line libp2p mints a fresh ephemeral key on every start, so
       // a node has no identity that outlives its process and no certificate could refer
@@ -2217,8 +2642,10 @@ export class FabricNode {
           ? {}
           : { appendAnnounce: [...options.appendAnnounce] }),
       },
+      // 47-GAPS B26 — the relay transport is held so a refused RESERVE can be asked again
+      // once this node holds a certificate. See the re-ask after `serveAgent` below.
       transports: viaRelay
-        ? [tcp(), webSockets(), circuitRelayTransport()]
+        ? [tcp(), webSockets(), relayReask.wrap(circuitRelayTransport())]
         : [tcp(), webSockets()],
       connectionEncrypters: [noise()],
       // Bare on purpose. `yamux({ maxEarlyStreams: N })` is available here and is
@@ -2374,14 +2801,16 @@ export class FabricNode {
             }),
         ...(canRelay
           ? {
-              relay: circuitRelayServer({
-                reservations: {
-                  maxReservations: limit,
-                  reservationTtl: options.reservationTtlMs ?? RELAY_MAX_RESERVATION_TTL_MS,
-                  defaultDurationLimit: options.durationLimitMs ?? RELAY_DURATION_LIMIT_MS,
-                  defaultDataLimit: options.dataLimitBytes ?? RELAY_DATA_LIMIT_BYTES,
-                },
-              }),
+              relay: undecided.wrap(
+                circuitRelayServer({
+                  reservations: {
+                    maxReservations: limit,
+                    reservationTtl: options.reservationTtlMs ?? RELAY_MAX_RESERVATION_TTL_MS,
+                    defaultDurationLimit: options.durationLimitMs ?? RELAY_DURATION_LIMIT_MS,
+                    defaultDataLimit: options.dataLimitBytes ?? RELAY_DATA_LIMIT_BYTES,
+                  },
+                }),
+              ),
             }
           : {}),
       },
@@ -2392,6 +2821,33 @@ export class FabricNode {
     // `createLibp2p` has bound a socket by this line, and a rejected `start` that
     // leaves one listening is a leak the caller has no handle to close.
     undo.push(() => libp2p.stop())
+
+    // 47-GAPS B24 — the fabric DHT holds and names certified peers only. Owner ruling
+    // 2026-11-23. Installed here, straight after `createLibp2p` and before any dial this
+    // factory makes, so the first routing-table add already goes through it; it is
+    // fail-closed until `bind` below hands it the predicate, which needs the rpc endpoint.
+    //
+    // **Which issuers.** A node that pins issuers in either place gates: `trustedIssuers`
+    // (whose certificates it believes) and a pinned `relayAdmission` (whose holders it lets
+    // in). The relay in B24 pinned only the second, and it was the relay's own DHT that named
+    // the peer it had refused. A node that pins neither gets no gate at all, so its DHT is the
+    // tree before this line, which is the `verifiedPeers` posture. An empty admission set
+    // admits nobody here too, as it does at the reservation gate.
+    const dhtIssuers: ReadonlySet<PublicKeyHex> | null = admitsAnyPeer(options.relayAdmission)
+      ? (options.trustedIssuers ?? []).length === 0
+        ? null
+        : new Set(options.trustedIssuers)
+      : new Set([...(options.relayAdmission as ReadonlySet<PublicKeyHex>), ...(options.trustedIssuers ?? [])])
+    const dhtGate =
+      dhtIssuers === null
+        ? null
+        : FabricDhtGate.install(libp2p.services.dht, {
+            self: libp2p.peerId.toString(),
+            connected: (peerId) => libp2p.getPeers().some((peer) => peer.toString() === peerId),
+            // The re-ask policy's events (owner ruling 2026-11-23): a new connection or an
+            // identify change resets a definite refusal; a disconnect drops the schedule.
+            events: libp2p,
+          })
 
     // SCHED-06 — this node's own admission control, handed to `serveAgent` below.
     //
@@ -2695,6 +3151,47 @@ export class FabricNode {
         : await FsSovereignCids.open(options.blockstoreDir)
     const egressDisposition = { guard: egress, sovereignInputs: store, sovereignCids }
 
+    // CAP-04 - the one fetch service, built only on a node that can honestly offer network
+    // reach: the operator configured `reachGrants`, the node verifies signed artifacts, and it
+    // holds a certificate, so what it fetched is signed by a node a requestor can name. Over
+    // THIS node's `egress`, never a second guard, so fetch traffic is in the one manifest.
+    // In the factory body rather than a private member, so the reachability walk traces the
+    // construction from `FabricNode.start`. Built before `ownRecords` (47-17), because the
+    // records publish `network-reach` exactly when this is not `null`.
+    const reach = options.reachGrants
+    const anchors = options.trustAnchors
+    // 47-REVIEW WR-03: the one cell `stop()` sets, read by the exec refusal, the task fetch
+    // sessions and the app sessions alike, so the three cannot disagree about whether the
+    // node is stopping. Here rather than on the instance: the executor stack is composed in
+    // this factory, before the instance exists.
+    const lifecycle = { stopping: false }
+    //
+    // One condition per line, so the mutation ledger (FR1) can plant the certificate condition
+    // on a line that does not name the provenance opt-out, which `trust-anchors.node.test.ts`
+    // keeps out of every production file but the factories.
+    //
+    // 47-REVIEW WR-01: and only on a node that keeps the durable sovereign set. Without one the
+    // relabel check (`agent.ts`, a sovereign input dispatched as `public`) cannot run, so a
+    // granted fetch could carry the owner's bytes to a third-party host. The advertisement and
+    // the refusal below read this one value, so they cannot disagree (47-17's rule).
+    const fetchService =
+      reach !== undefined &&
+      anchors !== 'runs-unsigned-artifacts' &&
+      certificate !== null &&
+      sovereignCids !== 'forgets-sovereignty-between-jobs'
+        ? new FetchService({
+            egress,
+            port: reach.port ?? createPinnedHttpsPort(),
+            // 47-GAPS A15: the address is checked and pinned at connect time, not only the name.
+            pin: createAddressPinner({
+              ...(reach.addresses === undefined ? {} : { addresses: reach.addresses }),
+              ...(reach.resolve === undefined ? {} : { resolve: reach.resolve }),
+            }),
+            now: () => Date.now(),
+            logLimit: REACH_LOG_LIMIT,
+          })
+        : null
+
     // AUTH-01 / SCHED-01 — what this node answers a peer's `records` *and* `providers`
     // requests with. See `ownRecords` for the five decisions it carries. Unconditional
     // since owner ruling D1: a node holding no certificate still holds blocks, and
@@ -2715,6 +3212,7 @@ export class FabricNode {
       sovereignty.canExecuteSovereign,
       store,
       withholdingFrom(egressDisposition),
+      fetchService !== null,
     )
 
     // AUTH-02 — per-peer verdicts, computed offline against the pinned issuer keys.
@@ -2744,6 +3242,17 @@ export class FabricNode {
         ? {}
         : { certificates: new DatastoreCertificateCache(libp2pDatastore) }),
     })
+
+    // 47-GAPS B24 — the DHT gate's predicate is a `PeerVerifier`, never a second check. When
+    // the DHT's issuers are exactly the verifier's, it IS the verifier; when a pinned
+    // `relayAdmission` widens them, it is a second instance of the same class over the union.
+    const dhtMembership: PeerVerifier | null =
+      dhtIssuers === null || dhtIssuers.size === 0
+        ? null
+        : sameIssuers(dhtIssuers, options.trustedIssuers ?? [])
+          ? verifier
+          : PeerVerifier.start({ libp2p, rpc, peers: () => transport.peers, trustedIssuers: dhtIssuers })
+    dhtGate?.bind(dhtMembership ?? ADMITS_NO_PEER)
 
     // Blocks this node lacks are pulled from whichever peers are connected **and
     // verified**. AUTH-02, and 17-CONTEXT.md decision 8: this line is the whole of the
@@ -2841,22 +3350,93 @@ export class FabricNode {
     // not decrypt an owner's data should say *that*, whatever module was named. The
     // clearance answer is about this node and is the more useful one to return; the
     // provenance answer is about the dispatcher's record and would bury it.
-    const anchors = options.trustAnchors
+    //
+    // CAP-02 (47-13): the grant decision sits INSIDE `guardModuleProvenance`, on the signed
+    // branch only, so it reads `wantsNetworkReach` and `wantedHosts` from a record the
+    // resolver accepted and whose CID matches the task — never from an unverified one
+    // (`reach-grant.ts`'s docblock). The unsigned branch has no verified record to grant
+    // from, so it refuses every declaring task by name and reaches no grant code. The
+    // closures read `fetchService` (declared above), `fetchSessions` and `writeReach` (below), and
+    // run only when `provenance` is applied, after all three exist.
+    //
+    // APP-02 / CAP-04 (47-19): the resolver and the offer are named once here, because
+    // `openReachSession` reads both too. An app's record is accepted by THIS resolver, the one
+    // provenance accepts task records with (one version memory per node), and checked against
+    // THIS offer, whose fetcher is the one fetch service. On a node that runs unsigned
+    // artifacts the resolver pins no anchor and the offer is not made, so no app session opens.
+    const resolver = new SignedNameResolver(anchors === 'runs-unsigned-artifacts' ? [] : anchors)
+    const reachOffer: ReachOffer =
+      fetchService === null || reach === undefined
+        ? {
+            offered: false,
+            why:
+              anchors === 'runs-unsigned-artifacts'
+                ? 'unsigned-artifacts'
+                : reach === undefined
+                  ? 'no-reach-grants'
+                  : certificate === null
+                    ? 'holds-no-certificate'
+                    : 'forgets-sovereignty',
+          }
+        : {
+            offered: true,
+            operatorKey: reach.operatorKey,
+            chains: reach.chains,
+            fetcher: (request, scope) => fetchService.fetch(request, scope),
+          }
     const provenance =
       anchors === 'runs-unsigned-artifacts'
-        ? (inner: Executor): Executor => inner
-        : (inner: Executor): Executor =>
-            guardModuleProvenance(inner, {
-              resolver: new SignedNameResolver(anchors),
-              // A thunk, never a captured number — see `ModuleProvenance.now`. A node
-              // that read the clock here would keep running an expired record for its
-              // whole uptime.
+        ? (inner: Executor): Executor =>
+            refuseDeclaredReach(inner, {
+              why: 'unsigned-artifacts',
+              nodeId: libp2p.peerId.toString(),
               now: () => Date.now(),
+              log: writeReach,
             })
+        : (inner: Executor): Executor =>
+            guardModuleProvenance(
+              grantNetworkReach(inner, {
+                offer: reachOffer,
+                nodeKey: audience,
+                nodeId: libp2p.peerId.toString(),
+                sessions: fetchSessions,
+                now: () => Date.now(),
+                log: writeReach,
+                live: () => !lifecycle.stopping,
+              }),
+              {
+                resolver,
+                // A thunk, never a captured number — see `ModuleProvenance.now`. A node
+                // that read the clock here would keep running an expired record for its
+                // whole uptime.
+                now: () => Date.now(),
+              },
+            )
+
+
+    // CAP-02 - the grant adapter's operator lines go into the fetch service's ring when there
+    // is one, so `reachLog` is one ring in one order; on a node with none, into a ring of the
+    // same bound here.
+    const declinedReach: string[] = []
+    const writeReach = (entry: ReachLogEntry): void => {
+      const line = `${entry.detail} at=${entry.at}`
+      if (fetchService !== null) {
+        fetchService.note(line)
+        return
+      }
+      declinedReach.push(line)
+      if (declinedReach.length > REACH_LOG_LIMIT) declinedReach.splice(0, declinedReach.length - REACH_LOG_LIMIT)
+    }
+
+    // CAP-04 - the node's one session store. The grant adapter opens a task's session here on
+    // a fresh task object, and both kernel executors look it up by that object, so a native
+    // guest and a WASI guest reach the same fetch service the same way.
+    const fetchSessions = new FetchSessions()
 
     const compute = new WorkerExecutor({
       nodeId: libp2p.peerId.toString(),
       blockstore,
+      fetchSessions,
       createThread: workerThread,
       ...(options.taskDeadlineMs === undefined ? {} : { deadlineMs: options.taskDeadlineMs }),
     })
@@ -2911,7 +3491,7 @@ export class FabricNode {
     const abi = new AbiExecutor({
       blockstore,
       native: compute,
-      wasi: new WasiExecutor({ nodeId: libp2p.peerId.toString(), blockstore }),
+      wasi: new WasiExecutor({ nodeId: libp2p.peerId.toString(), blockstore, fetchSessions }),
     })
 
     // SCHED-06 + SCHED-04. The counter sits **inside** the governor, which is a change
@@ -2930,7 +3510,9 @@ export class FabricNode {
     // `task.moduleRecord.wantsNetworkReach` before `guardModuleProvenance` has
     // verified anything about that record — safe only because this guard refuses and
     // never grants, per `network-reach-guard.ts`'s own docblock. No guard moved
-    // beyond this one addition.
+    // beyond this one addition. CAP-02's grant sits inside `provenance` itself (47-13):
+    // the identifier and this line are unchanged, and the grant reads only a record
+    // `guardModuleProvenance` has accepted.
     const counter = new CountingExecutor(guardSovereignty(guardNetworkReach(provenance(abi)), sovereignty))
     const executor = new GovernedExecutor(counter, governor)
 
@@ -2986,7 +3568,9 @@ export class FabricNode {
     // reaching a node's executor in-process gets the unsigned outcome. That is the
     // truthful reading: nothing left the node, and a node's signed statement to itself
     // establishes nothing it did not already hold.
-    const signing = attestResults(executor, attestor)
+    // 47-REVIEW WR-03: directly inside the signing layer, so an `exec` or `commit` taken after
+    // `stop()` began is refused by name at once and its reply leaves before the endpoint closes.
+    const signing = attestResults(refusesWhileStopping(executor, () => !lifecycle.stopping), attestor)
 
     // BROW-02 — this node's own serve-side ledger, holding this node's own row.
     //
@@ -3040,6 +3624,7 @@ export class FabricNode {
               certificates.current,
               identity,
               sovereignty.canExecuteSovereign,
+              fetchService !== null,
             )
             return held === 'holds-no-records' ? undefined : held
           })
@@ -3093,10 +3678,25 @@ export class FabricNode {
       authority,
       certificates,
       verifier,
+      dhtGate:
+        dhtGate === null
+          ? null
+          : { gate: dhtGate, ownVerifier: dhtMembership !== null && dhtMembership !== verifier ? dhtMembership : null },
       relayFailures,
       sovereignCids,
       startLedger,
       admissionLog,
+      fetchService,
+      declinedReach,
+      appReach: {
+        accept: (record, now) => resolver.accept(record, now),
+        offer: reachOffer,
+        nodeKey: audience,
+        log: writeReach,
+      },
+      ownDatastore,
+      lifecycle,
+      relayReask,
     })
 
     // Unconditional, and that is the point: there is no construction path through
@@ -3116,6 +3716,20 @@ export class FabricNode {
     // two-device defect found on hardware, one tier down. The LAN demo hid it,
     // because `SeedServer` reads `reservedPeerIds` in-process and never asks over
     // the wire.
+    // 47.2-GAPS G13: the relays whose `records` request this node's served handler took
+    // ({@link RecordsAsks}; at least once again since 47.2-12, because a door that did not decide
+    // now says so with `RESOURCE_LIMIT_EXCEEDED`). A relay in it that then refuses the re-ask's first
+    // RESERVE could read the certificate, so `RelayReask` reads that refusal as final. Only the
+    // served handler reports, so a request that came before `serveAgent` (the B25/B26 window) is
+    // not counted. 47.2-11: a relay that asked twice is not in it, because the gate asks again
+    // only while it holds no answer (G13 limit (1), narrowed).
+    const answeredRecords = new RecordsAsks()
+    // The `kind` field only, not `parseRequest`: this runs on every inbound request, and a full
+    // parse of an `exec` or `combine` body here would be paid twice.
+    rpc.onRequest((from, body) => {
+      if (typeof body !== 'object' || body === null || Array.isArray(body)) return
+      if ((body as { readonly kind?: unknown }).kind === 'records') answeredRecords.took(from)
+    })
     serveAgent({
       rpc,
       // VER-08 — the signing layer, which is the outermost one. Every `exec` reply this
@@ -3241,6 +3855,19 @@ export class FabricNode {
       attest: attestor,
     })
 
+    // 47-GAPS B26 — every relay was dialled above, before this node held a certificate or
+    // could answer `records`, so a gated relay whose deadline ran out during enrolment refused
+    // the RESERVE that dial sent, and libp2p does not ask again on that connection. This node
+    // can answer now, so each relay is asked once more, as a tab is (B25). Not awaited: a
+    // start is not held on a relay. The relay's gate decides every RESERVE this sends. See
+    // `RelayReask` for the asks and their bound.
+    if (certificate !== null && relayPeerIds.length > 0) {
+      void relayReask.reask(
+        relayPeerIds.map((relay) => peerIdFromString(relay)),
+        (relay) => answeredRecords.has(relay.toString()),
+      )
+    }
+
     // Started here, and the trigger is start **and every peer arrival** rather than start
     // alone.
     //
@@ -3270,8 +3897,13 @@ export class FabricNode {
         libp2p.removeEventListener('peer:identify', onIdentify)
       }
     }
+    // 47-GAPS B34: on `undo` for a failed start and on the node for `stop()`.
+    const armed = (release: () => void): void => {
+      undo.push(release)
+      node.#armedByStart.push(release)
+    }
     if (publisher !== null) {
-      undo.push(() => {
+      armed(() => {
         publisher.stop()
       })
       void publisher.start(onPeerArrival).then((outcome) => {
@@ -3320,13 +3952,13 @@ export class FabricNode {
           ? {}
           : { retryFloorMs: options.renewalRetryFloorMs }),
       })
-      undo.push(stopRenewing)
+      armed(stopRenewing)
     }
 
     const stopSweeping = onPeerArrival(() => {
       void announcer.sweep()
     })
-    undo.push(stopSweeping)
+    armed(stopSweeping)
 
     // NET-05 — the two halves of relay discovery, joined here and nowhere else.
     //
@@ -3377,7 +4009,7 @@ export class FabricNode {
       }
       announceRelayService()
       const stopAnnouncing = onPeerArrival(announceRelayService)
-      undo.push(stopAnnouncing)
+      armed(stopAnnouncing)
     } else {
       const topUp = async (): Promise<void> => {
         await topUpRelays({
@@ -3403,7 +4035,7 @@ export class FabricNode {
       const stopTopUp = onPeerArrival(() => {
         void topUp()
       })
-      undo.push(stopTopUp)
+      armed(stopTopUp)
     }
 
     return node
@@ -3611,6 +4243,60 @@ export class FabricNode {
     return [...this.#admissionLog]
   }
 
+  /**
+   * CAP-04 - whether this node has a fetch service: `reachGrants` was configured, signed
+   * artifacts are verified (not `'runs-unsigned-artifacts'`), and the node holds a certificate.
+   * A node that cannot honestly attest what it fetched does not offer to fetch.
+   */
+  get offersNetworkReach(): boolean {
+    return this.#fetchService !== null
+  }
+
+  /**
+   * #61 rule 3 - the host runtimes this node has hosted, by the name and version each gave in
+   * `hello`, distinct and bounded. Page code hands it to a `HostRuntime` as
+   * `HostRuntimeNode.hostedRuntimes`; the operator reads `hostedRuntimes.providers`.
+   */
+  readonly hostedRuntimes: HostedRuntimes = new HostedRuntimes()
+
+  /**
+   * CAP-04 / CAP-02 - this node's reach decisions, newest last, bounded at
+   * {@link REACH_LOG_LIMIT}: the fetch service's lines and the grant adapter's (granted,
+   * not granted and why), in one ring. On a node with no fetch service, the adapter's
+   * refusals of declaring tasks. A copy.
+   */
+  get reachLog(): readonly string[] {
+    return this.#fetchService?.log ?? [...this.#declinedReach]
+  }
+
+  /**
+   * APP-02 / CAP-04 (47-19) - a fetch session for an app a host runtime runs, over this node's
+   * ONE fetch service, under the same grant check and into the same egress manifest as a WASM
+   * guest's fetches.
+   *
+   * Trusted page code calls this with the app's signed `NameRecord` and hands the session to
+   * `HostRuntime` as `HostRuntimeNode.reach`. The record is accepted by the resolver provenance
+   * uses for tasks and checked against the operator's reach grants by `verifyReachGrant`, with
+   * the record's own CID as the module CID. The label is public by construction: nothing a
+   * runtime sends can carry one. Refused by name (`reach-not-offered`, `provenance`,
+   * `declares-no-reach`, `not-granted`, `node-stopping`) with the requestor text, and the reason
+   * goes to {@link reachLog}. A session sends nothing once {@link stop} has begun.
+   * `browser-node.ts` carries the same method.
+   */
+  openReachSession(record: NameRecord): ReachSessionResult {
+    const reach = this.#appReach
+    return reachSessionForRecord({
+      record,
+      accept: reach.accept,
+      offer: reach.offer,
+      nodeKey: reach.nodeKey,
+      nodeId: this.peerId,
+      now: () => Date.now(),
+      log: reach.log,
+      live: () => !this.#lifecycle.stopping,
+    })
+  }
+
   get reservedPeerIds(): readonly string[] {
     // Delegated rather than inlined since 2026-08-26: the hosted tier answers the same
     // `{kind:'reservations'}` request off the same `circuitRelayServer()` shape, and two
@@ -3646,18 +4332,188 @@ export class FabricNode {
     return connection.remotePeer.toString()
   }
 
+  /**
+   * APP-01 (o2 #60) - an RPC endpoint on an app's own protocol id, beside the fabric's.
+   *
+   * `node.rpc.serve(...)` replaces the endpoint's only handler, and the fabric serves exec,
+   * block fetch and enrolment on that handler, so an app that served there stopped the node
+   * serving the fabric. This opens a second endpoint instead, over the same libp2p node and
+   * its connections, with the same admission, the same bounds and the same egress tap:
+   *
+   * - **the same admission**: an inbound app message reaches the endpoint only once this
+   *   node's verifier admits its sender (`PeerVerifier.admitsInbound`); a node that pins no
+   *   issuers admits every peer, as its `verifiedPeers` does;
+   * - **the same bounds**: a second `Libp2pTransport` started with the fabric transport's own
+   *   `limits` object and `maxMessageBytes`, so the two protocols count their streams toward
+   *   one peer together and an oversized app message is refused by the fabric's bound;
+   * - **the same framing as the fabric's new id** (NET-16, D-16): every message on `protocol`
+   *   is one length-prefixed frame, checked against that bound before its body is read, and
+   *   a frame that ends early is refused as truncated. `protocol` is the only id registered:
+   *   app endpoints are unreleased, so no peer speaks the old stream-end framing on an app id
+   *   and there is no second, old-framing id to fall back to;
+   * - **the same tap**: the endpoint is built over `this.egress.tap(...)`, so every app frame
+   *   is recorded in this node's one manifest and scanned against the same sovereign payloads.
+   *
+   * Any id starting with `/o2/` is refused with {@link AppProtocolRefusedError} before anything
+   * is registered, and so is a second endpoint on an id this node already holds. The returned
+   * endpoint is never `this.rpc`. {@link releaseAppEndpoint} gives the id back, and {@link stop}
+   * releases it the same way (47-GAPS B11). `browser-node.ts` carries the same
+   * method with the same body.
+   */
+  async openAppEndpoint(protocol: string, options: { readonly timeoutMs?: number } = {}): Promise<RpcEndpoint> {
+    if (protocol.startsWith('/o2/')) throw new AppProtocolRefusedError(protocol, 'reserved-for-the-fabric')
+    if (this.#apps.has(protocol)) throw new AppProtocolRefusedError(protocol, 'already-open')
+    if (this.#lifecycle.stopping) throw new Error(`the node is stopping, so no app endpoint opens on ${protocol}`)
+    const entry: {
+      rpc: RpcEndpoint | null
+      transport: Libp2pTransport | null
+      refusedAwaitingVerdict: number
+      released: Promise<void> | null
+    } = {
+      rpc: null,
+      transport: null,
+      refusedAwaitingVerdict: 0,
+      released: null,
+    }
+    this.#apps.set(protocol, entry)
+    try {
+      const transport = await Libp2pTransport.start(this.libp2p, {
+        protocol,
+        limits: this.transport.limits,
+        maxMessageBytes: this.transport.maxMessageBytes,
+      })
+      entry.transport = transport
+      // 47-GAPS B11: `stop` began while the transport started. The catch below stops it.
+      if (this.#lifecycle.stopping) throw new Error(`the node is stopping, so no app endpoint opens on ${protocol}`)
+      const admitted = admittedOnly(
+        transport,
+        (peer) => this.#verifier.admitsInbound(peer),
+        transport.maxMessageBytes * MAX_INBOUND_MESSAGES_IN_FLIGHT_PER_PEER,
+        () => {
+          entry.refusedAwaitingVerdict += 1
+        },
+      )
+      const rpc = new RpcEndpoint(this.egress.tap(admitted), options)
+      entry.rpc = rpc
+      return rpc
+    } catch (cause) {
+      this.#apps.delete(protocol)
+      await entry.transport?.stop().catch(() => {})
+      throw cause
+    }
+  }
+
+  /**
+   * 47-GAPS B10 - close the app endpoint on `protocol` and give its id back, so a later
+   * {@link openAppEndpoint} on the same id succeeds. A no-op for an id this node does not hold.
+   *
+   * The order is what keeps replies that are in flight, which closing at once dropped (47-14
+   * measured a remote peer waiting out its 30 s timeout):
+   *
+   * 1. the endpoint starts draining (`RpcEndpoint.drain`): from here a new request is answered
+   *    at once with `{ error: 'the app endpoint on <id> was released' }`;
+   * 2. libp2p stops handling the id, so a peer that dials it from now on is refused at
+   *    protocol negotiation and its request fails `send-failed` at once;
+   * 3. the drain resolves once every request already taken has had its reply sent, or, past
+   *    `drainWithinMs` (default 5000 ms), has been answered with that same refusal;
+   * 4. the endpoint closes (its own outstanding requests reject `closed`) and its transport
+   *    stops;
+   * 5. only then is the id removed, so a reopen meanwhile is refused `already-open`.
+   *
+   * An id whose open has not finished is refused `still-opening`. Two calls share one release.
+   * Not answered: a message `admittedOnly` still holds for a verdict, which never reached the
+   * endpoint; its sender learns by its own timeout, as a refused sender does.
+   * ``browser-node.ts`` carries the same method with the same body.
+   */
+  async releaseAppEndpoint(protocol: string, options: { readonly drainWithinMs?: number } = {}): Promise<void> {
+    const entry = this.#apps.get(protocol)
+    if (entry === undefined) return
+    const rpc = entry.rpc
+    if (rpc === null) throw new AppProtocolRefusedError(protocol, 'still-opening')
+    entry.released ??= (async () => {
+      try {
+        const draining = rpc.drain({
+          refusal: `the app endpoint on ${protocol} was released`,
+          withinMs: options.drainWithinMs,
+        })
+        await this.libp2p.unhandle(protocol).catch(() => {})
+        await draining
+        rpc.close()
+        await entry.transport?.stop().catch(() => {})
+      } finally {
+        if (this.#apps.get(protocol) === entry) this.#apps.delete(protocol)
+      }
+    })()
+    return entry.released
+  }
+
+  /**
+   * 47-GAPS A5 - app messages on `protocol` this node dropped because their sender already
+   * held its whole wait bound (the transport's backlog budget) for a verdict still pending.
+   *
+   * Kept because nothing else names the drop: the sender learns only by its own timeout, and
+   * a sender the verifier refuses sees that same timeout. The transport's own refusals are
+   * `Libp2pTransport.refusedInbound`, `refusedOverBudget`, `refusedTruncated` and
+   * `refusedTrailing` (the last two since Phase 47.1); this counter sits beside them, and it
+   * is per endpoint. `undefined` when this node has no app endpoint open on `protocol`.
+   * `browser-node.ts` carries the same method.
+   */
+  appRefusedAwaitingVerdict(protocol: string): number | undefined {
+    return this.#apps.get(protocol)?.refusedAwaitingVerdict
+  }
+
   async stop(): Promise<void> {
-    this.rpc.close()
-    // Before the transport, and not optional: a task in flight holds a live thread,
-    // and a thread nobody killed keeps the process alive after everything else has
-    // been shut down. `terminate()` is idempotent, and it resolves anything pending
-    // rather than leaving a caller awaiting a promise that will never settle.
+    // APP-01: app endpoints close with the fabric's, and their transports stop before the
+    // fabric transport below, so the last transport to leave the shared limits is the fabric's.
+    //
+    // 47-GAPS B11: each is released through `releaseAppEndpoint`, the path a host's close takes,
+    // so a reply already in flight is sent before its transport stops, and a request still
+    // running past APP_STOP_DRAIN_WITHIN_MS is answered by name. Closing at once dropped those
+    // replies. A release already running is joined, with the bound its caller gave it, so
+    // `stop` resolves only after it has. An id still opening has no endpoint to drain; its open
+    // sees the stopping cell, stops its own transport and is refused. The fabric endpoint stays open
+    // and answering for the length of the drain.
+    // 47-REVIEW WR-03: it still answers, but new work is refused by name (`refusesWhileStopping`
+    // in the executor stack), and a running task's fetch sessions send nothing more.
+    this.#lifecycle.stopping = true
+    // 47-GAPS B30: first, so an ask still pending settles now and holds no timer, and none is
+    // sent after this point. Before the transport stops, whose `stop()` clears its queue.
+    this.#relayReask.stop()
+    // 47-GAPS B34: what the start armed last, released before anything it could reach stops.
+    for (const release of this.#armedByStart.splice(0)) release()
+    await Promise.all(
+      [...this.#apps].map(async ([protocol, app]) => {
+        if (app.rpc === null) return
+        await this.releaseAppEndpoint(protocol, { drainWithinMs: APP_STOP_DRAIN_WITHIN_MS }).catch(() => {})
+      }),
+    )
+    // Before the fabric drain and the transport, and not optional: a task in flight holds a
+    // live thread, and a thread nobody killed keeps the process alive after everything else
+    // has been shut down. `terminate()` is idempotent, and it resolves anything pending
+    // rather than leaving a caller awaiting a promise that will never settle. Before the
+    // drain (47.2-GAPS G3), so an exec in flight is answered now and does not hold the drain
+    // to its bound.
     this.#compute.terminate()
+    // The fabric endpoint closes after the app drain, not before it: closed first, it dropped
+    // every fabric request that arrived during the drain, and the sender waited out its 30 s
+    // timeout (measured, 47-GAPS B11). 47.2-GAPS G3: and it drains before it closes, as an app
+    // endpoint does. Closed at once, a fabric handler still running got no reply and a request
+    // that arrived next was dropped, and either sender waited out its 30 s timeout. Draining,
+    // a new request is refused by name, a running handler's reply is sent, and one still
+    // running past APP_STOP_DRAIN_WITHIN_MS is answered with the same refusal.
+    await this.rpc.drain({ refusal: stoppingRefusal(this.peerId), withinMs: APP_STOP_DRAIN_WITHIN_MS })
+    this.rpc.close()
     // AUTH-02, and before the transport: the verifier holds two listeners on `libp2p`, and
     // a stopped node that kept them would react to a `peer:connect` by issuing a records
     // request through an endpoint it has already closed.
     this.#verifier.stop()
+    // 47-GAPS B24 — the DHT gate's verifier, when it is its own, holds the same two listeners.
+    this.#dhtGate?.gate.stop()
+    this.#dhtGate?.ownVerifier?.stop()
     await this.transport.stop()
     await this.libp2p.stop()
+    // 47-GAPS A14: last, so nothing this node runs can still need it, and before `stop()`
+    // resolves, so a caller that removes the directory next races no write from this node.
+    this.#ownDatastore?.close()
   }
 }

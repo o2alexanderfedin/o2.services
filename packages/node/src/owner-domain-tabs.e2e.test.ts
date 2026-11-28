@@ -200,6 +200,12 @@ const WARM_SHARDS = 12
  */
 const CASE_TIMEOUT_MS = 1_800_000
 
+/**
+ * The relay's own user key, 47-GAPS B24. Not the tabs' owner (a tab's owner key is minted in
+ * the browser and cannot leave it), so the relay is never placeable for the owner's shard.
+ */
+const RELAY_USER_SEED = new Uint8Array(32).fill(41)
+
 let workdir: string
 let relay: FabricNode | undefined
 let relayAddr: string
@@ -572,22 +578,10 @@ function sharedOwnerOf(owners: readonly string[]): PublicKeyHex {
 beforeAll(async () => {
   workdir = await mkdtemp(join(tmpdir(), 'o2-owner-domain-'))
 
-  // Reservations comfortably above three tabs, so a refusal cannot be mistaken for a bug.
-  relay = await FabricNode.start({
-    relayAdmission: 'admits-any-peer',
-    startReporting: 'reports-its-own-start',
-    maxReservations: 16,
-    blockstoreDir: join(workdir, 'relay'),
-    listen: ['/ip4/127.0.0.1/tcp/0/ws'],
-    // Pins the demo's own build authority, so if it is ever dispatched to it checks the
-    // kernel's signed record exactly as the tabs do. Nothing here runs an unsigned artifact.
-    trustAnchors: [KERNEL_TRUST_ANCHOR],
-  })
-  relayAddr = directWsAddr(relay, 'relay')
-
-  // Separate from the relay, as `visitor-enrolment.e2e.test.ts` separates them: the address
-  // a joiner knocks at is not the address it reserves on, and conflating the two would make
-  // this fixture unable to tell a reservation failure from an issuance failure.
+  // Started first, because the relay enrols with it (47-GAPS B24). Separate from the relay,
+  // as `visitor-enrolment.e2e.test.ts` separates them: the address a joiner knocks at is not
+  // the address it reserves on, and conflating the two would make this fixture unable to tell
+  // a reservation failure from an issuance failure.
   provider = await FabricNode.start({
     relayAdmission: 'admits-any-peer',
     startReporting: 'reports-its-own-start',
@@ -602,6 +596,28 @@ beforeAll(async () => {
     issuesCertificates: 'issues-without-an-aggregate-budget',
   })
   providerAddr = directWsAddr(provider, 'provider')
+
+  // Reservations comfortably above three tabs, so a refusal cannot be mistaken for a bug.
+  relay = await FabricNode.start({
+    relayAdmission: 'admits-any-peer',
+    startReporting: 'reports-its-own-start',
+    maxReservations: 16,
+    blockstoreDir: join(workdir, 'relay'),
+    listen: ['/ip4/127.0.0.1/tcp/0/ws'],
+    // Pins the demo's own build authority, so if it is ever dispatched to it checks the
+    // kernel's signed record exactly as the tabs do. Nothing here runs an unsigned artifact.
+    trustAnchors: [KERNEL_TRUST_ANCHOR],
+    // 47-GAPS B24, owner ruling 2026-11-23: relays hold certificates, and no relay is exempt.
+    // Every enrolled tab pins its provider as an issuer (`demo/main.ts`), so its fabric DHT
+    // gate holds and names certified peers only, and this relay is a tab's only DHT peer. An
+    // uncertified relay is dropped from every tab's routing table and the lookup qualifies
+    // nobody: measured red, 20 warm-ups with no two peers qualified. The relay enrols the same
+    // way an agent does (`enrollment`, `bin/agent.ts --provider-addr --user-key`), with the
+    // provider above, under a user key of its own: it is not the tabs' owner.
+    enrollment: { userPrivateKey: RELAY_USER_SEED, providerAddr },
+  })
+  relayAddr = directWsAddr(relay, 'relay')
+
 
   // Root at the repo so workspace packages and their `./src/index.ts` entries resolve
   // without fs.allow gymnastics. Dependency pre-bundling stays ON — see

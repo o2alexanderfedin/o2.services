@@ -66,6 +66,7 @@
  * composed sentence when it did and the module wrote no index.
  */
 
+import { isCanonicalHostList } from '@o2/core'
 import { KERNEL_RECORD, KERNEL_TRUST_ANCHOR, PI_RECORD, kernelBytes, piKernelBytes } from '@o2/demo'
 import { REGIONS } from '../../src/demo-regions.ts'
 import type { Region } from '../../src/demo-regions.ts'
@@ -108,6 +109,28 @@ const NO_PARTITION_FIELD = 'no partition index — this module’s output carrie
 
 /** UI-SPEC's Y4 sentence for the case it names: the shard reached no agreement. */
 const NO_AGREEMENT = 'no agreement'
+
+/**
+ * COMPOSED — 47-GAPS A20. A `network-attested` shard answered once and was never compared, so
+ * it is neither *no agreement* (it answered) nor a partition, a replica count or a placement
+ * that agreed. Read from `TabJobReport.statuses`, the one field that names the class, and
+ * rendered in place of all three so no region reads it as a failure or as agreed.
+ */
+const NETWORK_ATTESTED = 'network-attested — one node answered, and nothing compared its answer'
+
+/**
+ * COMPOSED — 47-GAPS A20. The Y10 absence copy says *no node declined a shard*, and for a job
+ * with a `network-attested` shard that is not known: `TabJobReport.failures` leaves out such a
+ * shard's earlier attempts, which may be refusals (`two-tabs.e2e.test.ts` drives one where a
+ * tab declined two). So the empty reading says what it does not cover instead.
+ */
+const NO_REFUSALS_LISTED =
+  'No refusals listed: a network-attested shard answered, and any node that declined it first is not reported here.'
+
+/** Whether shard `index` is `network-attested`, read off the report's own status vector. */
+function networkAttested(report: TabJobReport, index: number): boolean {
+  return report.statuses[index] === 'network-attested'
+}
 
 /**
  * COMPOSED — Y7, and the third sentinel this surface had to separate from a quantity.
@@ -158,6 +181,19 @@ export interface ByoForm {
    */
   readonly sovereign: boolean
   readonly ownerId: string
+  /**
+   * 47-GAPS A21. The record's reach declaration, as the form holds it: a checkbox and one text
+   * input of host patterns separated by commas or white space. Both are inside the signature, so
+   * a declaring record entered without them is refused as `bad-signature`. Optional on the form:
+   * a record that declares nothing leaves the checkbox clear and the list empty.
+   */
+  readonly wantsNetworkReach: boolean
+  readonly wantedHosts: string
+}
+
+/** The host list the form holds, split on commas and white space. Empty when nothing is typed. */
+function hostsOf(form: ByoForm): readonly string[] {
+  return form.wantedHosts.split(/[\s,]+/).filter((entry) => entry !== '')
 }
 
 /**
@@ -176,6 +212,8 @@ export const DEFAULT_FORM: ByoForm = {
   signature: KERNEL_RECORD.signature,
   sovereign: false,
   ownerId: '',
+  wantsNetworkReach: false,
+  wantedHosts: '',
 }
 
 /** Y1 — the anchor `start()` pins when none is supplied. */
@@ -257,6 +295,29 @@ export function validity(form: ByoForm): Validity {
     }
   }
 
+  // 47-GAPS A21. The reach pair, validated through 47-02's canonical form and never repaired:
+  // a record's signature covers the list exactly as signed, and `signName` signs only a canonical
+  // one, so a list that is not canonical cannot be a genuine record's. The decoder `runJob`
+  // reads through refuses the same two shapes; the form names them first. Digit-free, so the
+  // entry itself is not echoed.
+  const hosts = hostsOf(form)
+  if (hosts.length > 0 && !form.wantsNetworkReach) {
+    return {
+      ok: false,
+      missing: ['wanted hosts'],
+      reason:
+        'Not dispatchable — the record lists wanted hosts but does not declare network reach, and no signed record has that shape.',
+    }
+  }
+  if (hosts.length > 0 && !isCanonicalHostList(hosts)) {
+    return {
+      ok: false,
+      missing: ['wanted hosts'],
+      reason:
+        'Not dispatchable — the wanted hosts are not in canonical form (lower-case host names, sorted, no duplicates), and a record whose list is not canonical is refused rather than repaired.',
+    }
+  }
+
   // Two spellings of one fact are two things that can disagree; the form refuses the
   // disagreement rather than picking one of them on the visitor's behalf.
   if (form.cid.trim() !== form.moduleCid.trim()) {
@@ -293,8 +354,8 @@ export function recordOf(form: ByoForm): TabNameRecord {
   // about what this page knows, and the narrower rule is no harder to write.
   //
   // A visitor pasting a *third-party delegated* record cannot express its warrant here — the
-  // form is nine strings and a checkbox, and a delegation is four more fields nobody has asked
-  // for. Such a record is refused by name (`untrusted-signer`, naming the delegate) rather
+  // form is nine strings and a checkbox (ten and two since 47-GAPS A21 added the reach pair),
+  // and a delegation is four more fields nobody has asked for. Such a record is refused by name (`untrusted-signer`, naming the delegate) rather
   // than hanging, which is this surface's contract. `validity` is where the parse would go.
   //
   // **One rule and no override.** An earlier version also honoured a `delegation` carried on
@@ -303,6 +364,10 @@ export function recordOf(form: ByoForm): TabNameRecord {
   // set is a branch that cannot be exercised, so it is gone rather than left looking optional.
   const bundled = KERNEL_RECORD.delegation
   const warrant = bundled !== undefined && bundled.delegate === signer ? bundled : undefined
+  // 47-GAPS A21. Carried as entered, in the order entered: `validity` has already refused a list
+  // that is not canonical, so this is the list the record was signed over. Spread-omitted when
+  // absent, as `payloadOf` hashes them, so a record declaring nothing is unchanged.
+  const hosts = hostsOf(form)
   return {
     name: form.name.trim(),
     cid: form.cid.trim(),
@@ -311,6 +376,8 @@ export function recordOf(form: ByoForm): TabNameRecord {
     signer,
     signature: form.signature.trim(),
     ...(warrant === undefined ? {} : { delegation: warrant }),
+    ...(form.wantsNetworkReach ? { wantsNetworkReach: true as const } : {}),
+    ...(hosts.length === 0 ? {} : { wantedHosts: hosts }),
   }
 }
 
@@ -391,6 +458,7 @@ function multiplierOf(report: TabJobReport): string {
 function partitionRows(report: TabJobReport): string {
   return report.partitions
     .map((partition, index) => {
+      if (networkAttested(report, index)) return `shard ${index}: ${NETWORK_ATTESTED}`
       const agreed = (report.agreeing[index] ?? []).length > 0
       if (!agreed) return `shard ${index}: ${NO_AGREEMENT}`
       if (partition < 0) return `shard ${index}: ${NO_PARTITION_FIELD}`
@@ -424,9 +492,11 @@ export function format(state: ByoState): SurfaceRender {
   // nothing rather than that nothing was measurable. Read beside `agreeing[i]`, as Y4 is.
   regions['byo/replicas'] = report.replicas
     .map((replicas, index) =>
-      (report.agreeing[index] ?? []).length === 0
-        ? `shard ${index}: ${NO_AGREEMENT}`
-        : `shard ${index}: ${replicas}`,
+      networkAttested(report, index)
+        ? `shard ${index}: ${NETWORK_ATTESTED}`
+        : (report.agreeing[index] ?? []).length === 0
+          ? `shard ${index}: ${NO_AGREEMENT}`
+          : `shard ${index}: ${replicas}`,
     )
     .join('\n')
   regions['byo/verification-multiplier'] = multiplier
@@ -434,15 +504,19 @@ export function format(state: ByoState): SurfaceRender {
   regions['byo/rejected'] = rejected
 
   // Y6 — placement, or UI-SPEC's own sentence for the case where there is none.
-  const placed = report.agreeing.filter((nodes) => nodes.length > 0)
+  // A network-attested shard was placed and answered, so it counts against the no-placement
+  // sentence, which would otherwise call such a job unplaced (47-GAPS A20).
+  const placed = report.agreeing.filter((nodes, index) => nodes.length > 0 || networkAttested(report, index))
   regions['byo/agreeing'] =
     placed.length === 0
       ? absence('byo/agreeing', 'unavailable')
       : report.agreeing
           .map((nodes, index) =>
-            nodes.length === 0
-              ? `shard ${index}: ${NO_AGREEMENT}`
-              : `shard ${index}: ${nodes.join(', ')}`,
+            networkAttested(report, index)
+              ? `shard ${index}: ${NETWORK_ATTESTED}`
+              : nodes.length === 0
+                ? `shard ${index}: ${NO_AGREEMENT}`
+                : `shard ${index}: ${nodes.join(', ')}`,
           )
           .join('\n')
 
@@ -450,7 +524,9 @@ export function format(state: ByoState): SurfaceRender {
   // words for a refusal than the fabric's, and it composes none.
   regions['byo/failures'] =
     report.failures.length === 0
-      ? absence('byo/failures', 'unavailable')
+      ? report.statuses.includes('network-attested')
+        ? NO_REFUSALS_LISTED
+        : absence('byo/failures', 'unavailable')
       : report.failures.map((failure) => `${failure.nodeId}: ${failure.reason}`).join('\n')
 
   // Y11 — section 5.1. `attestationLines` is imported for `egressLines`' reason: the CLI and
@@ -474,7 +550,10 @@ export function format(state: ByoState): SurfaceRender {
   const text: string[] = [
     `${report.partitions.length} shard(s) dispatched · ${regions['byo/sovereign-label']}`,
     '',
-    `Every shard agreed: ${complete}`,
+    // `complete` counts a network-attested shard as done, so the label must not say it agreed.
+    report.statuses.includes('network-attested')
+      ? `Every shard answered: ${complete} (network-attested shards were not compared)`
+      : `Every shard agreed: ${complete}`,
     `Verification cost: ${multiplier}`,
     `Blocks pulled over the wire: ${fetched} · refused for a CID mismatch: ${rejected}`,
     '',

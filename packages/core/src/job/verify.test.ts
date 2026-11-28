@@ -37,7 +37,7 @@ import { attestResults } from '../executor/attesting-executor.ts'
 import type { Executor, ExecutionOutcome, Task } from '../ports.ts'
 import { verifyResultAttestation } from '../result-attestation.ts'
 import type { ResultWork } from '../result-attestation.ts'
-import { executeVerified } from './verify.ts'
+import { executeNetworkAttested, executeVerified } from './verify.ts'
 
 const MODULE_CID = CID.parse('bafyreidykglsfhoixmivffc5uwhcgshx4j465xwqntbmu43nb2dzqwfvae')
 
@@ -597,6 +597,46 @@ describe('nothing to verify', () => {
       // Nobody was asked, so there is no node to blame for anything.
       expect(none.failures).toEqual([])
       expect(asked.failures).toEqual([{ nodeId: 'a', reason: 'oom' }])
+    }
+  })
+})
+
+describe('CAP-05 - a network-reaching result is network-attested, never agreed', () => {
+  it('reports the one executor that answered, one attempt, and gross equal to useful on every figure', async () => {
+    const r = await executeNetworkAttested(task, honest('fetcher', 70, 5, { hostCalls: 3, peakMemoryPages: 2 }))
+    expect(r.status).toBe('network-attested')
+    if (r.status !== 'network-attested') return
+    expect(r.answeredBy.nodeId).toBe('fetcher')
+    expect(r.answeredBy.attestation).toBe('signed-by-nobody')
+    expect(r.attempts).toBe(1)
+    expect(r.failures).toStrictEqual([])
+    // The same output and CID `executeVerified` would have hashed it to: the class
+    // changes what is claimed about the answer, never the answer.
+    const control = await executeVerified(task, [honest('fetcher', 70, 5, { hostCalls: 3, peakMemoryPages: 2 })])
+    expect(control.status).toBe('agreed')
+    if (control.status !== 'agreed') return
+    expect(r.resultCid.toString()).toBe(control.resultCid.toString())
+    expect(r.output).toStrictEqual(control.output)
+    // One run bought the answer, so what was spent is what was useful, figure by figure.
+    expect([r.grossFuel, r.grossExecMs, r.grossHostCalls, r.grossPeakMemoryPages]).toStrictEqual([70, 5, 3, 2])
+    expect([r.usefulFuel, r.usefulExecMs, r.usefulHostCalls, r.usefulPeakMemoryPages]).toStrictEqual([70, 5, 3, 2])
+    // Never an agreement: the arm has no `agreeing` and no `replicas` to be read as one.
+    expect('agreeing' in r).toBe(false)
+    expect('replicas' in r).toBe(false)
+  })
+
+  it('is insufficient, in the executor\'s own words, when the one executor fails or throws', async () => {
+    const refused = await executeNetworkAttested(task, failing('fetcher', 'the endpoint said 503'))
+    expect(refused.status).toBe('insufficient')
+    if (refused.status === 'insufficient') {
+      expect(refused.failures).toStrictEqual([{ nodeId: 'fetcher', reason: 'the endpoint said 503' }])
+    }
+    const broke = await executeNetworkAttested(task, throwing('fetcher', 'socket hang up'))
+    expect(broke.status).toBe('insufficient')
+    if (broke.status === 'insufficient') {
+      expect(broke.failures).toHaveLength(1)
+      expect(broke.failures[0]?.nodeId).toBe('fetcher')
+      expect(broke.failures[0]?.reason).toContain('socket hang up')
     }
   })
 })

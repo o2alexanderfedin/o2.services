@@ -65,11 +65,12 @@
 
 import { realpathSync } from 'node:fs'
 import { readFile, writeFile } from 'node:fs/promises'
+import { constants } from 'node:os'
 import { pathToFileURL } from 'node:url'
 import { MemoryBlockstore, decodeNameRecord, encodeNameRecord, signName } from '@o2/core'
 import type { NameRecord } from '@o2/core'
 import type { CID } from 'multiformats/cid'
-import { describeLift, describeLiftFailure, liftElf, vouchedTranslation } from './lift.ts'
+import { describeLift, describeLiftFailure, liftElf, removeContainer, vouchedTranslation } from './lift.ts'
 
 const EXIT_CLEAN = 0
 const EXIT_FAILED = 1
@@ -367,8 +368,25 @@ async function main(argv: readonly string[]): Promise<number> {
     return EXIT_FAILED
   }
 
+  // 47.2-GAPS G2: a lift killed from outside left its container running, because only
+  // `liftElf`'s own timeout removes it. `spawnSync`'s timeout and a caller's `kill()` send
+  // SIGTERM, so each of these signals removes the container this process started, then exits
+  // as the signal would have (128 + its number). `once`: a second signal ends the process at
+  // once. SIGKILL cannot be caught, so a container outlives that (a stated limit).
+  const docker = args.docker ?? 'docker'
+  let container: string | null = null
+  const onSignal = (signal: NodeJS.Signals): void => {
+    const name = container
+    const removed = name === null ? Promise.resolve() : removeContainer(docker, name)
+    void removed.then(() => process.exit(128 + constants.signals[signal]))
+  }
+  for (const signal of ['SIGTERM', 'SIGINT', 'SIGHUP'] as const) process.once(signal, onSignal)
+
   const outcome = await liftElf(args.input, {
     onProgress: (note) => process.stderr.write(`  ${note}\n`),
+    onContainer: (name) => {
+      container = name
+    },
     // Conditional spread, the idiom `bin/agent.ts` uses for an optional option: under
     // `exactOptionalPropertyTypes` passing `image: undefined` is not the same as passing
     // nothing, and only the second lets `liftElf`'s own default apply.

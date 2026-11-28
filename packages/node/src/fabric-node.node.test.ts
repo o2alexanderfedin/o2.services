@@ -4,9 +4,18 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { ed25519 } from '@noble/curves/ed25519.js'
-import { publicNodes, signName, submitJob, toHex } from '@o2/core'
-import type { CanonicalValue, NameRecord, Task } from '@o2/core'
-import { RemoteExecutor, blockCid } from '@o2/net'
+import {
+  NETWORK_REACH_FEATURE,
+  discoverExecutors,
+  publicNodes,
+  signName,
+  submitJob,
+  toHex,
+  verifyCapabilityRecord,
+} from '@o2/core'
+import type { CanonicalValue, NameRecord, NodeRecords, RecordIndex, Task } from '@o2/core'
+import { SEED_BYTES, dhtKeyForNodeKey } from '@o2/libp2p'
+import { RemoteExecutor, RpcRecordIndex, blockCid, decodeNodeRecords } from '@o2/net'
 import type { CID } from 'multiformats/cid'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 // Test-only relative imports — see the note in packages/net/src/distributed.test.ts.
@@ -562,7 +571,19 @@ describe('CAP-01 — a real FabricNode refuses a declared module against soverei
     expect(outcome.reason).not.toContain('sovereignty violation')
   }, 60_000)
 
-  it('runs the identical declaring module as a public task, read through node.executor directly', async () => {
+  /**
+   * **Re-cut 2026-11-22 by plan 47-13 (CAP-02).** This case read "runs the identical declaring
+   * module as a public task" and asserted `ok: true`: Phase 46 refused only against sovereign
+   * data, so a declaring public task ran. Phase 47's locked ruling (47-CONTEXT.md, "Capability
+   * mismatch") is that a node without a fetch service refuses every declaring task by name, and
+   * this node runs unsigned artifacts, which can never grant. Observed red at 47-13's wiring:
+   * `expected false to be true`. The case still discriminates what it was written to: the
+   * refusal is CAP-02's `reach-not-offered`, NOT CAP-01's sovereign refusal, so the sovereign
+   * case above is still not a fixture that refuses everything. The positive control for a
+   * declaring public task now lives where a grant exists: `reach-fetch.node.test.ts`'s
+   * "CAP-02 - success criterion 1 at a real FabricNode".
+   */
+  it('refuses the identical declaring module as a public task on a node that offers no reach, by name and not as the sovereign refusal', async () => {
     const { node, moduleCid, inputCid } = await fixture('cap01-public-control')
     const declaring = declaringRecord(moduleCid)
     const publicTask: Task = {
@@ -575,7 +596,13 @@ describe('CAP-01 — a real FabricNode refuses a declared module against soverei
     }
 
     const outcome = await node.executor.execute(publicTask)
-    expect(outcome.ok).toBe(true)
+    expect(outcome.ok).toBe(false)
+    if (outcome.ok) return
+    expect(outcome.reason).toContain(node.peerId)
+    expect(outcome.reason).toContain(moduleCid.toString())
+    expect(outcome.reason).toContain('does not offer it (unsigned-artifacts: ')
+    expect(outcome.reason).toContain('capability mismatch')
+    expect(outcome.reason).not.toContain('labelled sovereign')
   }, 60_000)
 
   it('runs a sovereign task whose module declares nothing, read through node.executor directly', async () => {
@@ -694,6 +721,145 @@ describe('DET-03 — a production node runs only a module a pinned anchor vouche
     )
     expect(signed.ok).toBe(true)
   }, 60_000)
+})
+
+/**
+ * CAP-04 (47-17), success criterion 4's capability clause, read off real nodes' published
+ * records. A node publishes `network-reach` in its signed `CapabilityRecord.features` exactly
+ * when it built a fetch service, and `discoverExecutors` selects by it. Four shapes in one
+ * run, each failing at most one condition of the fetch service's construction rule:
+ *
+ * - `offers`: `reachGrants`, a pinned anchor, a certificate. Publishes the feature.
+ * - `no-grants`: no `reachGrants`. Publishes `[]`.
+ * - `unsigned`: runs unsigned artifacts. Publishes `[]`.
+ * - `unenrolled`: no certificate, so no records at all (`holds-no-records`).
+ *
+ * Each shape is also dispatched a declaring public task through `node.executor`, so
+ * advertisement and refusal are read off the SAME node: every node that publishes no feature
+ * refuses as `reach-not-offered` with its own `why`, and the one that publishes it does not
+ * (its grants cover nothing, so it refuses as not-granted, which is a grant decision and not
+ * a capability mismatch).
+ */
+describe('CAP-04 - a node advertises network reach exactly when it offers it', () => {
+  const USER_SEED = new Uint8Array(SEED_BYTES).fill(0xd7)
+  const REACH_HOST = 'reach.o2.test'
+  const grants = { operatorKey: 'ab'.repeat(32), chains: [] }
+
+  /**
+   * The record a node's `RecordPublisher` put into the keyspace, read with the DHT's own local
+   * read. The RPC reading below covers the serving index's call of `recordsFrom`; this one covers
+   * the publisher's, which is a second call site. **It depends on a private member of a pinned
+   * library**, `@libp2p/kad-dht`'s `contentFetching.getLocal`, for the reason
+   * `reach-advertisement.browser.test.ts` gives; a moved member throws a `TypeError` by name.
+   */
+  async function keyspaceFeatures(node: FabricNode): Promise<readonly string[]> {
+    const reader = (node.dht as unknown as {
+      readonly contentFetching: { getLocal(key: Uint8Array): Promise<{ readonly value: Uint8Array }> }
+    }).contentFetching
+    const deadline = Date.now() + 10_000
+    while (Date.now() < deadline) {
+      try {
+        const records = decodeNodeRecords((await reader.getLocal(dhtKeyForNodeKey(node.nodeKey))).value as Uint8Array<ArrayBuffer>)
+        if (records !== null && records.certificate.nodeKey === node.nodeKey) return records.capabilities.features
+      } catch {
+        // Not written yet: the start path's publish is not awaited.
+      }
+      await new Promise((resolve) => setTimeout(resolve, 50))
+    }
+    throw new Error(`no keyspace record for ${node.nodeKey} inside 10 s`)
+  }
+
+  async function declaringTask(node: FabricNode): Promise<Task> {
+    const moduleCid = await node.store.put(MODULE_WRITES_PARTITION)
+    const inputCid = await node.store.put(new Uint8Array([0x11, 0x22, 0x33, 0x44]))
+    const moduleRecord = signName(publisher.priv, {
+      name: 'cap04-advertises',
+      cid: moduleCid,
+      version: 1,
+      expiresAt: Date.now() + 3_600_000,
+      wantsNetworkReach: true,
+      wantedHosts: [REACH_HOST],
+    })
+    return { moduleCid, inputCid, partitionIndex: 0, partitionCount: 1, label: 'public', moduleRecord }
+  }
+
+  it('publishes network-reach only on the node with a fetch service, and discovery selects it by that feature', async () => {
+    const provider = await startNode('cap04-provider', {
+      trustAnchors: [publisher.pub],
+      issuesCertificates: 'issues-without-an-aggregate-budget',
+    })
+    const enrolled = { enrollment: { userPrivateKey: USER_SEED, providerAddr: provider.multiaddrs[0] ?? '' } }
+    const [offers, noGrants, unsigned, unenrolled] = await Promise.all([
+      startNode('cap04-offers', { reachGrants: grants, trustAnchors: [publisher.pub], ...enrolled }),
+      startNode('cap04-no-grants', { trustAnchors: [publisher.pub], ...enrolled }),
+      startNode('cap04-unsigned', { reachGrants: grants, trustAnchors: 'runs-unsigned-artifacts', ...enrolled }),
+      startNode('cap04-unenrolled', { reachGrants: grants, trustAnchors: [publisher.pub] }),
+    ])
+    expect([offers, noGrants, unsigned].map((node) => node.certificate !== null)).toEqual([true, true, true])
+    expect(unenrolled.certificate).toBeNull()
+    const shapes = [offers, noGrants, unsigned, unenrolled]
+    expect(shapes.map((node) => node.offersNetworkReach)).toEqual([true, false, false, false])
+
+    // The records each node PUBLISHES, read over the wire from that node, never off the object.
+    for (const node of shapes) await provider.dial(node.multiaddrs[0]!)
+    const servedBy = new Map(shapes.map((node) => [node.nodeKey, node]))
+    const recordsFor = async (nodeKey: string): Promise<NodeRecords | undefined> => {
+      const node = servedBy.get(nodeKey)
+      return node === undefined ? undefined : new RpcRecordIndex(provider.rpc, () => [node.peerId]).recordsFor(nodeKey)
+    }
+    const [offersRecords, noGrantsRecords, unsignedRecords, unenrolledRecords] = await Promise.all(
+      shapes.map((node) => recordsFor(node.nodeKey)),
+    )
+    expect(offersRecords?.capabilities.features).toStrictEqual([NETWORK_REACH_FEATURE])
+    expect(NETWORK_REACH_FEATURE).toBe('network-reach')
+    // Additive: a node with no fetch service publishes exactly the `[]` it published before.
+    expect(noGrantsRecords?.capabilities.features).toStrictEqual([])
+    expect(unsignedRecords?.capabilities.features).toStrictEqual([])
+    expect(unenrolledRecords).toBeUndefined()
+    for (const records of [offersRecords, noGrantsRecords, unsignedRecords]) {
+      expect(verifyCapabilityRecord(records!.capabilities, Date.now())).toBe(true)
+    }
+    // The same value in the keyspace, written by the publisher's own call.
+    expect(await Promise.all([offers, noGrants, unsigned].map(keyspaceFeatures))).toStrictEqual([
+      [NETWORK_REACH_FEATURE],
+      [],
+      [],
+    ])
+
+    const index: RecordIndex = {
+      providers: async () => shapes.map((node) => node.nodeKey),
+      recordsFor,
+    }
+    const options = { trustedIssuers: new Set([provider.issuerKey as string]), now: Date.now() }
+    const inputCid = await blockCid(new Uint8Array([0xc4]))
+    const asked = await discoverExecutors({ inputCid, requiredFeatures: [NETWORK_REACH_FEATURE] }, index, options)
+    expect(asked.executors.map((executor) => executor.nodeKey)).toEqual([offers.nodeKey])
+    const reasons = new Map(asked.excluded.map((exclusion) => [exclusion.reason.nodeKey, exclusion.reason]))
+    expect(reasons.get(noGrants.nodeKey)).toEqual({ kind: 'missing-features', nodeKey: noGrants.nodeKey, missing: [NETWORK_REACH_FEATURE] })
+    expect(reasons.get(unsigned.nodeKey)).toEqual({ kind: 'missing-features', nodeKey: unsigned.nodeKey, missing: [NETWORK_REACH_FEATURE] })
+    expect(reasons.get(unenrolled.nodeKey)).toEqual({ kind: 'no-records', nodeKey: unenrolled.nodeKey })
+    // The control: asked for nothing, every enrolled shape qualifies, so the exclusion above is
+    // the feature and nothing else.
+    const unasked = await discoverExecutors({ inputCid }, index, options)
+    expect(unasked.executors.map((executor) => executor.nodeKey).sort()).toEqual(
+      [offers.nodeKey, noGrants.nodeKey, unsigned.nodeKey].sort(),
+    )
+
+    // Advertisement and refusal agree on the same node.
+    const refusals = await Promise.all(
+      shapes.map(async (node) => {
+        const outcome = await node.executor.execute(await declaringTask(node))
+        expect(outcome.ok, node.peerId).toBe(false)
+        return outcome.ok ? '' : outcome.reason
+      }),
+    )
+    expect(refusals[0]).not.toContain('does not offer it')
+    expect(refusals[0]).toContain(`network reach not granted on ${offers.peerId}`)
+    expect(refusals[1]).toContain('does not offer it (no-reach-grants: ')
+    expect(refusals[2]).toContain('does not offer it (unsigned-artifacts: ')
+    expect(refusals[3]).toContain('does not offer it (holds-no-certificate: ')
+    for (const refusal of refusals.slice(1)) expect(refusal).toContain('capability mismatch')
+  }, 120_000)
 })
 
 describe('AOT-04 — a node from the ordinary factory runs a WASI command module', () => {

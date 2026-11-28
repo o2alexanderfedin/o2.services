@@ -73,7 +73,9 @@
  * boolean and the provider signing key is generated on-device into `<dir>/.provider.key`;
  * `--user-key` names a **file** holding the user's 32-byte seed and never the seed itself.
  * Public keys — `--owner-key`, `--trust-anchor`, `--trusted-issuer` — are fine on a
- * command line and are passed as hex.
+ * command line and are passed as hex. `--reach-grants` names a **file** too: an operator's
+ * delegation chains are grant policy, and a chain on a command line is in every process
+ * listing (CAP-04, 47-18).
  *
  * **Policy numbers are not key material and go on argv as values.**
  * `--max-issued-per-window`, `--max-concurrent-tasks` and `--duty-cycle` are all of that
@@ -109,8 +111,12 @@ import {
   checkpointsInto,
   decodeCanonical,
   delegate,
+  describePublicSuffixGrantRefusal,
+  describePublicSuffixListFailure,
   jobIdOf,
+  parsePublicSuffixList,
   publicNodes,
+  publicSuffixGrantRefusal,
   recoverCheckpoint,
   remainingWork,
 } from '@o2/core'
@@ -139,7 +145,6 @@ import {
 } from '@o2/demo'
 import {
   PASSPHRASE_MIN_LENGTH,
-  SEED_BYTES,
   audienceKeyOf,
   identityFromSeed,
   parseKeyHex,
@@ -149,17 +154,22 @@ import type { IdentityProtection } from '@o2/libp2p'
 import {
   MIN_SOVEREIGN_COMBINE_REPLICAS,
   RemoteExecutor,
+  decodeReachGrantsFile,
+  describeReachGrantsFileFailure,
   discoverCandidates,
   reduceSovereignJob,
+  requiredFeaturesFor,
   rpcAdmission,
   submitJobWithEgress,
 } from '@o2/net'
-import type { CapabilitySupplier } from '@o2/net'
+import type { CapabilitySupplier, ReachGrantsFile } from '@o2/net'
 import { CID } from 'multiformats/cid'
 import { FabricNode } from '../fabric-node.ts'
 import { FsBlockstore } from '../fs-blockstore.ts'
 import { armOrphanLeash } from '../orphan-leash.ts'
+import { ReachAddressConfigError, createAddressPinner } from '../reach-address.ts'
 import { ReservationWatcher } from '../reservation-watch.ts'
+import { readUserSeedFile } from '../user-seed-file.ts'
 
 const { values } = parseArgs({
   options: {
@@ -328,6 +338,31 @@ const { values } = parseArgs({
     // And there is no flag that turns provenance off. The omission is deliberate — a
     // shipped binary should not carry one.
     'trust-anchor': { type: 'string', multiple: true },
+    // CAP-04 (47-18): the path to this operator's reach-grants file, a JSON object
+    // `{ operatorKey, chains, addresses? }` (see `decodeReachGrantsFile` in `@o2/net`).
+    //
+    // **A path and never the grants, like `--user-key`.** The chains are this operator's
+    // grant policy, which hosts this node will fetch for and for whom, and argv is
+    // world-readable through `ps`. So only the path is on the command line. A malformed file
+    // is exit 2 naming this flag and the first bad field, because a node an operator told to
+    // grant reach that started without its grants would be a silent refusal of every
+    // declaring task.
+    //
+    // Per-node setting, not a node kind. Absent, this node has no fetch service and offers no
+    // network reach, which is what every agent did before this flag existed. Present, it
+    // offers reach only if it also holds a certificate: see `FabricNodeOptions.reachGrants`.
+    'reach-grants': { type: 'string' },
+    // 47-GAPS B2 (added 2026-11-23; owner ruling "only if optional"): the path to a public-suffix
+    // list in the Public Suffix List's text format (`public_suffix_list.dat`), which the operator
+    // supplies; this repository bundles none. **Absent (the default), nothing is checked**, and a
+    // grant of `*.co.uk` is accepted as it always was. Present, it needs `--reach-grants`, and the
+    // agent exits 2 by name if the file cannot be read, if a rule does not parse or no rule is in
+    // it (never a silent "off"), or if a chain's granted hosts hold a public suffix (`co.uk`,
+    // `github.io`) or a wildcard wider than one registrable domain (`*.co.uk`). Normal, wildcard
+    // (`*.ck`) and exception (`!www.ck`) rules from both sections are read, with the format's
+    // implicit `*` rule, so a single-label grant (`intranet`) is refused too. See `@o2/core`'s
+    // `public-suffix.ts`. A path, for `--reach-grants`'s reason: it is policy, and it is large.
+    'public-suffix-list': { type: 'string' },
     // AUTH-01: the multiaddr of a node that issues certificates. Supplying it makes
     // enrollment part of starting: this process dials that address, asks to be certified,
     // and **does not start at all** if it is refused or the address is unreachable. That
@@ -802,7 +837,7 @@ const { values } = parseArgs({
 })
 
 const USAGE =
-  'usage: agent.ts --dir <blockstore-dir> [--identity-passphrase-file <path>] [--port <n>] [--owner-id <id — the enrolled user key when --user-key is given> [--owner-key <hex>] [--can-execute-sovereign]] [--trust-anchor <hex> ...] [--issues-certificates --max-issued-per-window <n>] [--provider-addr <multiaddr> --user-key <path>] [--trusted-issuer <hex> ...] [--admit-issuer <hex> ...] [--peer-addr <multiaddr> ...] [--max-concurrent-tasks <n>] [--inbound-threshold <n>] [--duty-cycle <n>] [--relay-addr <multiaddr> ...] [--coordinate <shards> [--coordinate-n <n>] [--lease-ms <ms>] [--job-store <dir>] [--resume-from <cid> ...]] [--sovereign-owner <seed-path> --sovereign-row <row-path> ... (paired, at least twice)]\n'
+  'usage: agent.ts --dir <blockstore-dir> [--identity-passphrase-file <path>] [--port <n>] [--owner-id <id — the enrolled user key when --user-key is given> [--owner-key <hex>] [--can-execute-sovereign]] [--trust-anchor <hex> ...] [--reach-grants <path> [--public-suffix-list <path>]] [--issues-certificates --max-issued-per-window <n>] [--provider-addr <multiaddr> --user-key <path>] [--trusted-issuer <hex> ...] [--admit-issuer <hex> ...] [--peer-addr <multiaddr> ...] [--max-concurrent-tasks <n>] [--inbound-threshold <n>] [--duty-cycle <n>] [--relay-addr <multiaddr> ...] [--coordinate <shards> [--coordinate-n <n>] [--lease-ms <ms>] [--job-store <dir>] [--resume-from <cid> ...]] [--sovereign-owner <seed-path> --sovereign-row <row-path> ... (paired, at least twice)]\n'
 
 /**
  * The one exit-2 path, extended rather than duplicated.
@@ -1088,17 +1123,10 @@ if (sovereignOwners.length > 0) {
  * shared slab — the same reason `loadOrCreateSealedSeed` and `FsBlockstore.get` copy.
  */
 async function readUserSeed(path: string, flag = '--user-key'): Promise<Uint8Array> {
-  let raw: Buffer
-  try {
-    raw = await readFile(path)
-  } catch (cause) {
-    refuse(`${flag} ${path} could not be read: ${cause instanceof Error ? cause.message : String(cause)}`)
-  }
-  if (raw.length !== SEED_BYTES) {
-    refuse(`${flag} ${path} holds ${String(raw.length)} bytes, expected exactly ${String(SEED_BYTES)}`)
-  }
-  const seed = new Uint8Array(SEED_BYTES)
-  seed.set(raw)
+  // 47-GAPS B24: the reader is shared with `bin/seed.ts`, which enrols too since the owner ruled
+  // that relays and seeds hold certificates. The refusal texts are the ones this binary had.
+  const seed = await readUserSeedFile(path, flag)
+  if (!(seed instanceof Uint8Array)) refuse(seed.refusal)
   return seed
 }
 
@@ -1304,6 +1332,57 @@ const seedFor = new Map<PublicKeyHex, Uint8Array>(
 const trustAnchors = values['trust-anchor'] ?? [KERNEL_TRUST_ANCHOR]
 
 /**
+ * CAP-04 (47-18) - this operator's reach grants, read from the file `--reach-grants` names,
+ * or `undefined` when the flag is absent.
+ *
+ * Every link is parsed by the wire's own delegation parser (`decodeReachGrantsFile`), and
+ * the address listing is checked by the pinner the node will build, here and before the node
+ * starts: the node builds its pinner only when it also holds a certificate, so without this
+ * check an unenrolled agent with a malformed listing would start and say nothing.
+ */
+async function readReachGrants(): Promise<(ReachGrantsFile & { readonly publicSuffixList?: string }) | undefined> {
+  const path = values['reach-grants']
+  const suffixPath = values['public-suffix-list']
+  if (path === undefined) {
+    // 47-GAPS B2: a list with no grants to check would check nothing, which an operator who
+    // passed it did not mean. Refused by name rather than ignored.
+    if (suffixPath !== undefined) refuse(`--public-suffix-list ${suffixPath} needs --reach-grants: it checks the grants' hosts`)
+    return undefined
+  }
+  let text: string
+  try {
+    text = await readFile(path, 'utf8')
+  } catch (cause) {
+    refuse(`--reach-grants ${path} could not be read: ${cause instanceof Error ? cause.message : String(cause)}`)
+  }
+  const decoded = decodeReachGrantsFile(text)
+  if (!decoded.ok) refuse(`--reach-grants ${path} ${describeReachGrantsFileFailure(decoded.failure)}`)
+  if (decoded.grants.addresses !== undefined) {
+    try {
+      createAddressPinner({ addresses: decoded.grants.addresses })
+    } catch (cause) {
+      if (!(cause instanceof ReachAddressConfigError)) throw cause
+      refuse(`--reach-grants ${path} ${cause.message}`)
+    }
+  }
+  // 47-GAPS B2: off unless the flag is given, and then the decoded grants go to the node as
+  // they are, beside the list's text, which the node's start checks again (`publicSuffixList`).
+  if (suffixPath === undefined) return decoded.grants
+  let suffixText: string
+  try {
+    suffixText = await readFile(suffixPath, 'utf8')
+  } catch (cause) {
+    refuse(`--public-suffix-list ${suffixPath} could not be read: ${cause instanceof Error ? cause.message : String(cause)}`)
+  }
+  const suffixes = parsePublicSuffixList(suffixText)
+  if (!suffixes.ok) refuse(`--public-suffix-list ${suffixPath} ${describePublicSuffixListFailure(suffixes)}`)
+  const wide = publicSuffixGrantRefusal(suffixes.rules, decoded.grants.chains)
+  if (wide !== null) refuse(`--reach-grants ${path} ${describePublicSuffixGrantRefusal(wide)} (--public-suffix-list ${suffixPath})`)
+  return { ...decoded.grants, publicSuffixList: suffixText }
+}
+const reachGrants = await readReachGrants()
+
+/**
  * The node, once it exists.
  *
  * `let` rather than `const`, and the leash is armed *before* `FabricNode.start` below,
@@ -1493,6 +1572,9 @@ node = await FabricNode.start({
   // different types. An absent flag must add no key at all.
   ...(enrollment === undefined ? {} : { enrollment }),
   ...(values['trusted-issuer'] === undefined ? {} : { trustedIssuers: values['trusted-issuer'] }),
+  // CAP-04 (47-18) - read and checked above. The same conditional-spread idiom: an absent
+  // flag adds no key, so the node builds no fetch service.
+  ...(reachGrants === undefined ? {} : { reachGrants }),
   // Validated above, so `Number` here cannot produce anything `LocalCapacity` would throw
   // on — and the key is omitted entirely when the flag is absent, so the node takes
   // `DEFAULT_MAX_CONCURRENT_TASKS` from `@o2/core` rather than a second copy of it stated
@@ -1715,6 +1797,14 @@ process.stdout.write(
     nodeKey: node.nodeKey,
     certificate: node.certificate,
     issuerKey: node.issuerKey,
+    // CAP-04 (47-18) - whether `--reach-grants` was given and decoded, and whether the node
+    // offers network reach. Never the grants themselves: they are this operator's policy,
+    // and the requestor-facing refusal text says nothing about them either (47-GAPS B12).
+    // `offersNetworkReach` is public by construction: the node publishes it as the
+    // `network-reach` feature of its capability record. Read off the started node, so a
+    // grant that never reached it reads `false` here.
+    reachGrants: reachGrants === undefined ? 'none' : 'configured',
+    offersNetworkReach: node.offersNetworkReach,
     peers,
     dutyCycle: node.dutyCycle,
     relays: node.circuitAddrs,
@@ -2248,6 +2338,8 @@ if (values.coordinate !== undefined) {
               // own record of the nodes it went to.
               attempted: shard.attempted.length,
               status: shard.verification.status,
+              // CAP-05: never `network-attested` here. KERNEL_RECORD declares no network reach,
+              // and `submitJob` reads the class off that record. `status` above prints it by name.
               resultCid:
                 shard.verification.status === 'agreed'
                   ? shard.verification.resultCid.toString()
@@ -2479,7 +2571,13 @@ if (sovereignOwners.length > 0) {
   let excluded = 0
   for (const contribution of contributions) {
     const found = await discoverCandidates(
-      { inputCid: contribution.cid, sovereignFor: contribution.ownerKey },
+      {
+        inputCid: contribution.cid,
+        sovereignFor: contribution.ownerKey,
+        // CAP-04 - read off the record `submitJobWithEgress` dispatches below, so a declaring
+        // module is only offered to nodes that advertise network reach (47-18).
+        requiredFeatures: requiredFeaturesFor(PRIMES_RECORD),
+      },
       {
         rpc: node.rpc,
         peers: () => node.verifiedPeers,
@@ -2595,6 +2693,9 @@ if (sovereignOwners.length > 0) {
   )
 
   const shards: readonly ShardResult[] = dispatched.ok ? dispatched.job.shards : []
+  // CAP-05: no shard of this leg is `network-attested`, so every `agreed` read in it stands.
+  // PRIMES_RECORD declares no network reach and `submitJob` reads the class off that record.
+  // The shards are also sovereign, which a CAP-01 node refuses for a declaring module.
   const agreed = shards.filter((one) => one.verification.status === 'agreed').length
 
   /**

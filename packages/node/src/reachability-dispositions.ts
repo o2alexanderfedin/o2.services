@@ -157,6 +157,16 @@ export interface Disposition {
  * wrong.
  */
 const GLOBAL_OBJECT_HOP: readonly string[] = [
+  // `libp2p/RelayReask` sat here from 47-GAPS B25 until B26 (2026-11-23), when `FabricNode.start`
+  // became a second caller and the guard reached it: *"these symbols carry a disposition but the
+  // guard now reaches them — delete the entries: expected [ 'libp2p/RelayReask' ] to deeply
+  // equal []"*.
+  // 47-GAPS B23, 2026-11-23 (owner ruling: the hosted runtime's name and version in the usage
+  // telemetry). `FunnelReporter.hostedRuntime` calls it, and the demo calls that from
+  // `main.ts#start` through `node.hostedRuntimes.observe`. `start` is a member of the `api`
+  // literal assigned to `window.o2`. Not read off the source: the derived case named it,
+  // *"expected [ 'net/funnelRuntimeLabel' ] to deeply equal []"*.
+  'net/funnelRuntimeLabel',
   // AUTH-03's browser half, added 2026-08-20 when `TabApi.runJob` began minting a capability
   // chain for an owner-pinned shard. All three reach production through `runJob` ->
   // `sovereignChainsFor` -> `chainsForOwner` -> `delegateWith`, and the guard's own hop-tracing
@@ -578,7 +588,7 @@ export const HIDDEN_BY_DISPATCH: readonly HiddenCaller[] = [
     through: 'packages/core/src/executor/network-reach-guard.ts#execute',
     cause: 'port-member-dispatch',
     composedAt:
-      'fabric-node.ts:2934, browser-node.ts:2540 — `guardNetworkReach(provenance(abi))`',
+      'fabric-node.ts:3204, browser-node.ts:2774 — `guardNetworkReach(provenance(abi))`',
   },
   {
     // `wasi-executor.ts:752`, inside `WasiExecutor#execute`. A class member rather than an object
@@ -896,8 +906,28 @@ export const DISPOSITIONS: readonly Disposition[] = [
  * an in-package caller (`openSecret` delegates to it, so `@o2/core` has one decrypt path rather
  * than two) which the graph traces directly, and a symbol the walk can already reach is not a
  * disposition of any kind.
+ *
+ * **Raised 73 -> 74 on 2026-11-23 (Phase 47, 47-GAPS B23, owner ruling)**, same rule and exactly
+ * one entry: `net/funnelRuntimeLabel`. `@o2/browser`'s `FunnelReporter.hostedRuntime` calls it,
+ * and the demo reaches that from `main.ts#start` through `node.hostedRuntimes.observe`, hidden by
+ * the `window.o2` assignment. It must be on `@o2/net`'s barrel because the caller is in another
+ * package. The hop-tracing arm reports it flipping, so it is a disposition, not an
+ * `OPEN_FINDINGS` row. Not read off the source: the derived case went red first and named it,
+ * *"expected [ 'net/funnelRuntimeLabel' ] to deeply equal []"*, and this case then read 74
+ * against 73.
+ *
+ * **Raised 74 -> 75 on 2026-11-23 (Phase 47, 47-GAPS B25)**, same rule and exactly one entry:
+ * `libp2p/RelayReask`. `BrowserNode.start` builds it to ask a gated relay again once the tab can
+ * answer `records`, and `BrowserNode.start` is hidden by the `window.o2` assignment. It is on
+ * `@o2/libp2p`'s barrel because the caller is in `@o2/browser`. The derived case went red first
+ * and named it, *"expected [ 'libp2p/RelayReask' ] to deeply equal []"*.
+ *
+ * **Lowered 75 -> 74 on 2026-11-23 (Phase 47, 47-GAPS B26)**, exactly that one entry removed:
+ * `FabricNode.start` now builds `RelayReask` too, so the guard reaches it without the hop and
+ * the derived case named it, *"these symbols carry a disposition but the guard now reaches them
+ * — delete the entries: expected [ 'libp2p/RelayReask' ] to deeply equal []"*.
  */
-export const DISPOSITION_CEILING = 73
+export const DISPOSITION_CEILING = 74
 
 /** `barrel/symbol` for every disposed entry — the form the guard's verdict list uses. */
 export function disposedKeys(register: readonly Disposition[] = DISPOSITIONS): Set<string> {

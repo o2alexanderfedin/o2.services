@@ -99,6 +99,10 @@ human_verification:
   - test: "Run a sovereign-labelled job inside a real browser tab and confirm BrowserNode's registerSovereignInputs composition registers the input against that tab's own tap."
     expected: "The tab's egress manifest carries the input CID as a violation when the module echoes its input, exactly as fabric-node.ts's path does."
     why_human: "Confirmed independently that no sovereign job runs in a browser anywhere in the repo — the two e2e tests that read report.egress run public jobs only, so the browser tier's sovereign branch is compiled and never executed. BrowserNode.start needs a real IndexedDB and a relay, so it cannot run in the node project, and the browser project has no relay to dial. Same structural gap Phase 12 routed to human verification, one layer down."
+audit_acknowledged:
+  milestone: v2.1
+  at: 2026-11-27
+  status: gaps_found
 ---
 
 # Phase 13: Egress Manifest Completeness — Verification Report

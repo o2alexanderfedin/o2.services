@@ -12,8 +12,15 @@
  * stay in the platform packages, because those genuinely differ.
  */
 
-export { DEFAULT_SEND_TIMEOUT_MS, Libp2pTransport, O2_RPC_PROTOCOL } from './libp2p-transport.ts'
-export type { Libp2pTransportOptions } from './libp2p-transport.ts'
+export {
+  AppProtocolRefusedError,
+  DEFAULT_SEND_TIMEOUT_MS,
+  Libp2pTransport,
+  O2_RPC_PROTOCOL,
+  O2_RPC_PROTOCOL_V1,
+  PeerLimits,
+} from './libp2p-transport.ts'
+export type { AppProtocolRefusal, Libp2pTransportOptions } from './libp2p-transport.ts'
 
 // AUTH-03 — the capability chain audience, derived from an identity both ends hold.
 // No type is introduced: the return is `@o2/core`'s own `PublicKeyHex`.
@@ -85,6 +92,11 @@ export { DEFAULT_VERDICT_RETRY_FLOOR_MS, PeerVerifier } from './peer-verifier.ts
 export type { PeerFailure, PeerVerdict, CertificateCache,
   PeerVerifierOptions } from './peer-verifier.ts'
 
+// 47-GAPS B24 — the fabric DHT names and holds certified peers only, on both tiers, through
+// the node's own `PeerVerifier`. Here because both `@o2/node` and `@o2/browser` install it.
+export { ADMITS_NO_PEER, DhtGateHookMissing, FabricDhtGate } from './fabric-dht-gate.ts'
+export type { DhtMembership, DhtStanding, FabricDhtGateOptions } from './fabric-dht-gate.ts'
+
 // AUTH-01 — one on-device seed, read in two namespaces.
 export {
   SEED_BYTES,
@@ -125,6 +137,8 @@ export type {
 // cannot answer `{kind:'reservations'}` differently.
 export { holdsReservations, reservedPeerIds } from './relay-reservations.ts'
 export type { ReservationHolder, ReservationStore } from './relay-reservations.ts'
+export { RELAY_UNDECIDED_STATUS, RecordsAsks, RelayReask } from './relay-reask.ts'
+export type { ReaskOutcome, ReservationAsker } from './relay-reask.ts'
 
 // The storage half of the expiry ruling — the read path already refuses an expired record,
 // but nothing removes it, and on a Durable Object nothing is ever discarded either.

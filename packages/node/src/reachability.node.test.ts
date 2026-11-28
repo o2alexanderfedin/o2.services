@@ -607,7 +607,29 @@ describe('the call graph: a path through functions, not through modules', () => 
     // interface says so, and an interface with one implementation named `mint` and another named
     // `mintViaProvider` is not one seam. Renaming to dodge this bound would distort a design to
     // please a guard, which is the objection this case's history already records three times.
-    expect(built.collisions.length).toBeLessThanOrEqual(18)
+    // **18 -> 20 on 2026-11-21 (Phase 47, plan 47-03), and both arrivals are one shape.**
+    // `packages/net/src/egress.ts#localId` and `#peers`. `EgressGuard.tap` returns an
+    // object-literal Transport whose getters `localId` and `peers` share the file and the names
+    // of `EgressGuard`'s own getters. `Transport` fixes both names, which is the same reason
+    // `core/transport/memory.ts#peers` is on this list. The two alternatives were weighed and
+    // refused. A snapshot `peers` breaks "delegates to inner". A computed-key getter only hides
+    // the declaration from the call-graph scan, which this case's history refuses three times.
+    // The third collision 47-03 first introduced (21) was removed by removing
+    // `PeerLimits.peakStreamsTo` (`e6772dfb`), not by raising the bound.
+    // **20 -> 21 on 2026-11-22 (Phase 47, plan 47-13), the `turn-credential.ts#mint` shape.**
+    // `packages/core/src/executor/reach-grant.ts#execute`: the file holds TWO `Executor`
+    // adapters, `grantNetworkReach` (the signed branch) and `refuseDeclaredReach` (the unsigned
+    // branch), and each returns an object literal whose method is `execute`. Measured, not
+    // predicted: the full node lane read `expected 21 to be less than or equal to 20`, the
+    // collision list was printed, and this is the only new entry. The name is the `Executor`
+    // port's, so it is not ours to choose, and the two adapters belong in one file because the
+    // unsigned one exists only to say that no grant is reachable there. Writing either method as
+    // an arrow-valued property would only hide the declaration from this scan, which this case's
+    // history refuses.
+    expect(built.collisions.length).toBeLessThanOrEqual(21)
+    expect(built.collisions).toContain('packages/core/src/executor/reach-grant.ts#execute')
+    expect(built.collisions).toContain('packages/net/src/egress.ts#localId')
+    expect(built.collisions).toContain('packages/net/src/egress.ts#peers')
     expect(built.collisions).toContain('packages/cloudflare/src/turn-credential.ts#mint')
     expect(built.collisions).toContain('packages/core/src/discovery.ts#providers')
     // The entries that moved the bound, pinned by name so a future raise cannot hide behind them.
@@ -731,7 +753,60 @@ describe('each edge class is load-bearing — one ablation per class', () => {
     // is not one. Promoting a helper to a shared export is what puts it in the corpus, so the
     // list growing here is the cost of the deduplication being visible — which is the shape
     // this case exists to make visible.
+    //
+    // ## Six became eleven on 2026-09-30, all five from `@o2/core`'s guest executors
+    //
+    // `core/countingHostCalls` and `core/memoryPages` arrived with the host-call and peak-memory
+    // counts (PR #44) and reddened this case on develop unnoticed; `core/checkMemoryCap`,
+    // `core/describeMemoryRefusal` and `core/readDeclaredMemories` arrived with the node's memory
+    // cap. The door is the one the note above names for the libp2p pair: each is a plain call by
+    // name, but only from inside `execute()` / `run()` on `WasmExecutor` and `WasiExecutor`, and a
+    // method is reached only through a member call. Take member edges away and the method bodies
+    // are unreached, so nothing they call is.
+    //
+    // ## Eleven became thirteen on 2026-11-22 (CAP-04, Phase 47, plan 47-11), by the same door
+    //
+    // `core/buildFetchImports` and `core/fetchRunVerdict` reached `@o2/core`'s barrel with their
+    // first cross-package caller, `WasiExecutor.runOnce`. Their only other caller is
+    // `WasmExecutor.runOnce`, so every production call to them sits inside a method of the two
+    // guest executors, which is the door the note above names. Traced by a parent-pointer walk
+    // over `buildCallGraph()`: the path in is `wasm.ts#runOnce <= task-run.ts#runReplay <=
+    // runTask <= runTaskAndPost <= browser/src/task-executor.worker.ts`, and the WASI side is
+    // unreached (`wasi-executor.ts#execute` has no in-edges). Not read off
+    // the source: the full node lane went red on this case first and named exactly these two,
+    // `expected [ 'core/buildFetchImports', …(12) ] to strictly equal [ 'core/checkMemoryCap',
+    // …(10) ]`. The four other functions that arrived in the same change - `answerFetch`,
+    // `describeGuestFetchRefusal`, `parseGuestFetchRequest`, `encodeGuestFetchResponse` - are
+    // absent, which is the check on the list: the ablation does not lose them, so each keeps a
+    // path that needs no member edge. The same walk traced it: the first three are reached
+    // through the `worker-executor.ts#WorkerExecutor` class node, which `FabricNode` names and
+    // to which the walk attributes the bodies of its `#private` methods, and
+    // `encodeGuestFetchResponse` through `answerFetch` on that path.
+    //
+    // **`libp2p/AppProtocolRefusedError` joined on 2026-11-22 (47-24, 47-GAPS B11).** Both
+    // factories' `stop()` now call `this.releaseAppEndpoint(...)`, which constructs the class
+    // for an id still opening. That call is a member expression on `this`, so the ablation
+    // loses it. The full node lane named it, verbatim: `expected [ 'core/buildFetchImports',
+    // …(13) ] to strictly equal [ 'core/buildFetchImports', …(12) ]`, the one added row
+    // `"libp2p/AppProtocolRefusedError"`.
+    //
+    // **`libp2p/DhtGateHookMissing` joined on 2026-11-23 (47-GAPS B24).** It is constructed only
+    // inside `FabricDhtGate.install`, a static method both factories call as
+    // `FabricDhtGate.install(...)`, which is a member expression, so the ablation loses it. The
+    // full node lane named it, verbatim: `expected [ 'core/buildFetchImports', …(14) ] to
+    // strictly equal [ 'core/buildFetchImports', …(13) ]`, the one added row
+    // `"libp2p/DhtGateHookMissing"`. `FabricDhtGate` and `ADMITS_NO_PEER` are absent, which is
+    // the check: both are named directly at their call sites.
     expect(lost.toSorted()).toStrictEqual([
+      'core/buildFetchImports',
+      'core/checkMemoryCap',
+      'core/countingHostCalls',
+      'core/describeMemoryRefusal',
+      'core/fetchRunVerdict',
+      'core/memoryPages',
+      'core/readDeclaredMemories',
+      'libp2p/AppProtocolRefusedError',
+      'libp2p/DhtGateHookMissing',
       'libp2p/holdsReservations',
       'libp2p/publishRecords',
       'libp2p/reservedPeerIds',

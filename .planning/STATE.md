@@ -430,7 +430,7 @@ stopped_at: >-
   for irreversible acts produces `Partial` rows by construction. Written at the ceiling: if a
   fourth raise of the same shape arrives, the question is whether `experiment-not-run` needs its
   own count, not whether the ceiling moves again.
-last_updated: "2026-09-23T22:10:00.000Z"
+last_updated: "2026-11-27T00:00:00.000Z"
 last_activity: >-
   2026-09-17 — MILESTONE v2.1 "Run Somebody Else's Lambda" SCOPED, immediately after v2.0 closed.
   A spike the same day established the ground: an unedited Lambda handler -- `export const handler
@@ -471,12 +471,16 @@ last_activity: >-
   conversation -- his ruling was "as soon as we implement this, we continue discussing the next
   step". Full node lane read directly, EXIT=0, 271 files / 3925 cases.
 progress:
-  total_phases: 1
-  completed_phases: 1
-  total_plans: 6
-  completed_plans: 6
+  total_phases: 4
+  completed_phases: 4
+  total_plans: 46
+  completed_plans: 46
   percent: 100
 ---
+
+<!--
+**Phase 47.2 counts as complete with `gaps_found`, 2026-11-27, by owner ruling** ("Close with G17-G19 recorded"). All 10 planned plans and the unplanned rounds 06c, 06d, 06e, 10, 11 and 12 are executed, and each has a SUMMARY. At the final gate the e2e lane (G17, G18) and the agents lane (SC5, `aot-dispatch`) were red on their first run. G17-G19 are open and not attributed, and are carried forward as stated debt. See `47.2-VERIFICATION.md`. `total_plans` 36 -> 46 adds 47.2's ten PLAN files.
+-->
 
 <!--
 **`completed_phases: 0` with `completed_plans: 1` is not an inconsistency, 2026-08-28.**
@@ -1194,6 +1198,42 @@ that straggler-dominated distributions have meaningless means.
 ## Accumulated Context
 
 ### Roadmap Evolution
+
+- **Phase 47.2 inserted 2026-11-25** — *v2.1 tech-debt closure*. Owner instruction: "and fix the
+  debt", given when the v2.1 audit (`86f270bb`) read `tech_debt` with no blockers. It runs before
+  `/gsd-complete-milestone v2.1`. `phase.insert` again put the checklist line into the v2.0 list,
+  and it was removed by hand. `state.add-roadmap-evolution` rewrote this whole file down to 21
+  lines; the file was restored from HEAD and this entry written by hand.
+
+- **Phase 47.1 inserted 2026-11-21** — *Length-prefixed framing with our own size bound, then the
+  libp2p family at latest* (NET-16, NET-17). Owner ruling: "sticking to limitations of the old lib
+  is not a smart move." It runs after Phase 47's plans 47-01..47-10 and the gap-closure pass, and
+  before 47-11. `phase.insert` again put the checklist line into the v2.0 list, and it was removed
+  by hand. `@libp2p/crypto` was already pinned at 5.1.22 (`dbfc59f3`), which closed
+  GHSA-rvfr-cqwq-rc4j without moving the family.
+
+- **Phase 47 added 2026-11-20** — *Who May Grant Network Reach, and What Its Results Can
+  Prove.* This phase takes the three items that Phase 46 recorded as unfixed: who may sign a
+  network-reach declaration, the scope of a grant, and the integrity lane for network-reaching
+  handlers. The phase is in milestone v2.1. `phase.add` got the number (47) right, but it put
+  the checklist line into the v2.0 list. That line was removed by hand, because v2.1 has no
+  checklist. **Planned 2026-11-20 (written by hand):** 25 plans in 11 waves. The plan checker
+  ran three revision rounds and found 0 blockers and 1 warning. The warning: the reachability
+  guard is expected to stay red from wave 2 until 47-25 commits. The owner ruled that, for this
+  phase only, `workflow.test_command` runs the node lane without
+  `reachability-guard.node.test.ts`; restore the setting after the phase. The guard still runs
+  in 47-01, 47-25 and 47-23. `state.planned-phase` was run and its rewrite was reverted, because
+  it replaced this file's hand-written frontmatter and history (about 470 lines). Next step:
+  `/gsd-execute-phase 47`. **Corrected 2026-11-21:** `--exclude` cannot implement the
+  owner's ruling. 47-01 measured this: the `node` project's own `exclude` replaces the CLI flag,
+  so the list held 277 files with the flag and 277 without. `test_command` is now the plain node
+  lane. Each plan now keeps the reachability guard green in its own commits, because the
+  pre-commit hook runs that guard on every commit. Two failures that depended on the date
+  were fixed on 2026-11-21, on the owner's instruction "fix what needs to be fixed":
+  `requirements-ledger`'s 8 stale promises were re-read and re-recorded (none ticked), and the
+  node-forge audit exemption was retired by a dependency fix. Phase 47's planning commits went in
+  without the hook's guards, because `node_modules` was absent. Their ledger defects are now
+  fixed: the `Pending` statuses, `total_phases`, and README's open count of 19.
 
 - **Phase 42 added 2026-09-02** — *Keys at Rest, Not in the Clear.* Filed after an owner
   question about whether this platform could host infrastructure for people under a hostile

@@ -508,7 +508,14 @@ export function resolveSpecifier(fromRelFile: string, specifier: string): string
   return barrelFileFor(clean)
 }
 
-const SKIP_DIRS: readonly string[] = ['node_modules', '.git', 'dist', 'coverage', '.vite']
+/**
+ * Build output and tool state, never source. `.wrangler` added 2026-11-22: `wrangler dev`, run by
+ * the Cloudflare specs, writes `packages/cloudflare/.wrangler/tmp/bundle-<id>/middleware-loader.entry.ts`
+ * while it runs (gitignored). A node lane that ran the reachability guard during one of those
+ * specs read them as two production modules with no importer, `42 … against a ceiling of 40`,
+ * and went red (47-GAPS-4-REPORT.md, A14 lane).
+ */
+const SKIP_DIRS: readonly string[] = ['node_modules', '.git', 'dist', 'coverage', '.vite', '.wrangler']
 
 /**
  * An absolute path made repo-relative, **case-insensitively**.

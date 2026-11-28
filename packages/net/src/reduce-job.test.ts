@@ -263,6 +263,54 @@ function insufficient(partitionIndex: number): ShardResult {
   }
 }
 
+/**
+ * One shard of a module that declared network reach, answered by one node and never
+ * compared (CAP-05). The shape is the one `submitJob` returns for it: `ending` names the
+ * class, the receipt is the named absence `noAgreementToAttest` writes, and the
+ * verification arm carries `answeredBy` rather than `agreeing`.
+ */
+function networkAttested(partitionIndex: number, output: CanonicalValue): ShardResult {
+  return {
+    partitionIndex,
+    inputCid: FIXED_CID,
+    degraded: false,
+    rejections: [],
+    attempted: ['w0'],
+    generations: 1,
+    ending: 'network-attested',
+    speculated: false,
+    judgedAt: null,
+    disagreed: false,
+    copies: [],
+    attestation: {
+      kind: 'holds-no-verified-attestation',
+      reason: 'this shard is network-attested rather than agreed, so there is no agreement to attest',
+      agreeing: 0,
+      verified: 0,
+    },
+    quorum: {
+      kind: 'not-attempted',
+      reason: 'a network-reaching job composes no quorum',
+    },
+    verification: {
+      status: 'network-attested',
+      resultCid: FIXED_CID,
+      output,
+      answeredBy: { nodeId: 'w0', attestation: 'signed-by-nobody' },
+      attempts: 1,
+      failures: [],
+      grossFuel: 0,
+      usefulFuel: 0,
+      grossExecMs: 0,
+      usefulExecMs: 0,
+      grossHostCalls: 0,
+      usefulHostCalls: 0,
+      grossPeakMemoryPages: 0,
+      usefulPeakMemoryPages: 0,
+    },
+  }
+}
+
 /** An output the fixture would have produced for `partitionIndex`. */
 function partitionOutput(partitionIndex: number): CanonicalValue {
   const p = new Uint8Array(4)
@@ -547,6 +595,44 @@ describe('reduceJob names what it could not do, rather than presenting a partial
     // `executeReduce` already handles this by returning `ok: false` with
     // `failed: [tree.rootId]`, which is true and tells the caller nothing about why.
     expect(result).toEqual({ ok: false, reason: 'no executor to combine on' })
+  })
+
+  // A reduce over network-attested partials would publish a verified aggregate of inputs
+  // nothing compared. The owner placed the lane that could raise such a partial in the next
+  // phase, so this one refuses it by name rather than skipping it as if it had not answered.
+  describe('CAP-05 - a network-attested partial is not reduced in this phase', () => {
+    it('refuses a network-attested shard by its class and its partition, naming the integrity lane', async () => {
+      const result = await reduceJob(jobWith([networkAttested(0, partitionOutput(0))]), opts())
+      expect(result.ok).toBe(false)
+      if (result.ok) return
+      expect(result.reason).toContain('network-attested')
+      expect(result.reason).toContain('shard 0')
+      expect(result.reason).toContain('integrity lane')
+      expect(result.reason).toContain('next phase')
+      // ASCII only: the reason reaches terminals and JSON lines that print it verbatim.
+      expect(result.reason).toMatch(/^[\x20-\x7e]+$/)
+    })
+
+    it('refuses it rather than skipping it, when the shard before it did not answer', async () => {
+      // A skip would leave `no agreed shard produced a partial`, which reports an answered
+      // shard as one that never answered.
+      const result = await reduceJob(
+        jobWith([insufficient(0), networkAttested(1, partitionOutput(1))]),
+        opts(),
+      )
+      expect(result.ok).toBe(false)
+      if (result.ok) return
+      expect(result.reason).toContain('network-attested')
+      expect(result.reason).toContain('shard 1')
+    })
+
+    // 47-GAPS A11, 2026-11-21: the case `still reports an insufficient shard 0 exactly as before`
+    // is deleted, because it proved nothing. The branch reads only `network-attested`, so no job
+    // without such a shard can turn red when the branch is removed; the case above is the one
+    // that can, and does. What the deleted case could carry is that the branch does not fire on
+    // other classes, and two existing cases carry that: with the branch planted to fire on
+    // `!== 'agreed'`, `refuses a job in which no shard agreed` and `names every partition it
+    // skipped` both went red.
   })
 })
 

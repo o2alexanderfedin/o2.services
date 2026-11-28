@@ -163,6 +163,10 @@ describe('NET-05 — exhaustion is reported by name', () => {
     // The template is built on the transport side, interpolating `response.status`.
     const transport = readFileSync(join(pkg, 'transport', 'reservation-store.js'), 'utf8')
     expect(transport).toContain(RESERVATION_FAILURE_PREFIX)
+    // 47-GAPS B29: the watcher counts a failure only on the line that logs it where it is
+    // thrown, with the message as the format string. If that line goes, every refusal goes
+    // unrecorded, so the throw site is pinned too.
+    expect(transport).toMatch(/const errMsg = `reservation failed with status [^`]*`;\s*this\.log\.error\(errMsg\);\s*throw new Error\(errMsg\);/)
 
     // The GRANT template, pinned in the same file and for the same reason. A reworded
     // grant line does not look like a broken watcher — it looks like a relay that never
@@ -203,6 +207,11 @@ describe('NET-05 — exhaustion is reported by name', () => {
     expect(classifyReservationFailure('reservation failed with status PERMISSION_DENIED')).toEqual({
       kind: 'refused',
       status: 'PERMISSION_DENIED',
+    })
+    // 47.2-GAPS G13 (1'), owner ruling 2026-11-27: a gated relay's door that ran out of time.
+    expect(classifyReservationFailure('reservation failed with status RESOURCE_LIMIT_EXCEEDED')).toEqual({
+      kind: 'undecided',
+      status: 'RESOURCE_LIMIT_EXCEEDED',
     })
     expect(classifyReservationFailure('reservation failed with status MALFORMED_MESSAGE')).toEqual({
       kind: 'protocol-error',

@@ -1,3 +1,10 @@
+---
+audit_acknowledged:
+  milestone: v2.1
+  at: 2026-11-27
+  status: unknown
+---
+
 # The first real traffic took the hosted tier down, and a spending alert would not have caught it
 
 **2026-09-03, ~18:19 UTC.** The owner ran the demo on three devices, found it working, and

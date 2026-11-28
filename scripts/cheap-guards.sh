@@ -79,13 +79,12 @@ packages/node/src/acceptance-traceability.node.test.ts
 packages/node/src/state-frontmatter.node.test.ts
 "
 
-# A worktree that was never installed into has no runner. Skip loudly rather than failing:
-# this repository's own workflow creates worktrees per agent, and a gate that blocks every
-# commit in a fresh one would be removed within a day.
+# No runner is a REFUSAL since 2026-11-21 (#65, 47-GAPS A16), and it was a skip before. The
+# hook refuses first and names `O2_SKIP_GUARDS=1`; this copy is what CI reaches, where a skip
+# would turn a broken install into a green guard step.
 if [ ! -x "$REPO_ROOT/node_modules/.bin/vitest" ]; then
-  echo "⏭️  no node_modules/.bin/vitest in $REPO_ROOT — skipping the cheap guards"
-  echo "   (run 'npm install' to enable them)"
-  exit 0
+  echo "❌ no node_modules/.bin/vitest in $REPO_ROOT — the cheap guards cannot run (run 'npm ci')" >&2
+  exit 1
 fi
 
 echo "🔍 cheap guards (vocabulary, purity, mutation-ledger, disclosure, ledgers, reachability, traceability, state)…"

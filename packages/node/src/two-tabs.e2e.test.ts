@@ -9,12 +9,12 @@ import type { Browser, BrowserContext, Page } from 'playwright'
 import { createServer } from 'vite'
 import type { ViteDevServer } from 'vite'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import { signName, toHex } from '@o2/core'
-import type { NameRecord } from '@o2/core'
+import { delegate, signName, toHex } from '@o2/core'
+import type { Delegation, NameRecord } from '@o2/core'
 import type { TabNameRecord } from '@o2/browser'
 import { KERNEL_RECORD, kernelBytes } from '@o2/demo'
 // Test-only relative import — see the note in packages/net/src/distributed.test.ts.
-import { MODULE_WRITES_PARTITION } from '../../core/src/executor/fixtures.ts'
+import { MODULE_FETCHES_ONCE, MODULE_WRITES_PARTITION } from '../../core/src/executor/fixtures.ts'
 import { fixtureViteCacheDir, launchFixtureBrowser } from './e2e-browser-launch.ts'
 import { signInHarnessTab } from './e2e-signin.ts'
 import { FabricNode } from './fabric-node.ts'
@@ -39,6 +39,8 @@ import { FabricNode } from './fabric-node.ts'
 
 const ROOT = fileURLToPath(new URL('../../..', import.meta.url))
 const PAGE = 'packages/browser/demo/index.html'
+/** The test-only page `capability-harness.ts` installs `window.o2capability` on. */
+const HARNESS_PAGE = 'packages/browser/harness/capability.html'
 
 interface Tab {
   readonly name: string
@@ -72,6 +74,8 @@ const unpinned = keypair(52)
 
 /** The fixture module's published name. Arbitrary, and shared by both records below. */
 const FIXTURE_NAME = 'o2-two-tabs-partition-fixture'
+/** The host `MODULE_FETCHES_ONCE` fetches, which the B9(a) cases declare. */
+const FETCHED_HOST = 'reach.o2.test'
 
 /**
  * A `NameRecord` in the shape that survives `page.evaluate`.
@@ -104,8 +108,11 @@ let baseUrl: string
 let workdir: string
 const tabs: Tab[] = []
 
-/** Open an isolated context, load the page, and start a node in it. */
-async function openTab(name: string): Promise<Tab> {
+/**
+ * Open an isolated context, load the page, and start a node in it, pinning `anchor` (the
+ * harness key unless a case says otherwise).
+ */
+async function openTab(name: string, anchor: string = harness.pub): Promise<Tab> {
   const context = await browser.newContext()
   const page = await context.newPage()
 
@@ -138,7 +145,7 @@ async function openTab(name: string): Promise<Tab> {
         trustAnchors: [anchor!],
       })
     },
-    [relayAddr, `o2-${name}`, harness.pub],
+    [relayAddr, `o2-${name}`, anchor],
   )
 
   const tab: Tab = { name, context, page, peerId }
@@ -183,7 +190,119 @@ beforeAll(async () => {
   browser = await launchFixtureBrowser(chromium)
 }, 180_000)
 
+/**
+ * 47-GAPS B7 - a tab that grants network reach, started through the capability harness.
+ *
+ * The demo's `TabApi.start` has no `reachGrants` field and must not grow one (47-18: the demo
+ * grants nothing), so this tab is the harness page's real `BrowserNode` instead, in its own
+ * context, wired as `network-reach-composition.browser.test.ts` wires a granting tab: verified
+ * artifacts (`anchor`), a certificate, and an operator chain naming this tab's node key, the
+ * module and `hosts`. A chain names the node key, so the tab starts once enrolled to learn it,
+ * stops, and starts again on the same identity with the chain. With `grant: false` the second
+ * start passes no `reachGrants`, which is the plant this file's A20 case is watched red with.
+ *
+ * **The target.** The tab's port is its page `fetch`; every https request in its context is
+ * routed here, recorded in `hits` and answered in-process, so nothing leaves the machine.
+ */
+interface GrantingTab {
+  readonly context: BrowserContext
+  readonly page: Page
+  readonly peerId: string
+  readonly hits: string[]
+}
+
+const reachOperator = keypair(56)
+
+async function openGrantingTab(options: {
+  readonly name: string
+  readonly relayAddr: string
+  readonly anchor: string
+  readonly moduleCid: string
+  readonly hosts: readonly string[]
+  readonly grant: boolean
+}): Promise<GrantingTab> {
+  const provider = await FabricNode.start({
+    relayAdmission: 'admits-any-peer',
+    startReporting: 'reports-its-own-start',
+    listen: ['/ip4/127.0.0.1/tcp/0/ws'],
+    trustAnchors: [],
+    issuesCertificates: 'issues-without-an-aggregate-budget',
+  })
+  granting.push(provider)
+  const providerAddr = provider.browserDialableAddrs[0]
+  if (providerAddr === undefined) throw new Error('the enrolment provider produced no browser-dialable address')
+  const context = await browser.newContext()
+  const hits: string[] = []
+  await context.route(
+    (url) => url.protocol === 'https:',
+    async (route) => {
+      hits.push(route.request().url())
+      // The page is on http://localhost and the target is another origin, so without this a
+      // granted fetch would end as a CORS failure after the route had already counted it.
+      await route.fulfill({ status: 200, contentType: 'text/plain', headers: { 'access-control-allow-origin': '*' }, body: 'reached' })
+    },
+  )
+  const page = await context.newPage()
+  page.on('pageerror', (error) => {
+    process.stderr.write(`[${options.name}] page error: ${error.message}\n`)
+  })
+  await page.goto(`${baseUrl}${HARNESS_PAGE}`)
+  await page.waitForFunction(() => typeof window.o2capability !== 'undefined', null, { timeout: 30_000 })
+  const base = {
+    relayAddrs: [options.relayAddr],
+    blockstoreName: `o2-${options.name}`,
+    trustAnchors: [options.anchor],
+    sovereignty: { ownerId: 'reach-harness', canExecuteSovereign: false },
+    enrollment: { userPrivateKey: [...new Uint8Array(32).fill(57)], providerAddr },
+    identityProtection: { kind: 'passphrase' as const, passphrase: 'two-tabs reach harness' },
+  }
+  const first = await page.evaluate(async (start) => {
+    const peerId = await window.o2capability.start({ ...start, whenSeedIsGone: 'mints-a-new-identity' })
+    const nodeKey = window.o2capability.certificate()?.nodeKey ?? null
+    await window.o2capability.stop()
+    return { peerId, nodeKey }
+  }, base)
+  if (first.nodeKey === null) throw new Error(`${options.name} holds no certificate after enrolling`)
+  const chains: readonly (readonly Delegation[])[] = [
+    [
+      delegate(reachOperator.priv, {
+        audience: first.nodeKey,
+        ownerId: reachOperator.pub,
+        abilities: ['reach'],
+        expiresAt: Date.now() + 600_000,
+        hosts: options.hosts,
+        subject: { moduleCid: options.moduleCid },
+      }),
+    ],
+  ]
+  const second = await page.evaluate(
+    async ([start, grants]) => {
+      const peerId = await window.o2capability.start({
+        ...start,
+        whenSeedIsGone: 'refuses-to-start-without-its-seed',
+        ...(grants === null ? {} : { reachGrants: grants }),
+      })
+      return { peerId, nodeKey: window.o2capability.certificate()?.nodeKey ?? null, offers: window.o2capability.offersNetworkReach() }
+    },
+    [base, options.grant ? { operatorKey: reachOperator.pub, chains } : null] as const,
+  )
+  // The same identity on both starts, or the chain names a key this tab no longer holds.
+  expect(second.peerId).toBe(first.peerId)
+  expect(second.nodeKey).toBe(first.nodeKey)
+  expect(second.offers).toBe(options.grant)
+  await provider.stop()
+  return { context, page, peerId: second.peerId, hits }
+}
+
+const granting: FabricNode[] = []
+const grantingTabs: GrantingTab[] = []
+
 afterAll(async () => {
+  for (const tab of grantingTabs) {
+    await tab.page.evaluate(async () => window.o2capability.stop()).catch(() => {})
+    await tab.context.close().catch(() => {})
+  }
+  for (const node of granting) await node.stop().catch(() => {})
   for (const tab of tabs) {
     await tab.page.evaluate(async () => window.o2.stop()).catch(() => {})
     await tab.context.close().catch(() => {})
@@ -502,4 +621,218 @@ describe('NET-02 — two tabs on one machine', () => {
     // can import the demo glue that passes it. Still local, still never transmitted.
     expect(panel).toContain('not counted: 1')
   }, 120_000)
+
+  /**
+   * 47-GAPS B7, the paired negative - the same declaring module, sent to tabs that hold no reach
+   * grants, is refused by name and nothing is fetched.
+   *
+   * Tabs A and B both pin `harness.pub`, so provenance accepts the record on each. Neither was
+   * given `reachGrants` (the demo's `TabApi.start` has no such field), so each refuses every
+   * shard as `reach-not-offered` with the reason `no-reach-grants`, read by the requestor as a
+   * capability mismatch. Phase 47 rules that refusal correct. The routes on both contexts count
+   * https requests.
+   *
+   * **Amended 2026-11-22 (plan 47-16, 47-GAPS B9(a)).** This case sent `MODULE_WRITES_PARTITION`,
+   * which never calls `fetch`, so its zero request count could not fail. It now sends
+   * `MODULE_FETCHES_ONCE`, which fetches `https://reach.o2.test/one`, and the case after it sends
+   * the same module to a granting tab and reads that request at the route. On A and B, which have
+   * no fetch service, the zero is still structural rather than a refusal that stopped a request:
+   * the named refusal carries this case, and the paired positive is what shows the module
+   * fetches and the route counts.
+   */
+  it('refuses a declaring module that fetches on tabs that hold no reach grants, by name, and fetches nothing', async () => {
+    const [a, b] = tabs as [Tab, Tab]
+    const hits: string[] = []
+    for (const tab of [a, b]) {
+      await tab.context.route(
+        (url) => url.protocol === 'https:',
+        async (route) => {
+          hits.push(route.request().url())
+          await route.fulfill({ status: 200, contentType: 'text/plain', headers: { 'access-control-allow-origin': '*' }, body: 'reached' })
+        },
+      )
+    }
+    const moduleCid = await a.page.evaluate(
+      async (bytes) => window.o2.putModule(bytes),
+      [...MODULE_FETCHES_ONCE],
+    )
+    const declaring = asTabRecord(
+      signName(harness.priv, {
+        name: FIXTURE_NAME,
+        cid: CID.parse(moduleCid),
+        version: 1,
+        expiresAt: Date.now() + 300_000,
+        wantsNetworkReach: true,
+        wantedHosts: [FETCHED_HOST],
+      }),
+    )
+    const report = await a.page.evaluate(
+      async ([cid, peer, signed]) =>
+        window.o2.runJob({
+          moduleCid: cid as string,
+          moduleRecord: signed as TabNameRecord,
+          peerIds: [peer as string],
+          shards: 4,
+          redundancy: 2,
+          includeSelf: true,
+        }),
+      [moduleCid, b.peerId, declaring] as const,
+    )
+    for (const tab of [a, b]) await tab.context.unrouteAll()
+    process.stderr.write(
+      `[B7-] complete=${String(report.complete)} statuses=${report.statuses.join(',')} ` +
+        `failures=${report.failures.map((f) => f.reason).join(' | ')}\n`,
+    )
+    expect(report.complete).toBe(false)
+    expect(report.statuses).not.toContain('network-attested')
+    expect(report.failures.length).toBeGreaterThan(0)
+    for (const failure of report.failures) {
+      expect(failure.reason).toContain('declares network reach, and this node does not offer it (no-reach-grants')
+      expect(failure.reason).toContain('capability mismatch')
+    }
+    expect(new Set(report.failures.map((f) => f.nodeId))).toEqual(new Set([a.peerId, b.peerId]))
+    expect(hits).toEqual([])
+  }, 240_000)
+
+  /**
+   * 47-GAPS B9(a), the paired positive: the same fetching module, sent from tab A to a granting
+   * tab, reaches the route. This is what makes the negative's zero a reading of this harness
+   * rather than of a module that never fetches: here the count is one or more.
+   */
+  it('runs the same fetching module on a granting tab, and the route counts its request', async () => {
+    const [a] = tabs as [Tab]
+    const moduleCid = await a.page.evaluate(
+      async (bytes) => window.o2.putModule(bytes),
+      [...MODULE_FETCHES_ONCE],
+    )
+    const f = await openGrantingTab({
+      name: 'f',
+      relayAddr,
+      anchor: harness.pub,
+      moduleCid,
+      hosts: [FETCHED_HOST],
+      grant: true,
+    })
+    grantingTabs.push(f)
+    const aAddrs = await a.page.evaluate(async () => window.o2.waitForWebrtcAddr(60_000))
+    expect(await f.page.evaluate(async (address) => window.o2capability.dial(address), aAddrs[0] as string)).toBe(a.peerId)
+    const declaring = asTabRecord(
+      signName(harness.priv, {
+        name: FIXTURE_NAME,
+        cid: CID.parse(moduleCid),
+        version: 1,
+        expiresAt: Date.now() + 300_000,
+        wantsNetworkReach: true,
+        wantedHosts: [FETCHED_HOST],
+      }),
+    )
+    const report = await a.page.evaluate(
+      async ([cid, peer, signed]) =>
+        window.o2.runJob({
+          moduleCid: cid as string,
+          moduleRecord: signed as TabNameRecord,
+          peerIds: [peer as string],
+          shards: 1,
+          redundancy: 1,
+          includeSelf: false,
+        }),
+      [moduleCid, f.peerId, declaring] as const,
+    )
+    const fLog = await f.page.evaluate(() => window.o2capability.reachLog())
+    process.stderr.write(
+      `[B9a+] complete=${String(report.complete)} statuses=${report.statuses.join(',')} hits=${f.hits.join(',')}\n` +
+        `[B9a+] reach log ${fLog.join(' | ')}\n`,
+    )
+    expect(f.hits.length, fLog.join(' | ')).toBeGreaterThan(0)
+    expect(f.hits).toContain(`https://${FETCHED_HOST}/one`)
+    expect(fLog.some((line) => line.startsWith(`reach granted module=${moduleCid}`))).toBe(true)
+    expect(report.statuses).toEqual(['network-attested'])
+  }, 240_000)
+
+  /**
+   * 47-GAPS A20 — a declaring module through `runJob`, read off the report.
+   *
+   * The record declares network reach, so `submitJob` runs each shard on one executor and the
+   * shard comes back `network-attested`: one answer, never compared. Tab C pins a key that
+   * signed nothing here, so every shard placed on C is refused there by provenance. Tab A holds
+   * no reach grants, so every shard placed on A is refused there by name (the case above). Tab
+   * G is the granting tab: harness-started, pinned to `harness.pub`, enrolled, with an operator
+   * chain naming its node key, this module and `api.example.org` (47-GAPS B7). Every shard is
+   * placed again until G answers, which `DEFAULT_MAX_GENERATIONS` (3) allows across three
+   * nodes. Each such shard's `network-attested` result therefore carries the earlier refusals in
+   * its `failures`. `report.failures` must not report them: the shard answered. That is the line
+   * in `main.ts` this case exists to hold, and the plant that drops its `network-attested` arm
+   * turns it red. **Corrected 2026-11-22 (B7):** this read "placed again on tab A, which
+   * answers"; since 47-13 a tab with no grant refuses a declaring module, so G answers instead.
+   */
+  it('reports a declaring module\'s shards as network-attested, and an earlier refusal nowhere as a failure', async () => {
+    const [a] = tabs as [Tab]
+    const c = await openTab('c', unpinned.pub)
+    const cAddrs = await c.page.evaluate(async () => window.o2.waitForWebrtcAddr(60_000))
+    expect(await a.page.evaluate(async (address) => window.o2.dial(address), cAddrs[0] as string)).toBe(c.peerId)
+
+    const moduleCid = await a.page.evaluate(
+      async (bytes) => window.o2.putModule(bytes),
+      [...MODULE_WRITES_PARTITION],
+    )
+    const g = await openGrantingTab({
+      name: 'g',
+      relayAddr,
+      anchor: harness.pub,
+      moduleCid,
+      hosts: ['api.example.org'],
+      grant: true,
+    })
+    grantingTabs.push(g)
+    const aAddrs = await a.page.evaluate(async () => window.o2.waitForWebrtcAddr(60_000))
+    expect(await g.page.evaluate(async (address) => window.o2capability.dial(address), aAddrs[0] as string)).toBe(a.peerId)
+    const declaring = asTabRecord(
+      signName(harness.priv, {
+        name: FIXTURE_NAME,
+        cid: CID.parse(moduleCid),
+        version: 1,
+        expiresAt: Date.now() + 300_000,
+        wantsNetworkReach: true,
+        wantedHosts: ['api.example.org'],
+      }),
+    )
+
+    const report = await a.page.evaluate(
+      async ([cid, peer, signed]) =>
+        window.o2.runJob({
+          moduleCid: cid as string,
+          moduleRecord: signed as TabNameRecord,
+          peerIds: [...(peer as readonly string[])],
+          shards: 4,
+          redundancy: 2,
+          includeSelf: true,
+        }),
+      [moduleCid, [c.peerId, g.peerId], declaring] as const,
+    )
+
+    process.stderr.write(
+      `[A20] complete=${String(report.complete)} statuses=${report.statuses.join(',')} ` +
+        `failures=${String(report.failures.length)} partitions=${report.partitions.join(',')}\n` +
+        `[A20] failure reasons ${[...new Set(report.failures.map((f) => f.reason))].join(' | ')}\n`,
+    )
+    expect(report.complete).toBe(true)
+    expect(report.statuses).toEqual(['network-attested', 'network-attested', 'network-attested', 'network-attested'])
+    // Never reported as agreed ...
+    expect(report.partitions).toEqual([-1, -1, -1, -1])
+    expect(report.replicas).toEqual([0, 0, 0, 0])
+    expect(report.agreeing).toEqual([[], [], [], []])
+    // ... and never as a failure, although C refused every shard it was offered.
+    expect(report.failures).toEqual([])
+    // That C was offered a shard at all, so the line above is not vacuous: frames left tab A for
+    // C inside the job's egress window. C fetches nothing before its provenance check refuses,
+    // so a frame to C is a dispatch to C.
+    const sentTo = [...new Set(report.egress.entries.map((entry) => entry.to))]
+    process.stderr.write(`[A20] egress destinations ${sentTo.join(',')}\n`)
+    expect(sentTo, 'no frame left tab A for tab C, so no shard was offered to the refusing tab').toContain(c.peerId)
+    // 47-GAPS B7: G is the tab that answered, and it answered because it granted.
+    const gLog = await g.page.evaluate(() => window.o2capability.reachLog())
+    expect(gLog.some((line) => line.startsWith(`reach granted module=${moduleCid}`)), gLog.join(' | ')).toBe(true)
+    // Neither module here calls `fetch`, so this is 0 by construction; it is recorded, not proved.
+    expect(g.hits).toEqual([])
+  }, 240_000)
 })

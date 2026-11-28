@@ -93,11 +93,14 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { Readable, Writable } from 'node:stream'
 import { fileURLToPath } from 'node:url'
+import type { KadDHT } from '@libp2p/kad-dht'
+import { multiaddr } from '@multiformats/multiaddr'
 import type { NodeCertificate } from '@o2/core'
 import { SEED_BYTES } from '@o2/libp2p'
 import { encodeRequest, parseResponse } from '@o2/net'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { FabricNode } from './fabric-node.ts'
+import { stopChild as stopSpawned } from './child-teardown.ts'
 
 const AGENT = fileURLToPath(new URL('./bin/agent.ts', import.meta.url))
 
@@ -130,6 +133,13 @@ const RESERVATION_BUDGET_MS = 60_000
  * run and on the same relay, so this window is known to be longer than a grant takes here.
  */
 const ABSENCE_WINDOW_MS = 5_000
+
+/**
+ * 47-GAPS B24 — the bound on clause 3's explicit DHT lookup. A ceiling, not a wait: the lookup
+ * ends when the query has asked every peer it was named (seven processes, on loopback), and
+ * this only keeps a lookup that never ends from holding the case to `PROCESS_TEST_TIMEOUT`.
+ */
+const DHT_LOOKUP_BUDGET_MS = 30_000
 
 type AgentProcess = ChildProcessByStdio<Writable, Readable, Readable>
 
@@ -283,17 +293,7 @@ async function spawnAgentOnce(name: string, extraArgs: readonly string[]): Promi
 /** SIGTERM, then wait for the process to actually be gone. */
 async function stopAgent(agent: Agent): Promise<void> {
   if (agent.child.exitCode !== null || agent.child.signalCode !== null) return
-  await new Promise<void>((resolve) => {
-    const timer = setTimeout(() => {
-      agent.child.kill('SIGKILL')
-      resolve()
-    }, 10_000)
-    agent.child.on('exit', () => {
-      clearTimeout(timer)
-      resolve()
-    })
-    agent.child.kill('SIGTERM')
-  })
+  await stopSpawned(agent.child)
 }
 
 /**
@@ -452,10 +452,26 @@ async function standUp(): Promise<Fixture> {
   const relay = await spawnAgent('relay', ['--port', '0', '--admit-issuer', issuer])
   const relayAddr = directAddrOf(relay)
 
+  // **`--trusted-issuer` on every joiner, added 2026-11-23 for 47-GAPS B24, identically on all
+  // three so their argv still differs only in the provider.** The fabric DHT now holds and
+  // names only peers a node can check a certificate for, and a node that pins no issuer
+  // checks nothing, so its DHT is open as before. Measured with the joiners pinning nothing:
+  // the gated relay named the enrolled member (it is certified), the stranger asked the
+  // member, the open member put the stranger in its routing table, and the reader was handed
+  // the stranger by the member and dialled it. So clause 3's *unfindable* holds in a fabric
+  // whose members pin the issuer, and not in one whose members pin nothing; the second is a
+  // stated limit of the ruling, recorded in B24.
+  //
+  // `--trusted-issuer` and not `--admit-issuer`, which `closed-fabric-agents` passes: the
+  // stand-up case asserts every joiner is on the open *admission* posture, so that no absence
+  // below is a second door refusing on the joiner's side. `--trusted-issuer` pins whose
+  // certificates a joiner believes, which is what the DHT gate reads, and opens no door.
   const joinFabric = async (name: string, fill: number, under: Agent | null): Promise<Agent> =>
     spawnAgent(name, [
       '--port',
       '0',
+      '--trusted-issuer',
+      issuer,
       '--relay-addr',
       relayAddr,
       ...(under === null
@@ -852,6 +868,49 @@ describe('criterion 8 — the three clauses, across real processes, in three arm
       async () => ({ relayHolds: await advertisedBy(reader, relay.peerId).catch(String), memberRelays: member.relays }),
     )
 
+    // ## 47-GAPS B24 — the reader's own DHT lookup runs to completion FIRST
+    //
+    // Until 2026-11-23 this case read the reader's connections about 127 ms after `standUp`,
+    // which is before the reader's kad-dht self-query (`QUERY_SELF_INITIAL_INTERVAL`, 1 s)
+    // has run. Read later — an 8 s wait, or a whole lane — it was red: every responder named
+    // the unadmitted arm with its direct address and the reader's query dialled it. So the
+    // case was green by timing. The same walk is now run here, explicitly and to completion,
+    // so the reading comes after the DHT has done everything it would do, whatever the host.
+    // A lookup for the reader's own id is the self-query's key (`query-self.ts`). The query
+    // dials every peer a reply names, so a responder that names the stranger reddens the
+    // outbound assertion below, and `namedBy` says which responder it was.
+    //
+    // **Repeated until the gated relay names the enrolled arm**, which is the presence half:
+    // without it, an empty `namedBy` is also what a DHT that names nobody looks like, and the
+    // first run of the gate was exactly that (the relay refused the member at connect time,
+    // before it held a certificate, and never asked again). The member is named once the
+    // relay's gate has re-asked it, within `DEFAULT_VERDICT_RETRY_FLOOR_MS`.
+    const dht = (reader.libp2p.services as { readonly dht: KadDHT }).dht
+    const namedBy = new Set<string>()
+    const relayNamed = new Set<string>()
+    let lookups = 0
+    await until(
+      async () => {
+        lookups += 1
+        for await (const event of dht.getClosestPeers(reader.libp2p.peerId.toMultihash().bytes, {
+          signal: AbortSignal.timeout(DHT_LOOKUP_BUDGET_MS),
+        })) {
+          if (event.name !== 'PEER_RESPONSE') continue
+          const named = event.closer.map((peer) => peer.id.toString())
+          if (named.includes(stranger.peerId)) namedBy.add(event.from.toString())
+          if (event.from.toString() === relay.peerId) for (const id of named) relayNamed.add(id)
+        }
+        return relayNamed.has(member.peerId)
+      },
+      RESERVATION_BUDGET_MS,
+      'the gated relay to name the enrolled arm in a DHT reply',
+      () => ({ lookups, relayNamed: [...relayNamed], namedBy: [...namedBy] }),
+    )
+    expect(
+      [...namedBy],
+      `DHT responders named the unadmitted arm in their replies (relay ${relay.peerId}, member ${member.peerId})`,
+    ).toStrictEqual([])
+
     // Everything the reader knows about anybody, derived from the one answer it was given.
     // This is `findReservedPeers`' own construction with the Node tier's transport in place
     // of `/webrtc`: a reservation is held *on* the relay, so the route to its holder goes
@@ -869,8 +928,22 @@ describe('criterion 8 — the three clauses, across real processes, in three arm
 
     // The enrolled arm is reached over the route discovery produced, which is what makes the
     // empty list above an absence of *address* rather than an absence of *mechanism*.
-    const dialled = await reader.dial(toMember[0] as string)
-    expect(dialled).toBe(member.peerId)
+    //
+    // **47-GAPS B24, owner ruling 2026-11-23: the connection must BE the circuit.** This read
+    // `reader.dial(<circuit>)` and checked the peer id, and in a lane run that dial reused a
+    // direct connection the reader's DHT lookup had already opened to the member, so the
+    // presence half passed without using the advertised route. The lookup above still opens
+    // that direct connection (the member is certified, so the relay names it), so the dial is
+    // forced to open a new connection on the circuit address, and that connection is read.
+    const dialled = await reader.libp2p.dial(multiaddr(toMember[0] as string), { force: true })
+    expect(dialled.remotePeer.toString()).toBe(member.peerId)
+    expect(dialled.remoteAddr.toString()).toContain('/p2p-circuit')
+    expect(
+      reader.libp2p
+        .getConnections()
+        .filter((connection) => connection.remotePeer.toString() === member.peerId)
+        .some((connection) => connection.remoteAddr.toString().includes('/p2p-circuit')),
+    ).toBe(true)
     expect(reader.transport.peers).toContain(member.peerId)
 
     // And the unadmitted arm was never dialled, because there was nothing to dial.

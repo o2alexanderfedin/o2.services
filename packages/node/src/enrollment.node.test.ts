@@ -15,6 +15,7 @@ import type { EnrolOutcome } from '@o2/net'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { FabricNode } from './fabric-node.ts'
 import { FsBlockstore } from './fs-blockstore.ts'
+import { stopChild as stopSpawned } from './child-teardown.ts'
 
 /**
  * AUTH-01 and AUTH-04, measured across real operating-system processes.
@@ -209,17 +210,7 @@ async function spawnAgent(name: string, extraArgs: readonly string[] = []): Prom
 /** SIGTERM, then wait for the process to actually be gone. */
 async function stopAgent(agent: Agent): Promise<void> {
   if (agent.child.exitCode !== null || agent.child.signalCode !== null) return
-  await new Promise<void>((resolve) => {
-    const timer = setTimeout(() => {
-      agent.child.kill('SIGKILL')
-      resolve()
-    }, 10_000)
-    agent.child.on('exit', () => {
-      clearTimeout(timer)
-      resolve()
-    })
-    agent.child.kill('SIGTERM')
-  })
+  await stopSpawned(agent.child)
 }
 
 /** Stop one agent out of turn, so `afterEach` does not wait on it a second time. */

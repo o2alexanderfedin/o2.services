@@ -17,6 +17,7 @@ Out-of-scope discoveries logged during execution. Nothing here was fixed.
 - **`packages/core/src/job/submit.ts`'s `placeAgain` docblock cites the deleted
   `coordinator.ts`.** Already recorded in `23-CONTEXT.md`'s deferred list; restated here
   because it was still present in the tree read on 2026-08-05.
+  status: acknowledged
 
 ## 2026-08-05, during 23-01 — four live `tsc` errors this plan caused and may not fix
 
@@ -51,6 +52,7 @@ leg: 'public',
   node`, so no node-tier suite reports it; only a whole-tree `tsc` does.
 
 Neither file was edited and neither figure was changed.
+  status: acknowledged
 
 ## 2026-08-05, during 23-03 — the driver does not exit after a rung that threw
 

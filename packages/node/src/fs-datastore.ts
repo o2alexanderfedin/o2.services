@@ -46,6 +46,7 @@ import { base32 } from 'multiformats/bases/base32'
  */
 export class FsDatastore extends BaseDatastore {
   readonly #dir: string
+  #closed = false
 
   constructor(dir: string) {
     super()
@@ -53,12 +54,42 @@ export class FsDatastore extends BaseDatastore {
     mkdirSync(dir, { recursive: true })
   }
 
+  /**
+   * Refuse every later write — 47-GAPS A14, `sovereign-at-rest`'s `ENOTEMPTY`.
+   *
+   * **A stopped libp2p still writes here, and that was measured, not supposed.** libp2p's
+   * address manager debounces its own peer record by 1000 ms (`_updatePeerStoreAddresses`,
+   * `debounce(…, 1000)` in `libp2p/dist/src/address-manager/index.js`), and a transport closing
+   * during `stop()` schedules one. `stop()` does not cancel it. So about a second after a node
+   * stopped, `/peers/<self>` was rewritten: measured on 2026-11-21 in every case of
+   * `sovereign-at-rest.node.test.ts`, after `rm` had begun. A teardown whose `rm` listed the
+   * directory before that write and removed it after got `ENOTEMPTY`; and the restart case's
+   * first node wrote into the directory the second node was by then running on.
+   *
+   * `FabricNode.stop()` closes the store it created, after `libp2p.stop()`. A write after that
+   * is refused by name, as a rejected promise rather than a synchronous throw for `get`'s
+   * reason below; the address manager catches it and logs it. Reads stay open. A store a
+   * caller supplied is the caller's to close.
+   */
+  close(): void {
+    this.#closed = true
+  }
+
+  #refuseWrite(what: string, key: Key): Promise<never> {
+    return Promise.reject(
+      Object.assign(new Error(`FsDatastore at ${this.#dir} is closed: ${what} ${key.toString()} refused`), {
+        name: 'DatastoreClosedError',
+      }),
+    )
+  }
+
   /** A key as a file name. See the class doc for why base32 and not something shorter. */
   #pathFor(key: Key): string {
     return join(this.#dir, base32.encode(new TextEncoder().encode(key.toString())))
   }
 
-  override put(key: Key, val: Uint8Array): Key {
+  override put(key: Key, val: Uint8Array): Key | Promise<Key> {
+    if (this.#closed) return this.#refuseWrite('put', key)
     const target = this.#pathFor(key)
     // A temp name in the SAME directory: `rename` is only atomic within a filesystem, and
     // a system temp dir is frequently a different one.
@@ -106,7 +137,8 @@ export class FsDatastore extends BaseDatastore {
     }
   }
 
-  override delete(key: Key): void {
+  override delete(key: Key): void | Promise<void> {
+    if (this.#closed) return this.#refuseWrite('delete', key)
     rmSync(this.#pathFor(key), { force: true })
   }
 

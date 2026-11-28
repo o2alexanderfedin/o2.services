@@ -46,7 +46,7 @@ import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { MUTATIONS } from './mutation-ledger.ts'
+import { MUTATIONS, lanesOf } from './mutation-ledger.ts'
 import type { Mutation } from './mutation-ledger.ts'
 
 const ROOT = fileURLToPath(new URL('../../..', import.meta.url))
@@ -132,7 +132,7 @@ function runOne(entry: Mutation): Verdict {
   try {
     OUTSTANDING.set(abs, originalBytes)
     writeFileSync(abs, parts.join(entry.replace))
-    const run = spawnSync('npx', ['vitest', 'run', '--project', entry.project ?? 'node', ...entry.caughtBy], {
+    const run = spawnSync('npx', ['vitest', 'run', ...lanesOf(entry).flatMap((lane) => ['--project', lane]), ...entry.caughtBy], {
       cwd: ROOT,
       encoding: 'utf8',
       maxBuffer: 128 * 1024 * 1024,

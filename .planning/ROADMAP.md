@@ -2543,7 +2543,7 @@ The busy window moved the relay LESS than the idle one. Thirty-eight rounds of w
 **Success Criteria** (what must be TRUE):
   1. Six stages are instrumented and reporting live — page load → consent → WSS to bootstrap → ICE gathering → connection classified → first task executed — with each stage's count readable while the fabric is running, **before recruitment begins in Phase 39**. Standing the funnel up after the first invite means the milestone's headline number was never taken
   2. Each stage's drop-off is attributable: a synthetic client made to fail at exactly one stage moves exactly that stage's count and no other. A funnel where one failure moves two counters cannot tell anyone where a cohort was lost
-  3. The schema answers exactly three questions and is frozen before the first invite — the scaling curve, the WebRTC failure rate by country and network class, and diurnal churn. A field that answers none of the three is not collected, and adding a field after recruitment begins breaks the freeze rather than improving the dataset
+  3. The schema answers exactly three questions and is frozen before the first invite — the scaling curve, the WebRTC failure rate by country and network class, and diurnal churn. A field that answers none of the three is not collected, and adding a field after recruitment begins breaks the freeze rather than improving the dataset *(AMENDED 2026-11-23, 47-GAPS B23: a fourth question, `hosted-runtime-mix`, was added by owner ruling before any invite was sent; digest `9a4ce5787b8c6e66`)*
   4. Telemetry is aggregate-only and raw IP is discarded at collection: a dump of everything stored contains no IP address and no cross-session identifier, checked against the store rather than against the collector's intent
   5. **No published figure derived from this instrumentation is merged with or backfilled from a proxy.** The bounds available today are proxies and are labelled as proxies wherever quoted — 10–20% relay-required industry guidance, and 70%±7.1% DCUtR hole-punch success with ~30% relay fallback and 11% symmetric NAT from a *different* protocol (arXiv:2510.27500). No published figure exists for what fraction of a general audience cannot participate; this milestone is how the real number gets taken
 **Plans**: `.planning/phases/phase-37-the-six-stage-funnel-and-a-frozen-telemetry-schema/37-01-PLAN.md` — 8 tasks, executed 2026-09-02, summary and runbook beside it
@@ -3060,3 +3060,152 @@ Plans:
 - [x] `46-VERIFICATION.md` — 6/6, plus the literal-pinned case that closed criterion 1's circular comparison
 
 **Why 04 runs alone rather than beside 05, decided by the plan checker on 2026-09-23 before a line was written.** Disjoint `files_modified` is not what protects a concurrent *read*. 46-04 plants `protocol.ts` and `network-reach-guard.ts` and holds each plant live for its run-and-observe window; 46-05 dispatches a task over real RPC through both of those files. Side by side, 46-05's refusal case would have observed `ok: true` and blamed its own wiring for a neighbour's deliberate defect. That is the hazard this repository already paid 111 executions for — *an observation taken while another agent holds a plant is not a measurement of the tree*.
+
+### Phase 47: Who May Grant Network Reach, and What Its Results Can Prove
+
+**Goal:** Decide and build the three things Phase 46 recorded as unfixed. (1) **Who may sign a
+network-reach declaration**, and whether a signer can be trusted to declare honestly. (2) **The
+grant's scope** once grants exist: which hosts, and for how long. (3) **The integrity lane** for a
+handler that reaches the network: two honest nodes calling one endpoint get different answers, so
+N-version comparison of `canonicalCid` cannot apply, and this phase must state what is verified
+instead. Phase 46 calls this "a decision, not a detail", so it starts with `/gsd-discuss-phase 47`.
+
+**Binding constraint carried from Phase 46 (owner ruling 2026-09-17).** When a refusal consults
+what the node itself holds or is cleared for, it splits by audience. The requestor learns that it
+was refused, and the data owner learns why. Otherwise a refusal becomes an oracle for what a node
+holds.
+
+**Related open issues (candidates, not yet in scope):** o2 #60 (app endpoint) and #61
+(host-runtime interface), both filed 2026-11-19 for the first outside app. **In scope by owner
+choice 2026-11-20** as APP-01 and APP-02. Decisions are in `47-CONTEXT.md`.
+
+**Requirements**: `CAP-02`, `CAP-03`, `CAP-04`, `CAP-05`, `APP-01`, `APP-02` (new).
+
+**Success Criteria** (what must be TRUE):
+  1. A public task whose verified module declares network reach, run on a node whose operator
+     signed a `reach` delegation covering that module, reaches a declared and granted HTTPS host,
+     and the request appears in the egress manifest. **Positive control:** without this, every
+     refusal below could be a fixture that refuses everything.
+  2. Each of these is refused by name before any request leaves the node, and the requestor's
+     text never shows the operator's delegation or host policy:
+     - no delegation;
+     - an expired delegation;
+     - a host outside the declared hosts intersected with the granted hosts;
+     - a URL that is not HTTPS;
+     - a task with no label;
+     - a sovereign task (still refused whole, per CAP-01);
+     - a node that runs unsigned modules.
+  3. The declared host list is inside the signature. Changing it makes verification fail. A record
+     without it verifies byte-identically to a signature literal from before the field existed.
+     The wire round trip re-verifies through `SignedNameResolver.accept`.
+  4. The same fetch service serves a WASM guest (host import) and an APP-02 runtime message, under
+     one grant check and one egress tap. A node that cannot supply the guest's waiting mechanism
+     does not advertise network reach and refuses such a task by name.
+  5. A network-reaching result runs on one executor at a time and is never compared. It carries
+     the `network-attested` status and its attempt count, and is never reported as `agreed`.
+     Re-placement after silence or failure is allowed and recorded (at-least-once, owner choice
+     2026-11-20).
+  6. o2 #60's acceptance criteria and o2 #61's (rule 2 replaced by CAP-04) pass as written,
+     including their plants.
+  7. Each new guard has a mutation-ledger entry whose signature was read off a real planted run.
+     Each plant is restored by surgical inverse and verified with `cmp`.
+**Depends on:** Phase 46
+**Plans:** 25/25 plans executed in 11 waves
+
+Plans:
+- [x] `47-01-PLAN.md` — install, the per-plan worktree decision, and the hermetic HTTPS harness with its decision rule (wave 1)
+- [x] `47-02-PLAN.md` — CAP-03: `NameRecord.wantedHosts` inside the signature, three codecs, wildcard canonical form, a 120550c1 literal (wave 2)
+- [x] `47-03-PLAN.md` — APP-01: `openAppEndpoint` on both factories, shared per-peer limits, `EgressGuard.tap`, `PeerVerifier.admitsInbound`, `/o2/` refused; its barrel exports registered in the commit that adds them (wave 2)
+- [x] `47-04-PLAN.md` — CAP-05: the `network-attested` arm, one executor at a time, at-least-once with attempts counted, never compared (wave 2)
+- [x] `47-05-PLAN.md` — CAP-04: native guest fetch by trap-and-replay, decided from host state; native replay cost measured (wave 2)
+- [x] `47-06-PLAN.md` — APP-02: the no-StackBlitz guard over sources and manifests (wave 2)
+- [x] `47-07-PLAN.md` — CAP-02: the `reach` ability with signed `hosts`/`subject` on `Delegation`, a 120550c1 literal, both wire halves (wave 3)
+- [x] `47-08-PLAN.md` — APP-01: the browser-tier criteria and two tabs on `/spic/rpc/1.0.0` over direct WebRTC (wave 3)
+- [x] `47-09-PLAN.md` — CAP-05: every `status === 'agreed'` consumer reviewed; reduce refuses a network-attested partial (wave 3)
+- [x] `47-10-PLAN.md` — CAP-04: replay on the compute thread, deadline once per task, compile once (wave 3)
+- [x] `47-11-PLAN.md` — CAP-04: WASI guests on the same `o2` fetch namespace; its barrel exports registered in the commit that adds them (wave 3)
+- [x] `47-12-PLAN.md` — CAP-04: the one fetch service, every refusal before egress, audience split; built only where reach can be offered (wave 3)
+- [x] `47-13-PLAN.md` — CAP-02: the grant inside provenance on both tiers, and success criterion 1 at a real FabricNode (wave 4)
+- [x] `47-14-PLAN.md` — APP-02: the versioned host-runtime protocol and the host, proved at real FabricNodes; its barrel exports registered in the commit that adds them (wave 4)
+- [x] `47-15-PLAN.md` — CAP-04: one replay's cost on a Javy guest, behind a human checkpoint for the binary (wave 4)
+- [x] `47-16-PLAN.md` — success criterion 2's refusal matrix at real nodes on both tiers (wave 5)
+- [x] `47-17-PLAN.md` — CAP-04: `network-reach` advertised exactly when a fetch service exists (wave 5)
+- [x] `47-18-PLAN.md` — `requiredFeaturesFor` at all three discovery callers; `--reach-grants <path>` (wave 6)
+- [x] `47-19-PLAN.md` — APP-02 fetch through the same service; success criterion 4's two callers, one manifest (wave 6)
+- [x] `47-20-PLAN.md` — ledger NR3-NR9, alone (wave 8)
+- [x] `47-21-PLAN.md` — ledger NF1-NF5, NA1 and the `complete:` re-observation, alone (wave 9)
+- [x] `47-22-PLAN.md` — ledger AE1-AE5, HR1, STB1 incl. the plants #60 and #61 name, alone (wave 10)
+- [x] `47-23-PLAN.md` — the phase gate: three lanes separately, counts, criteria-to-test map (wave 11)
+- [x] `47-24-PLAN.md` — APP-02: the reference Worker against a real BrowserNode and over real tabs (#61 criterion 1), split from 47-14 (wave 5)
+- [x] `47-25-PLAN.md` — the final audit of the reachability registers: SUMMARY lists, ceiling slack and row prose; only removes stale rows and lowers slack ceilings, alone (wave 7)
+- [x] `47-VERIFICATION.md` — 6/7 at first pass (human_needed), re-verified 2026-11-23 after the 47-REVIEW fixes (CR-01, WR-01..05) and the closure pass: 147 of 147 Phase 47 ledger entries caught, node/agents/browser/e2e green at `e19e9f77`. Open for the owner: B2, B23; B3, B6, B21, B22 rest on orchestrator rulings
+
+**Cross-cutting constraints:** <!-- gsd:generated -->
+- Every plant was restored by surgical inverse and verified with cmp; the commit touches only mutation-ledger.ts
+
+### Phase 47.1: Length-prefixed framing with our own size bound, then the libp2p family at latest (INSERTED)
+
+**Goal:** A node's message bound is this project's own, on every transport and every libp2p
+version. Then the libp2p family moves to latest, with that bound measured, not feared. Inserted
+2026-11-21 by owner ruling, to run **before Phase 47 resumes at 47-11**: Phase 47's remaining
+plans then build on the new framing and the current family, and nothing is redone afterwards.
+**Requirements**: NET-16, NET-17
+**Depends on:** Phase 47 plans 47-01..47-10 (executed); Phase 47 resumes after this phase
+**Success Criteria** (what must be TRUE):
+  1. A message whose declared length exceeds `MAX_INBOUND_MESSAGE_BYTES` is refused by name
+     before its body is read. A watched plant shows the refusal comes from this project's reader,
+     not from the transport.
+  2. A stream cut before its declared length is refused as truncated, on a direct connection and
+     on a relayed one that hits the Circuit Relay data cut. The 63 KiB and 64 KiB relayed readings
+     that used to arrive as "complete" now arrive as named truncations.
+  3. The new framing ships under a new protocol version. A node offers the old and new versions,
+     and an old-only peer still interoperates until retirement. No hosted node is redeployed by
+     this phase; that stays a separately triggered gate.
+  4. The libp2p family is at latest, `@libp2p/crypto` 5.2.0 included, and `npm ls` shows one copy
+     of `@libp2p/interface`. `tsc` exits 0.
+  5. `transport-bounds.node.test.ts` is green on a quiet host across repeated runs, with the
+     8 MiB + 1 probe refused by name. The node, browser and e2e lanes are green, each run
+     separately and read directly.
+  6. The 2026-08-31 debug note is closed with its readings, and #64 is closed.
+**Plans:** 5 plans (complete 2026-11-21)
+
+Plans:
+- [x] `47.1-01-PLAN.md` — `/o2/rpc/2.0.0` length-prefixed framing on the current family, both ids offered (wave 1)
+- [x] `47.1-02-PLAN.md` — refusal before the body, the truncation shapes, old-only interop, the app endpoint new-only (wave 2)
+- [x] `47.1-03-PLAN.md` — the five `lpStream` traps and trailing bytes, each with a watched plant; G1 closed (wave 3)
+- [x] `47.1-04-PLAN.md` — the libp2p family at latest in one bump, the quiet-host gate 5/5 (wave 4)
+- [x] `47.1-05-PLAN.md` — debug note and #64 closed, #66 opened for old-id retirement, NET-16/NET-17 ticked (wave 5)
+
+### Phase 47.2: v2.1 tech-debt closure (INSERTED)
+
+**Goal:** Close the tech debt `.planning/v2.1-MILESTONE-AUDIT.md` (`86f270bb`) recorded, before
+the milestone is completed. Inserted 2026-11-25 by owner instruction: *"and fix the debt"*. Each
+item is fixed and proven with a plant watched red, or it is measured and stays a stated limit with
+the measurement recorded. No item closes by widening what counts as passing.
+**Requirements**: none new. This phase pays debt against CAP-02, APP-02, NET-16 and NET-17; it adds no requirement.
+**Depends on:** Phases 46, 47 and 47.1 (all verified)
+**Success Criteria** (what must be TRUE):
+1. **B23:** a spec drives the demo's `FunnelReporter.hostedRuntime` call (`packages/browser/demo/main.ts`), and a plant on that line turns it red.
+2. **B37:** `ExecutionOutcome` carries a typed failure kind that a classifier reads in place of the reason string. The field is additive, old peers still decode, and it enters no signed or CID'd bytes. `net/remoteDispatch` files `worker did not start` and `queued past deadline` as non-blaming, from the kind. Plants are watched red.
+3. **Unused exports:** each export the audit names either gains a consumer or is no longer exported. The reachability census and the ledger stay green.
+4. **coturn:** a repo script builds coturn into a local, git-ignored prefix with no system install and no sudo, and the e2e TURN specs find it without PATH edits by hand.
+5. **aot-dispatch and M63:** the cause on this host is measured. Either they run green, or the stated limit names the measured cause.
+6. **B21, B31, B38:** each is re-measured red first. A cause found is fixed with a plant. A cause not found stays a stated limit with the new counts.
+7. **libp2p patch family:** moved to latest as one commit, with the 47.1 gate (`transport-bounds` 5 of 5, one version of each family member in `npm ls`, `tsc` 0), or reverted with the measurement recorded.
+8. Lanes node, browser, e2e and agents each run alone, and the mutation ledger is re-observed at the final HEAD.
+**Not in scope, by ruling:** the hosted node redeploy (#66, owner deploy gate); an owner-grant UI (CAP-02, by design, 47-18); a Node-tier funnel sender and the start-report half of B23 (disclosure decisions).
+**Plans:** 10 plans
+
+Plans:
+- [x] `47.2-01-PLAN.md` — measure B21 (two arms, under load), B31, B38 and the aot cause at HEAD, before any change (wave 1)
+- [x] `47.2-02-PLAN.md` — coturn build script into an ignored .cache prefix; the harness looks there first; TDC1-2 (wave 2)
+- [x] `47.2-03-PLAN.md` — B37 core: ExecutionFailureKind, set at the WorkerExecutor sites on both tiers; TDK* (wave 3)
+- [x] `47.2-04-PLAN.md` — B37 wire: exec/commit codecs, remoteDispatch reads the kind, back-compat; B37 closed; TDW* (wave 4)
+- [x] `47.2-05-PLAN.md` — B23: funnel-live drives the demo's hostedRuntime line; TDR1 (wave 5)
+- [x] `47.2-06-PLAN.md` — B21, B31, B38 rows from 01's counts: closed or stated limits; halt on recurrence (wave 6)
+- [x] `47.2-06b-PLAN.md` — conditional flake fix: if 06 halted (B21 cell (c), or a B31/B38 recurrence with a named cause), fix it with a TDF plant and re-take 01's counts; otherwise "not needed" (wave 7)
+- [x] `47.2-07-PLAN.md` — unused exports: drop only what nothing consumes; measured list (wave 8)
+- [x] `47.2-08-PLAN.md` — libp2p family to latest in one commit, after a human legitimacy check; revert on red; TDL1 (wave 9)
+- [x] `47.2-09-PLAN.md` — phase gate: ledger at final HEAD, four lanes alone, counts, gap rows, audit, stack text (wave 10)
+- Unplanned gap-closure rounds, each with its own SUMMARY: 06c, 06d, 06e (G3, G7, G8, G10, G12), 10 (G2, G4, G9, G13), 11 (G13 limit, G14-G16), 12 (owner ruling 2026-11-27, "Door says 'undecided'").
+- **Closed 2026-11-27 by owner ruling, "Close with G17-G19 recorded":** VERIFICATION is `gaps_found`. The e2e lane (G17, G18) and agents lane (SC5, `aot-dispatch`) are red on first run at the final gate; G17-G19 are open and not attributed; G14 and G15 are pre-existing stated limits.

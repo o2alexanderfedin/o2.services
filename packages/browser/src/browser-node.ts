@@ -42,13 +42,16 @@ import {
   DEFAULT_MAX_CONCURRENT_TASKS,
   EnrollmentAuthority,
   DutyCycleGovernor,
+  FetchSessions,
   LocalCapacity,
+  NETWORK_REACH_FEATURE,
   SelfRecordIndex,
   SignedNameResolver,
   StartOutcomeLedger,
   DEFAULT_KDF_PARAMS,
   attestResults,
   deriveSealKey,
+  grantNetworkReach,
   guardModuleProvenance,
   guardNetworkReach,
   guardSovereignty,
@@ -56,6 +59,9 @@ import {
   publishCapabilities,
   openSecret,
   openWithKey,
+  reachSessionForRecord,
+  refuseDeclaredReach,
+  refusePublicSuffixGrants,
   requestEnrollment,
   sealedUnderSameKey,
   subtleUserSigner,
@@ -68,6 +74,7 @@ import {
 import type {
   Admission,
   Blockstore,
+  Delegation,
   Executor,
   IssuanceBudget,
   NodeCertificate,
@@ -75,6 +82,11 @@ import type {
   NodeSovereignty,
   Offer,
   PublicKeyHex,
+  NameRecord,
+  ReachLogEntry,
+  ReachOffer,
+  ReachSessionResult,
+  ResolveResult,
   RecordIndex,
   ResultAttestor,
   SealedSecret,
@@ -82,6 +94,7 @@ import type {
   StartOutcome,
   StartReport,
   StartReportingConsent,
+  Transport,
 } from '@o2/core'
 import {
   DHT_QUERY_TIMEOUT_MS,
@@ -90,10 +103,15 @@ import {
   ObservingBlockstore,
   RecordPublisher,
   startCertificateRenewal,
+  AppProtocolRefusedError,
   Libp2pTransport,
+  MAX_INBOUND_MESSAGES_IN_FLIGHT_PER_PEER,
   O2_KAD_PROTOCOL,
   O2_RECORD_NAMESPACE,
   PeerVerifier,
+  FabricDhtGate,
+  RecordsAsks,
+  RelayReask,
   SEED_BYTES,
   SeedLengthError,
   assertUsablePassphrase,
@@ -113,8 +131,10 @@ import type { KadDHT } from '@libp2p/kad-dht'
 import {
   CountingExecutor,
   EgressGuard,
+  FetchService,
   FetchingBlockstore,
   GovernedExecutor,
+  HostedRuntimes,
   RpcBlockSource,
   RpcEndpoint,
   RpcRecordIndex,
@@ -124,10 +144,11 @@ import {
   // SCHED-03's refusal string, imported rather than composed a second time here: one
   // sentence a requestor reads, in one place, on `pausedRefusal`'s own discipline.
   pausedRefusal,
+  refusesWhileStopping,
   serveAgent,
   withholdingFrom,
 } from '@o2/net'
-import type { Authorizer, EnrolOutcome, LocalAdmission, SovereignCids } from '@o2/net'
+import type { Authorizer, EnrolOutcome, FetchPort, LocalAdmission, SovereignCids } from '@o2/net'
 import { createLibp2p } from 'libp2p'
 import type { Libp2p } from '@libp2p/interface'
 import { currentBrowserLabel } from './browser-id.ts'
@@ -147,6 +168,43 @@ import { VisibilityGovernor } from './visibility-governor.ts'
 import { browserWorkerExecutor } from './worker-executor.ts'
 import type { WorkerExecutor } from '@o2/core'
 import type { WorkerFactory } from './worker-executor.ts'
+
+/**
+ * CAP-04 - a tab's network-reach configuration. `operatorKey` and `chains` are held for 47-13's
+ * grant adapter; `port` replaces `globalThis.fetch`, which only a test does.
+ *
+ * **Whose network a granted fetch is sent from (47-REVIEW IN-07).** This configuration is the
+ * page operator's, but the tab runs on the visitor's machine: a granted request leaves from the
+ * visitor's network, carries the visitor's IP address and the page's `Origin`, and the tab does
+ * not check resolved addresses (`pin: 'browser-resolves-names'`; only the Node tier pins). So a
+ * granted name re-pointed by its publisher's DNS reaches into the visitor's network. HTTPS only
+ * and the browser's certificate check on the name stop a request body from reaching a LAN
+ * service without a certificate for that name. A connect and TLS handshake on port 443 still
+ * happen, and the guest can see from `{error: 'network'}` and its timing whether they succeeded.
+ * Private Network Access, where the browser enforces it, is the only other control.
+ */
+export interface BrowserReachGrantsOption {
+  readonly operatorKey: PublicKeyHex
+  readonly chains: readonly (readonly Delegation[])[]
+  readonly port?: FetchPort
+  /**
+   * 47-GAPS B2 (added 2026-11-23) - the text of an operator-supplied public-suffix list, the
+   * Node tier's `ReachGrantsOption.publicSuffixList` with the same rule. Absent (the default),
+   * nothing is checked. A tab reads no files, so the embedding page passes the text.
+   */
+  readonly publicSuffixList?: string
+}
+
+/** How many fetch-service decisions a tab keeps, newest last. The Node tier's figure. */
+export const REACH_LOG_LIMIT = 64
+
+/** APP-02 / CAP-04 (47-19) - what `BrowserNode.openReachSession` builds a session from. */
+interface AppReach {
+  readonly accept: (record: NameRecord, now: number) => ResolveResult
+  readonly offer: ReachOffer
+  readonly nodeKey: PublicKeyHex
+  readonly log: (entry: ReachLogEntry) => void
+}
 
 export interface BrowserNodeOptions {
   /** Relays to reserve on. At least one is required to be addressable at all. */
@@ -328,6 +386,20 @@ export interface BrowserNodeOptions {
    * different subjects, and a key pinned for one says nothing about the other.
    */
   readonly trustedIssuers?: readonly PublicKeyHex[]
+  /**
+   * CAP-04 - the operator's network-reach configuration, the same option as
+   * `FabricNodeOptions.reachGrants` (`packages/node/src/fabric-node.ts` carries the long form,
+   * including why it is optional where `trustAnchors` is required). With it, a tab that
+   * verifies signed artifacts and holds a certificate builds its one `FetchService`; without
+   * it, {@link BrowserNode.offersNetworkReach} is `false`.
+   *
+   * **No address listing, on purpose (47-GAPS A15).** A Node-tier node pins each granted name
+   * to a checked address at connect time. A tab cannot: `fetch()` resolves inside the browser
+   * and exposes no resolver hook, so the browser's Private Network Access rules are the only
+   * control here. An `addresses` field on this type would let a tab be configured to claim a
+   * check it cannot make, so the type has none.
+   */
+  readonly reachGrants?: BrowserReachGrantsOption
   /**
    * Whether this tab's own start row may leave this device — BROW-01.
    *
@@ -1200,17 +1272,23 @@ export async function enrolledUserKey(blockstoreName?: string): Promise<PublicKe
  * `recordsFrom`, split out for the identical reason. One function computes it and the
  * index, the DHT publisher and `BrowserNode.certificate` all read through it, so a
  * certificate that changes under them cannot leave the three disagreeing.
+ *
+ * CAP-04 (47-17): `features` carries {@link NETWORK_REACH_FEATURE} exactly when this tab built
+ * a fetch service, by the Node tier's rule and for its reason (`fabric-node.ts`'s
+ * `ownRecords` doc): advertisement and the `reach-not-offered` refusal read one value, and a
+ * tab with no fetch service signs the `[]` it signed before.
  */
 function recordsFrom(
   certificate: NodeCertificate | null,
   identity: NodeIdentity,
   canExecuteSovereign: boolean,
+  offersNetworkReach: boolean,
 ): NodeRecords | 'holds-no-records' {
   if (certificate === null) return 'holds-no-records'
   return {
     certificate,
     capabilities: publishCapabilities(identity.seed, {
-      features: [],
+      features: offersNetworkReach ? [NETWORK_REACH_FEATURE] : [],
       sovereignFor: canExecuteSovereign ? [certificate.userKey] : [],
       issuedAt: certificate.issuedAt,
       expiresAt: certificate.expiresAt,
@@ -1227,6 +1305,7 @@ function ownRecords(
   canExecuteSovereign: boolean,
   store: Blockstore,
   withhold: SelfRecordIndexOptions['withhold'],
+  offersNetworkReach: boolean,
 ): SelfRecordIndex {
   return new SelfRecordIndex({
     nodeKey: identity.nodeKey,
@@ -1234,7 +1313,7 @@ function ownRecords(
     // A thunk — AUTH-04 renewal. A tab renews on the same fraction a server does, because
     // this module's own rule is that all nodes have equal functionality and the only
     // difference is discovery. A tab that could not renew would be a tab that expired.
-    records: () => recordsFrom(holder.current, identity, canExecuteSovereign),
+    records: () => recordsFrom(holder.current, identity, canExecuteSovereign, offersNetworkReach),
     withhold,
   })
 }
@@ -1366,6 +1445,92 @@ export interface RelayDialFailure {
   readonly address: string
   /** libp2p's own words. Never synthesised here. */
   readonly reason: string
+}
+
+/**
+ * APP-01 (o2 #60) - an app transport that delivers an inbound message only to an admitted peer.
+ *
+ * `admits` is the node's `PeerVerifier.admitsInbound`. A message is handed to the app's
+ * endpoint only after it resolves true, and dropped when it resolves false or rejects. A
+ * message that arrives while its sender's verdict is still pending waits for that verdict: it
+ * is neither delivered early nor dropped for being early.
+ *
+ * **The wait has its own bound, because the transport's does not reach it.** The inbound
+ * backlog in `libp2p-transport.ts` counts the bytes of a peer's UNFINISHED reads, and a read
+ * gives its bytes back before the message is dispatched here. So a message held for a pending
+ * verdict is counted nowhere, and a peer that never answers its records request keeps its
+ * verdict pending for a whole RPC budget. Each peer may therefore hold at most `maxHeldBytes`
+ * here, which the caller sizes as the transport's own backlog budget (its per-message cap
+ * times `MAX_INBOUND_MESSAGES_IN_FLIGHT_PER_PEER`); a message past it is dropped, and
+ * `onRefused` is told, because the sender learns only by its own timeout and a refused sender
+ * sees exactly that too (47-GAPS A5). The bound is in bytes and not in messages on purpose: a count of four, tried first, dropped a burst of
+ * small requests on a node that pins nobody, whose verdicts settle a microtask later but
+ * whose messages can arrive several to a tick. Outbound is untouched: `send`, `peers` and
+ * `localId` are `inner`'s.
+ *
+ * Declared in both node factories with the same text, so the two tiers compose an app
+ * endpoint identically.
+ */
+function admittedOnly(
+  inner: Transport,
+  admits: (peer: string) => Promise<boolean>,
+  maxHeldBytes: number,
+  onRefused: () => void,
+): Transport {
+  return {
+    get localId(): string {
+      return inner.localId
+    },
+    get peers(): readonly string[] {
+      return inner.peers
+    },
+    send: (to, message) => inner.send(to, message),
+    onMessage: (handler) => {
+      const waiting = new Map<string, number>()
+      const release = (peer: string, bytes: number): void => {
+        const left = (waiting.get(peer) ?? bytes) - bytes
+        if (left > 0) waiting.set(peer, left)
+        else waiting.delete(peer)
+      }
+      return inner.onMessage((from, message) => {
+        const bytes = message.byteLength
+        const held = waiting.get(from) ?? 0
+        if (held + bytes > maxHeldBytes) {
+          onRefused()
+          return
+        }
+        waiting.set(from, held + bytes)
+        void admits(from).then(
+          (ok) => {
+            release(from, bytes)
+            if (ok) handler(from, message)
+          },
+          () => {
+            release(from, bytes)
+          },
+        )
+      })
+    },
+  }
+}
+
+/**
+ * 47-GAPS B11 - how long `stop` lets each app endpoint's handlers finish before it answers the
+ * requests still running by name (`RpcEndpoint.drain`'s bound, for a release `stop` starts).
+ *
+ * A stated choice, not a measurement: a fifth of the 5000 ms a plain release allows, because a
+ * node that is stopping should stop, and a handler that has not answered within a second of
+ * the stop is answered with the release's refusal rather than waited for. `fabric-node.ts` uses the
+ * same figure.
+ */
+const APP_STOP_DRAIN_WITHIN_MS = 1_000
+
+/**
+ * 47.2-GAPS G3 - what a stopping tab's fabric endpoint answers a request with once its own
+ * drain began. `fabric-node.ts` uses the same text.
+ */
+function stoppingRefusal(peerId: string): string {
+  return `${peerId} is stopping, so its fabric endpoint answers no new request`
 }
 
 export class BrowserNode {
@@ -1641,7 +1806,14 @@ export class BrowserNode {
     counter: CountingExecutor
     startLedger: StartOutcomeLedger
     verifier: PeerVerifier
+    /** 47-GAPS B24 — see `FabricDhtGate`. */
+    dhtGate: FabricDhtGate | null
     relayFailures: readonly RelayDialFailure[]
+    fetchService: FetchService | null
+    declinedReach: readonly string[]
+    appReach: AppReach
+    lifecycle: { stopping: boolean }
+    relayReask: RelayReask
   }) {
     this.libp2p = parts.libp2p
     this.transport = parts.transport
@@ -1668,11 +1840,105 @@ export class BrowserNode {
     this.#counter = parts.counter
     this.#startLedger = parts.startLedger
     this.#verifier = parts.verifier
+    this.#dhtGate = parts.dhtGate
     this.#relayFailures = parts.relayFailures
+    this.#fetchService = parts.fetchService
+    this.#declinedReach = parts.declinedReach
+    this.#appReach = parts.appReach
+    this.#lifecycle = parts.lifecycle
+    this.#relayReask = parts.relayReask
+  }
+
+  /** CAP-04 - this tab's one fetch service, or `null`. The grant adapter fetches through it. */
+  readonly #fetchService: FetchService | null
+  /** CAP-02 - the grant adapter's lines on a tab with no fetch service. See `FabricNode`. */
+  readonly #declinedReach: readonly string[]
+  /** APP-02 / CAP-04 (47-19) - what {@link openReachSession} builds an app session from. */
+  readonly #appReach: AppReach
+
+  /** CAP-04 - see `FabricNode.offersNetworkReach`: the same rule, the same answer. */
+  get offersNetworkReach(): boolean {
+    return this.#fetchService !== null
+  }
+
+  /**
+   * #61 rule 3 - the host runtimes this tab has hosted, by the name and version each gave in
+   * `hello`, distinct and bounded. Page code hands it to a `HostRuntime` as
+   * `HostRuntimeNode.hostedRuntimes`; the operator reads `hostedRuntimes.providers`.
+   */
+  readonly hostedRuntimes: HostedRuntimes = new HostedRuntimes()
+
+  /**
+   * CAP-04 / CAP-02 - this tab's reach decisions, newest last, bounded at
+   * {@link REACH_LOG_LIMIT}: the fetch service's lines and the grant adapter's, in one ring.
+   * See `FabricNode.reachLog`: the same rule, the same answer.
+   */
+  get reachLog(): readonly string[] {
+    return this.#fetchService?.log ?? [...this.#declinedReach]
+  }
+
+  /**
+   * APP-02 / CAP-04 (47-19) - a fetch session for an app a host runtime runs in this tab, over
+   * the tab's ONE fetch service. Page code calls it with the app's signed `NameRecord` and hands
+   * the session to `HostRuntime` as `HostRuntimeNode.reach`. The record is accepted by the
+   * resolver provenance uses, and checked against the operator's reach grants with its own CID
+   * as the module CID; the label is public by construction. See `FabricNode.openReachSession`:
+   * the same rule, the same refusals, the same reach log. A session sends nothing once
+   * {@link stop} has begun.
+   */
+  openReachSession(record: NameRecord): ReachSessionResult {
+    const reach = this.#appReach
+    return reachSessionForRecord({
+      record,
+      accept: reach.accept,
+      offer: reach.offer,
+      nodeKey: reach.nodeKey,
+      nodeId: this.peerId,
+      now: () => Date.now(),
+      log: reach.log,
+      live: () => !this.#lifecycle.stopping,
+    })
   }
 
   /** AUTH-02 — per-peer verdicts. See {@link BrowserNodeOptions.trustedIssuers}. */
   readonly #verifier: PeerVerifier
+  /** 47-GAPS B24 — stopped beside `#verifier`. */
+  readonly #dhtGate: FabricDhtGate | null
+  /**
+   * APP-01 - the app endpoints this tab has open, by protocol id.
+   *
+   * A protocol id is entered here before its transport starts, so a second call for the same
+   * id is refused even while the first is still registering. {@link stop} releases every one, and
+   * {@link releaseAppEndpoint} removes one only after its transport has stopped (47-GAPS B10), so
+   * a reopen never registers the id while the old registration is still there.
+   */
+  readonly #apps = new Map<
+    string,
+    {
+      rpc: RpcEndpoint | null
+      transport: Libp2pTransport | null
+      refusedAwaitingVerdict: number
+      released: Promise<void> | null
+    }
+  >()
+  /**
+   * 47-GAPS B11: set when {@link stop} begins. An app endpoint asked for from then on is refused,
+   * and one whose open finishes meanwhile stops its own transport and is refused, so a stopping
+   * node never hands out an endpoint it is about to tear down.
+   */
+  readonly #lifecycle: { stopping: boolean }
+  /**
+   * 47-GAPS B30: the relay re-ask started after `serveAgent`, not awaited. {@link stop} stops it
+   * first, so an ask still pending settles at once and holds no timer past the stop.
+   */
+  readonly #relayReask: RelayReask
+  /**
+   * 47-GAPS B34: what `start` armed after it built this node (the record publisher, the
+   * certificate renewal, the peer-arrival sweep and the announcer or relay top-up). Each is on
+   * `undo` too, which runs only when a start fails; {@link stop} runs them, so a stopped node
+   * holds no renewal timer and no `peer:identify` listener. Each release is idempotent.
+   */
+  readonly #armedByStart: (() => void)[] = []
 
   readonly #relayFailures: readonly RelayDialFailure[]
 
@@ -1871,6 +2137,12 @@ export class BrowserNode {
     // why it installs `digest` and deliberately nothing else.
     installSubtleDigestFallback()
 
+    // 47-GAPS B2 (owner ruling 2026-11-23): before anything is opened, and only when the
+    // operator gave a list. Unset, this does nothing; set, a malformed list or a grant wider
+    // than one registrable domain refuses start by name, as on the Node tier.
+    const suffixList = options.reachGrants?.publicSuffixList
+    if (suffixList !== undefined) refusePublicSuffixGrants(suffixList, options.reachGrants?.chains ?? [])
+
     const blockstoreName = options.blockstoreName ?? DEFAULT_BLOCKSTORE_NAME
     // SCHED-01 — wrapped so the provider announcer learns what this tab comes to hold, on
     // the identical reasoning `fabric-node.ts` states at its own store: the DHT does not
@@ -1996,6 +2268,12 @@ export class BrowserNode {
             },
           })
 
+    // 47-GAPS B25 — holds the relay transport so a refused RESERVE can be asked again.
+    const relayReask = new RelayReask()
+    // 47-GAPS B30 — a start that fails after the re-ask began leaves no ask pending.
+    undo.push(() => {
+      relayReask.stop()
+    })
     const libp2p = await createLibp2p({
       // The only listen set a browser can offer.
       addresses: { listen: [...BROWSER_LISTEN] },
@@ -2020,7 +2298,7 @@ export class BrowserNode {
               relayOnly: options.iceRelayOnly === true,
             }),
         }),
-        circuitRelayTransport(),
+        relayReask.wrap(circuitRelayTransport()),
       ],
       connectionEncrypters: [noise()],
       streamMuxers: [yamux()],
@@ -2101,6 +2379,23 @@ export class BrowserNode {
         : {}),
     })
     undo.push(() => libp2p.stop())
+
+    // 47-GAPS B24 — the fabric DHT holds and names certified peers only, on this tier as on
+    // `fabric-node.ts`'s (owner ruling 2026-11-23). Installed before this tab dials anything,
+    // fail-closed until `bind` below hands it the tab's own `PeerVerifier`. A tab that pins no
+    // issuer gets no gate, so its DHT is the tree before this line. A tab has no admission
+    // posture of its own (`BrowserNodeOptions` carries no `relayAdmission`), so its issuers are
+    // `trustedIssuers` alone, and the predicate IS the verifier below.
+    const dhtGate =
+      (options.trustedIssuers ?? []).length === 0
+        ? null
+        : FabricDhtGate.install(libp2p.services.dht, {
+            self: libp2p.peerId.toString(),
+            connected: (peerId) => libp2p.getPeers().some((peer) => peer.toString() === peerId),
+            // The re-ask policy's events (owner ruling 2026-11-23): a new connection or an
+            // identify change resets a definite refusal; a disconnect drops the schedule.
+            events: libp2p,
+          })
 
     // Connecting to a relay is what triggers the reservation that makes this tab
     // addressable. Without at least one, nothing can ever reach it.
@@ -2207,18 +2502,48 @@ export class BrowserNode {
     // and for the identical stated reason — two independently defaulted copies could
     // drift. Mirrors `fabric-node.ts`, which builds the same wrapper from the same
     // option; the placement argument is below, at the composition.
+    //
+    // CAP-02 (47-13): the grant decision sits INSIDE `guardModuleProvenance`, on the signed
+    // branch only, exactly as in `fabric-node.ts`, which carries the long form. A tab that
+    // runs unsigned artifacts has no verified record to grant from, so it refuses every
+    // declaring task by name. The closures read `fetchService`, `fetchSessions`, `writeReach`
+    // and `nodeId`, declared below, and run only when `provenance` is applied.
     const anchors = options.trustAnchors
+    // 47-REVIEW WR-03: the one cell `stop()` sets, read by the exec refusal, the task fetch
+    // sessions and the app sessions alike (the long form is in `fabric-node.ts`).
+    const lifecycle = { stopping: false }
+    // APP-02 / CAP-04 (47-19): one resolver for the tab, which provenance and
+    // `openReachSession` both accept records with, as in `fabric-node.ts`. On a tab that runs
+    // unsigned artifacts it pins no anchor, and the offer below is not made.
+    const resolver = new SignedNameResolver(anchors === 'runs-unsigned-artifacts' ? [] : anchors)
     const provenance =
       anchors === 'runs-unsigned-artifacts'
-        ? (inner: Executor): Executor => inner
-        : (inner: Executor): Executor =>
-            guardModuleProvenance(inner, {
-              resolver: new SignedNameResolver(anchors),
-              // A thunk, never a captured number — see `ModuleProvenance.now`. A tab that
-              // read the clock here would keep running an expired record for as long as
-              // it stayed open, which for a tab is potentially days.
+        ? (inner: Executor): Executor =>
+            refuseDeclaredReach(inner, {
+              why: 'unsigned-artifacts',
+              nodeId,
               now: () => Date.now(),
+              log: writeReach,
             })
+        : (inner: Executor): Executor =>
+            guardModuleProvenance(
+              grantNetworkReach(inner, {
+                offer: reachOffer,
+                nodeKey: audience,
+                nodeId,
+                sessions: fetchSessions,
+                now: () => Date.now(),
+                log: writeReach,
+                live: () => !lifecycle.stopping,
+              }),
+              {
+                resolver,
+                // A thunk, never a captured number — see `ModuleProvenance.now`. A tab that
+                // read the clock here would keep running an expired record for as long as
+                // it stayed open, which for a tab is potentially days.
+                now: () => Date.now(),
+              },
+            )
     // DATA-05/DATA-06: every outbound RPC frame is recorded by construction —
     // `rpc` is built over this guard, not over the raw `transport`, below.
     const egress = new EgressGuard(transport, sovereignty.ownerId)
@@ -2246,6 +2571,7 @@ export class BrowserNode {
       peers: () => transport.peers,
       trustedIssuers: new Set(options.trustedIssuers ?? []),
     })
+    dhtGate?.bind(verifier)
 
     // Blocks this tab lacks are pulled from whichever peers are connected **and verified**.
     // AUTH-02's browser leg, and the line this whole move existed for: the thunk read
@@ -2291,6 +2617,60 @@ export class BrowserNode {
     // accessor. `CertificateHolder`'s doc says why it is a type rather than a local.
     const certificates = new CertificateHolder(certificate)
 
+    // CAP-04 - the one fetch service, under the Node tier's rule and for its reason: only on
+    // a tab that was given `reachGrants`, verifies signed artifacts and holds a certificate.
+    // Over THIS tab's `egress`. The tab cannot pin addresses (see `reachGrants`), so it says
+    // so rather than passing a pinner that would check nothing.
+    const reach = options.reachGrants
+    const fetchService =
+      reach !== undefined && anchors !== 'runs-unsigned-artifacts' && certificate !== null
+        ? new FetchService({
+            egress,
+            port: reach.port ?? globalThis.fetch.bind(globalThis),
+            pin: 'browser-resolves-names',
+            now: () => Date.now(),
+            logLimit: REACH_LOG_LIMIT,
+          })
+        : null
+    // The tab's one offer, read by the grant adapter (above, inside `provenance`) and by
+    // `openReachSession` (47-19), so an app session and a task are checked against the same
+    // grants and fetch through the same service.
+    const reachOffer: ReachOffer =
+      fetchService === null || reach === undefined
+        ? {
+            offered: false,
+            why:
+              anchors === 'runs-unsigned-artifacts'
+                ? 'unsigned-artifacts'
+                : reach === undefined
+                  ? 'no-reach-grants'
+                  : 'holds-no-certificate',
+          }
+        : {
+            offered: true,
+            operatorKey: reach.operatorKey,
+            chains: reach.chains,
+            fetcher: (request, scope) => fetchService.fetch(request, scope),
+          }
+
+    // CAP-02 - the grant adapter's lines go into the fetch service's ring when there is one,
+    // so `reachLog` is one ring in one order; on a tab with none, into a ring of the same
+    // bound here. The same rule as `fabric-node.ts`.
+    const declinedReach: string[] = []
+    const writeReach = (entry: ReachLogEntry): void => {
+      const line = `${entry.detail} at=${entry.at}`
+      if (fetchService !== null) {
+        fetchService.note(line)
+        return
+      }
+      declinedReach.push(line)
+      if (declinedReach.length > REACH_LOG_LIMIT) declinedReach.splice(0, declinedReach.length - REACH_LOG_LIMIT)
+    }
+
+    // CAP-04 - the tab's one session store, shared by the grant adapter and both kernel
+    // executors, as in `fabric-node.ts`.
+    const fetchSessions = new FetchSessions()
+
     // DATA-05 — the tap and the local-only tier, bound once and handed to both readers
     // below, exactly as `fabric-node.ts` does and for the identical reason: the withholding
     // predicate and the `block` branch must consult the same guard, and one value passed
@@ -2314,6 +2694,7 @@ export class BrowserNode {
       sovereignty.canExecuteSovereign,
       store,
       withholdingFrom(egressDisposition),
+      fetchService !== null,
     )
 
     // SCHED-01 / NET-06 — this tab's *asking* index, reaching past the peers it happens to
@@ -2428,6 +2809,7 @@ export class BrowserNode {
     const worker = browserWorkerExecutor({
       nodeId,
       blockstore,
+      fetchSessions,
       createWorker: options.createWorker,
       ...(options.taskDeadlineMs === undefined ? {} : { deadlineMs: options.taskDeadlineMs }),
     })
@@ -2535,7 +2917,7 @@ export class BrowserNode {
     const abi = new AbiExecutor({
       blockstore,
       native: worker,
-      wasi: new WasiExecutor({ nodeId, blockstore }),
+      wasi: new WasiExecutor({ nodeId, blockstore, fetchSessions }),
     })
     const counter = new CountingExecutor(guardSovereignty(guardNetworkReach(provenance(abi)), sovereignty))
     // SCHED-04 — the user's cap, composed **over** the visibility governor rather than
@@ -2613,7 +2995,9 @@ export class BrowserNode {
     // added, and a tab holding no identity is unaffected — `attestResults` returns its
     // argument for one, so its self-replica stays unaccounted and its receipt stays the
     // named absence. See the field for the full account.
-    const signing = attestResults(executor, attestor)
+    // 47-REVIEW WR-03, as in `fabric-node.ts`: an `exec` or `commit` taken after `stop()` began
+    // is refused by name at once, and its reply leaves before the endpoint closes.
+    const signing = attestResults(refusesWhileStopping(executor, () => !lifecycle.stopping), attestor)
     // SCHED-06 — this tab's own admission control, handed to `serveAgent` below.
     //
     // **`dutyCycle: capGovernor` — and this reverses what this comment used to say.**
@@ -2765,6 +3149,7 @@ export class BrowserNode {
               certificates.current,
               identity,
               sovereignty.canExecuteSovereign,
+              fetchService !== null,
             )
             return held === 'holds-no-records' ? undefined : held
           })
@@ -2822,7 +3207,29 @@ export class BrowserNode {
       counter,
       startLedger,
       verifier,
+      dhtGate,
       relayFailures,
+      fetchService,
+      declinedReach,
+      appReach: {
+        accept: (record, now) => resolver.accept(record, now),
+        offer: reachOffer,
+        nodeKey: audience,
+        log: writeReach,
+      },
+      lifecycle,
+      relayReask,
+    })
+    // 47.2-GAPS G13: the relays whose `records` request this tab's served handler took
+    // ({@link RecordsAsks}), read by `RelayReask` to tell a refusal made on the certificate
+    // from one made before it could answer. Only the served handler reports. See
+    // `fabric-node.ts`, which does the same.
+    const answeredRecords = new RecordsAsks()
+    // The `kind` field only, not `parseRequest`: this runs on every inbound request, and a full
+    // parse of an `exec` or `combine` body here would be paid twice.
+    rpc.onRequest((from, body) => {
+      if (typeof body !== 'object' || body === null || Array.isArray(body)) return
+      if ((body as { readonly kind?: unknown }).kind === 'records') answeredRecords.took(from)
     })
     serveAgent({
       rpc,
@@ -3005,6 +3412,16 @@ export class BrowserNode {
       attest: attestor,
     })
 
+    // 47-GAPS B25 — every relay was dialled above, before this tab held a certificate or could
+    // answer `records`, so a gated relay may have refused its RESERVE. It can answer now, so
+    // each relay is asked once more. See `RelayReask` for the measurement and the bound.
+    if (certificate !== null && relayPeerIds.length > 0) {
+      void relayReask.reask(
+        relayPeerIds.map((relay) => peerIdFromString(relay)),
+        (relay) => answeredRecords.has(relay.toString()),
+      )
+    }
+
     // Started here, and the trigger is start **and every peer arrival**.
     //
     // **Published once was published nowhere, and a tab is the case where that bit
@@ -3031,8 +3448,13 @@ export class BrowserNode {
         libp2p.removeEventListener('peer:identify', onIdentify)
       }
     }
+    // 47-GAPS B34: on `undo` for a failed start and on the node for `stop()`.
+    const armed = (release: () => void): void => {
+      undo.push(release)
+      node.#armedByStart.push(release)
+    }
     if (publisher !== null) {
-      undo.push(() => {
+      armed(() => {
         publisher.stop()
       })
       void publisher.start(onPeerArrival).then((outcome) => {
@@ -3051,7 +3473,7 @@ export class BrowserNode {
     // The republish is what makes it visible: a value record outlives the certificate
     // inside it, and the publisher reads through the same holder.
     if (options.enrollment !== undefined) {
-      undo.push(
+      armed(
         startCertificateRenewal({
           holder: certificates,
           renew: async () =>
@@ -3076,7 +3498,7 @@ export class BrowserNode {
       )
     }
 
-    undo.push(
+    armed(
       onPeerArrival(() => {
         void announcer.sweep()
       }),
@@ -3116,7 +3538,7 @@ export class BrowserNode {
       })
     }
     void topUpRelayReservations()
-    undo.push(
+    armed(
       onPeerArrival(() => {
         void topUpRelayReservations()
       }),
@@ -3252,6 +3674,136 @@ export class BrowserNode {
   }
 
   /**
+   * APP-01 (o2 #60) - an RPC endpoint on an app's own protocol id, beside the fabric's.
+   *
+   * `node.rpc.serve(...)` replaces the endpoint's only handler, and the fabric serves exec,
+   * block fetch and enrolment on that handler, so an app that served there stopped the node
+   * serving the fabric. This opens a second endpoint instead, over the same libp2p node and
+   * its connections, with the same admission, the same bounds and the same egress tap:
+   *
+   * - **the same admission**: an inbound app message reaches the endpoint only once this
+   *   node's verifier admits its sender (`PeerVerifier.admitsInbound`); a node that pins no
+   *   issuers admits every peer, as its `verifiedPeers` does;
+   * - **the same bounds**: a second `Libp2pTransport` started with the fabric transport's own
+   *   `limits` object and `maxMessageBytes`, so the two protocols count their streams toward
+   *   one peer together and an oversized app message is refused by the fabric's bound;
+   * - **the same framing as the fabric's new id** (NET-16, D-16): every message on `protocol`
+   *   is one length-prefixed frame, checked against that bound before its body is read, and
+   *   a frame that ends early is refused as truncated. `protocol` is the only id registered:
+   *   app endpoints are unreleased, so no peer speaks the old stream-end framing on an app id
+   *   and there is no second, old-framing id to fall back to;
+   * - **the same tap**: the endpoint is built over `this.egress.tap(...)`, so every app frame
+   *   is recorded in this node's one manifest and scanned against the same sovereign payloads.
+   *
+   * Any id starting with `/o2/` is refused with {@link AppProtocolRefusedError} before anything
+   * is registered, and so is a second endpoint on an id this node already holds. The returned
+   * endpoint is never `this.rpc`. {@link releaseAppEndpoint} gives the id back, and {@link stop}
+   * releases it the same way (47-GAPS B11). `fabric-node.ts` carries the same
+   * method with the same body, so the two tiers do not diverge.
+   */
+  async openAppEndpoint(protocol: string, options: { readonly timeoutMs?: number } = {}): Promise<RpcEndpoint> {
+    if (protocol.startsWith('/o2/')) throw new AppProtocolRefusedError(protocol, 'reserved-for-the-fabric')
+    if (this.#apps.has(protocol)) throw new AppProtocolRefusedError(protocol, 'already-open')
+    if (this.#lifecycle.stopping) throw new Error(`the node is stopping, so no app endpoint opens on ${protocol}`)
+    const entry: {
+      rpc: RpcEndpoint | null
+      transport: Libp2pTransport | null
+      refusedAwaitingVerdict: number
+      released: Promise<void> | null
+    } = {
+      rpc: null,
+      transport: null,
+      refusedAwaitingVerdict: 0,
+      released: null,
+    }
+    this.#apps.set(protocol, entry)
+    try {
+      const transport = await Libp2pTransport.start(this.libp2p, {
+        protocol,
+        limits: this.transport.limits,
+        maxMessageBytes: this.transport.maxMessageBytes,
+      })
+      entry.transport = transport
+      // 47-GAPS B11: `stop` began while the transport started. The catch below stops it.
+      if (this.#lifecycle.stopping) throw new Error(`the node is stopping, so no app endpoint opens on ${protocol}`)
+      const admitted = admittedOnly(
+        transport,
+        (peer) => this.#verifier.admitsInbound(peer),
+        transport.maxMessageBytes * MAX_INBOUND_MESSAGES_IN_FLIGHT_PER_PEER,
+        () => {
+          entry.refusedAwaitingVerdict += 1
+        },
+      )
+      const rpc = new RpcEndpoint(this.egress.tap(admitted), options)
+      entry.rpc = rpc
+      return rpc
+    } catch (cause) {
+      this.#apps.delete(protocol)
+      await entry.transport?.stop().catch(() => {})
+      throw cause
+    }
+  }
+
+  /**
+   * 47-GAPS B10 - close the app endpoint on `protocol` and give its id back, so a later
+   * {@link openAppEndpoint} on the same id succeeds. A no-op for an id this node does not hold.
+   *
+   * The order is what keeps replies that are in flight, which closing at once dropped (47-14
+   * measured a remote peer waiting out its 30 s timeout):
+   *
+   * 1. the endpoint starts draining (`RpcEndpoint.drain`): from here a new request is answered
+   *    at once with `{ error: 'the app endpoint on <id> was released' }`;
+   * 2. libp2p stops handling the id, so a peer that dials it from now on is refused at
+   *    protocol negotiation and its request fails `send-failed` at once;
+   * 3. the drain resolves once every request already taken has had its reply sent, or, past
+   *    `drainWithinMs` (default 5000 ms), has been answered with that same refusal;
+   * 4. the endpoint closes (its own outstanding requests reject `closed`) and its transport
+   *    stops;
+   * 5. only then is the id removed, so a reopen meanwhile is refused `already-open`.
+   *
+   * An id whose open has not finished is refused `still-opening`. Two calls share one release.
+   * Not answered: a message `admittedOnly` still holds for a verdict, which never reached the
+   * endpoint; its sender learns by its own timeout, as a refused sender does.
+   * ``fabric-node.ts`` carries the same method with the same body.
+   */
+  async releaseAppEndpoint(protocol: string, options: { readonly drainWithinMs?: number } = {}): Promise<void> {
+    const entry = this.#apps.get(protocol)
+    if (entry === undefined) return
+    const rpc = entry.rpc
+    if (rpc === null) throw new AppProtocolRefusedError(protocol, 'still-opening')
+    entry.released ??= (async () => {
+      try {
+        const draining = rpc.drain({
+          refusal: `the app endpoint on ${protocol} was released`,
+          withinMs: options.drainWithinMs,
+        })
+        await this.libp2p.unhandle(protocol).catch(() => {})
+        await draining
+        rpc.close()
+        await entry.transport?.stop().catch(() => {})
+      } finally {
+        if (this.#apps.get(protocol) === entry) this.#apps.delete(protocol)
+      }
+    })()
+    return entry.released
+  }
+
+  /**
+   * 47-GAPS A5 - app messages on `protocol` this node dropped because their sender already
+   * held its whole wait bound (the transport's backlog budget) for a verdict still pending.
+   *
+   * Kept because nothing else names the drop: the sender learns only by its own timeout, and
+   * a sender the verifier refuses sees that same timeout. The transport's own refusals are
+   * `Libp2pTransport.refusedInbound`, `refusedOverBudget`, `refusedTruncated` and
+   * `refusedTrailing` (the last two since Phase 47.1); this counter sits beside them, and it
+   * is per endpoint. `undefined` when this node has no app endpoint open on `protocol`.
+   * `fabric-node.ts` carries the same method.
+   */
+  appRefusedAwaitingVerdict(protocol: string): number | undefined {
+    return this.#apps.get(protocol)?.refusedAwaitingVerdict
+  }
+
+  /**
    * Stop everything — BROW-04's "one click provably drops CPU to zero".
    *
    * The thread dies first. Closing the connections before killing it would leave
@@ -3260,12 +3812,42 @@ export class BrowserNode {
    */
   async stop(): Promise<void> {
     this.worker.terminate()
+    // 47-GAPS B30, as in `fabric-node.ts`: an ask still pending settles now and none is sent
+    // after this point.
+    this.#relayReask.stop()
+    // 47-GAPS B34: what the start armed last, released before anything it could reach stops.
+    for (const release of this.#armedByStart.splice(0)) release()
+    // APP-01: app endpoints close with the fabric's, and their transports stop before the
+    // fabric transport below, so the last transport to leave the shared limits is the fabric's.
+    //
+    // 47-GAPS B11: each is released through `releaseAppEndpoint`, the path a host's close takes,
+    // so a reply already in flight is sent before its transport stops, and a request still
+    // running past APP_STOP_DRAIN_WITHIN_MS is answered by name. Closing at once dropped those
+    // replies. A release already running is joined, with the bound its caller gave it, so
+    // `stop` resolves only after it has. An id still opening has no endpoint to drain; its open
+    // sees the stopping cell, stops its own transport and is refused. The fabric endpoint stays open
+    // and answering for the length of the drain.
+    // 47-REVIEW WR-03: it still answers, but new work is refused by name (`refusesWhileStopping`
+    // in the executor stack), and a running task's fetch sessions send nothing more.
+    this.#lifecycle.stopping = true
+    await Promise.all(
+      [...this.#apps].map(async ([protocol, app]) => {
+        if (app.rpc === null) return
+        await this.releaseAppEndpoint(protocol, { drainWithinMs: APP_STOP_DRAIN_WITHIN_MS }).catch(() => {})
+      }),
+    )
+    // The fabric endpoint closes after the app drain, not before it: closed first, it dropped
+    // every fabric request that arrived during the drain, and the sender waited out its 30 s
+    // timeout (measured, 47-GAPS B11). 47.2-GAPS G3, as in `fabric-node.ts`: and it drains
+    // before it closes, so a new request is refused by name and a running handler is answered.
+    await this.rpc.drain({ refusal: stoppingRefusal(this.peerId), withinMs: APP_STOP_DRAIN_WITHIN_MS })
     this.rpc.close()
     // AUTH-02, and before the transport for `fabric-node.ts`'s stated reason: the verifier
     // holds two listeners on `libp2p`, and a stopped tab that kept them would react to a
     // `peer:connect` by issuing a records request through an endpoint it has already
     // closed. A no-op for a tab that pins nobody — it never subscribed.
     this.#verifier.stop()
+    this.#dhtGate?.stop()
     await this.transport.stop()
     await this.libp2p.stop()
     this.governor.stop()

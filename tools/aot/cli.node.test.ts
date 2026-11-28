@@ -1,6 +1,6 @@
-import { execFileSync, spawnSync } from 'node:child_process'
+import { execFileSync, spawn, spawnSync } from 'node:child_process'
 import type { SpawnSyncReturns } from 'node:child_process'
-import { mkdtempSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -36,6 +36,7 @@ import {
   stubLift,
   writeAcceptableElf,
 } from './stubs.ts'
+import { HELLO_GUEST_C, buildGuest, cleanupGuests, guestDir } from './echo-guest.ts'
 
 /**
  * The invocation in the README has to be the invocation that works.
@@ -974,4 +975,235 @@ describe('AOT-02 — a lift is checked against the translation key its publisher
   )
 
   afterAll(cleanupStubs)
+})
+
+/**
+ * 47.2-GAPS G2 — a lift killed from outside removes the container it started.
+ *
+ * Seen three times in 47.2-01 and 47.2-09: after `aot-dispatch.node.test.ts`'s lifts were
+ * killed (`spawnSync`'s timeout sends SIGTERM), their `o2-lift-*` containers kept running for
+ * 10-24 minutes and loaded the VM, because only `liftElf`'s own timeout removes a container.
+ * `cli.ts` now removes the container on SIGTERM, SIGINT and SIGHUP and exits 128 + the signal.
+ *
+ * The first case runs on any host, with a stub `docker` whose `run` stands for the container
+ * and whose `rm` ends it. The second reads the real `docker ps` and runs only where the elfconv
+ * image is present. Each removes only the one container it saw its own CLI name.
+ */
+describe('a lift killed from outside removes its container (47.2-GAPS G2)', () => {
+  const CLI = fileURLToPath(new URL('./cli.ts', import.meta.url))
+  /** A bound for a stub that answers at once, or a container that starts in seconds. */
+  const WITHIN_MS = 60_000
+
+  afterAll(cleanupGuests)
+
+  interface Killed {
+    readonly container: string
+    readonly code: number | null
+    readonly signal: NodeJS.Signals | null
+    readonly stderr: string
+  }
+
+  /** Spawn the CLI, wait for it to name its container and for `ready`, SIGTERM it, wait for the exit. */
+  async function killAfterContainer(
+    args: readonly string[],
+    ready: (container: string) => boolean,
+  ): Promise<Killed> {
+    const child = spawn(process.execPath, ['--experimental-strip-types', CLI, ...args], {
+      stdio: ['ignore', 'ignore', 'pipe'],
+    })
+    let stderr = ''
+    child.stderr.setEncoding('utf8')
+    child.stderr.on('data', (chunk: string) => {
+      stderr += chunk
+    })
+    const exited = new Promise<{ code: number | null; signal: NodeJS.Signals | null }>((resolve) => {
+      child.on('close', (code, signal) => {
+        resolve({ code, signal })
+      })
+    })
+    try {
+      const deadline = Date.now() + WITHIN_MS
+      let container: string | undefined
+      while (Date.now() < deadline) {
+        container = /container (o2-lift-[0-9a-f-]+)/.exec(stderr)?.[1]
+        if (container !== undefined && ready(container)) break
+        container = undefined
+        await new Promise((resolve) => setTimeout(resolve, 100))
+      }
+      if (container === undefined) throw new Error(`the CLI never started a container; stderr: ${stderr}`)
+      child.kill('SIGTERM')
+      const { code, signal } = await exited
+      return { container, code, signal, stderr }
+    } finally {
+      if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL')
+    }
+  }
+
+  it('[G2] removes the container it started when it is sent SIGTERM, and exits 143', async () => {
+    const dir = stubDir('o2-g2-')
+    const pidFile = join(dir, 'run.pid')
+    const docker = stubDocker(
+      'case "$1" in\n' +
+        `  image) printf '%s\\n' '${MATCHING_DIGEST}'; exit 0 ;;\n` +
+        `  run) echo $$ > '${pidFile}'; exec sleep 60 ;;\n` +
+        `  rm) kill "$(cat '${pidFile}')" 2>/dev/null; exit 0 ;;\n` +
+        '  *) exit 0 ;;\n' +
+        'esac',
+    )
+    const killed = await killAfterContainer(
+      [writeAcceptableElf(), '--out', join(dir, 'artifact.wasm'), '--docker', docker.path],
+      () => existsSync(pidFile),
+    )
+    expect(killed.code, killed.stderr).toBe(143)
+    expect(docker.invocations()).toContain(`rm --force ${killed.container}`)
+    // The stand-in for the container is gone: `rm` ended it, as the daemon ends a container.
+    const pid = Number(readFileSync(pidFile, 'utf8').trim())
+    expect(() => process.kill(pid, 0)).toThrow()
+  }, 2 * WITHIN_MS)
+
+  it.skipIf(!HAVE_IMAGE)(
+    '[G2] leaves no o2-lift container in docker ps after a real lift is sent SIGTERM',
+    async () => {
+      const dir = guestDir('o2-g2-real-')
+      const elf = buildGuest(HELLO_GUEST_C, dir, 'hello')
+      const running = (name: string): string =>
+        execFileSync('docker', ['ps', '-a', '--filter', `name=^/${name}$`, '--format', '{{.Names}} {{.Status}}'], {
+          encoding: 'utf8',
+        }).trim()
+      const killed = await killAfterContainer([elf, '--out', join(dir, 'hello.wasm')], (name) =>
+        running(name).includes('Up'),
+      )
+      try {
+        expect(killed.code, killed.stderr).toBe(143)
+        // Read right after the exit: the CLI exits only once `docker rm --force` returned.
+        expect(running(killed.container)).toBe('')
+      } finally {
+        // Read first, then cleaned: a red run (TDG2s planted) must not leave its own container.
+        if (running(killed.container) !== '') {
+          execFileSync('docker', ['rm', '--force', killed.container], { stdio: 'ignore' })
+        }
+      }
+    },
+    4 * WITHIN_MS + 300_000,
+  )
+})
+
+/**
+ * 47.2-GAPS G16 — an in-process `liftElf` whose process dies removes its container.
+ *
+ * Seen twice in 47.2-10: `lift.node.test.ts` killed under GNU `timeout` with a real lift in
+ * flight left its `o2-lift-*` container up 14 and 2 minutes later. GNU `timeout` sends SIGTERM
+ * to its whole process group, and the `docker run` client forwards it to a container whose
+ * `bash` ignores it. G2's handler is in `cli.ts`, and an in-process lift never reaches it.
+ * `liftElf` now removes the container itself when its caller did not take the name: on SIGTERM,
+ * SIGINT, SIGHUP and on `exit`.
+ *
+ * Each case runs a fixture spec in a vitest process of its own (a fork worker, as the aot lane
+ * runs lifts), with a stub `docker` whose `run` stands for the container and ignores SIGTERM as
+ * the real client's container does, and whose `rm` ends it.
+ */
+describe('an in-process lift whose process dies removes its container (47.2-GAPS G16)', () => {
+  const LIFT = fileURLToPath(new URL('./lift.ts', import.meta.url))
+  const VITEST = fileURLToPath(new URL('../../node_modules/vitest/vitest.mjs', import.meta.url))
+  const WITHIN_MS = 60_000
+
+  afterAll(cleanupStubs)
+
+  interface Fixture {
+    readonly docker: ReturnType<typeof stubDocker>
+    readonly pidFile: string
+    readonly run: (onStarted?: (pid: number) => void) => Promise<{ code: number | null; output: string }>
+  }
+
+  /** A fixture spec calling `liftElf` in `where` (`test` or `beforeAll`), and its vitest run. */
+  function fixture(where: 'test' | 'beforeAll'): Fixture {
+    const dir = stubDir('o2-g16-')
+    const pidFile = join(dir, 'run.pid')
+    const docker = stubDocker(
+      'case "$1" in\n' +
+        `  image) printf '%s\\n' '${MATCHING_DIGEST}'; exit 0 ;;\n` +
+        `  run) trap '' TERM INT HUP; echo $$ > '${pidFile}'; exec sleep 60 ;;\n` +
+        `  rm) kill -KILL "$(cat '${pidFile}')" 2>/dev/null; exit 0 ;;\n` +
+        '  *) exit 0 ;;\n' +
+        'esac',
+    )
+    const lift = `await liftElf(${JSON.stringify(writeAcceptableElf())}, { docker: ${JSON.stringify(docker.path)} })`
+    writeFileSync(
+      join(dir, 'g16.test.ts'),
+      // `test` and `beforeAll` as globals: the fixture's directory has no `node_modules` to
+      // resolve `vitest` from.
+      `import { liftElf } from ${JSON.stringify(pathToFileURL(LIFT).href)}\n` +
+        (where === 'beforeAll'
+          ? `beforeAll(async () => { ${lift} }, 5_000)\ntest('after the hook', () => {})\n`
+          : `test('lifts', async () => { ${lift} }, 120_000)\n`),
+    )
+    writeFileSync(join(dir, 'vitest.config.mjs'), `export default { test: { include: ['g16.test.ts'], pool: 'forks', globals: true } }\n`)
+    return {
+      docker,
+      pidFile,
+      run: async (onStarted) => {
+        // Its own process group, so a group kill reaches the worker as `timeout`'s does.
+        const child = spawn(process.execPath, [VITEST, 'run', '--root', dir, '--config', join(dir, 'vitest.config.mjs')], {
+          cwd: dir,
+          detached: true,
+          stdio: ['ignore', 'pipe', 'pipe'],
+        })
+        let output = ''
+        child.stdout.setEncoding('utf8').on('data', (chunk: string) => (output += chunk))
+        child.stderr.setEncoding('utf8').on('data', (chunk: string) => (output += chunk))
+        const closed = new Promise<number | null>((resolve) => child.on('close', (code) => resolve(code)))
+        try {
+          if (onStarted !== undefined) {
+            const deadline = Date.now() + WITHIN_MS
+            while (!existsSync(pidFile) && Date.now() < deadline) await new Promise((r) => setTimeout(r, 100))
+            if (!existsSync(pidFile)) throw new Error(`the fixture never started its container; output: ${output}`)
+            onStarted(child.pid as number)
+          }
+          return { code: await closed, output }
+        } finally {
+          if (child.exitCode === null && child.signalCode === null) process.kill(-(child.pid as number), 'SIGKILL')
+        }
+      },
+    }
+  }
+
+  /**
+   * Whether the stand-in for the container is still running 5 s on; ends it if so. Polled, not
+   * read once: a killed stand-in stays a zombie until the orphan is reaped.
+   */
+  async function standInAlive(pidFile: string): Promise<boolean> {
+    if (!existsSync(pidFile)) return false
+    const pid = Number(readFileSync(pidFile, 'utf8').trim())
+    const deadline = Date.now() + 5_000
+    while (Date.now() < deadline) {
+      try {
+        process.kill(pid, 0)
+      } catch {
+        return false
+      }
+      await new Promise((resolve) => setTimeout(resolve, 100))
+    }
+    process.kill(pid, 'SIGKILL')
+    return true
+  }
+
+  it('[G16] removes the container when its process group is sent SIGTERM, as GNU timeout does', async () => {
+    const f = fixture('test')
+    const { output } = await f.run((pgid) => process.kill(-pgid, 'SIGTERM'))
+    const removed = f.docker.invocations().filter((line) => /^rm --force o2-lift-[0-9a-f-]+$/.test(line))
+    expect(removed, output).toHaveLength(1)
+    expect(await standInAlive(f.pidFile)).toBe(false)
+  }, 2 * WITHIN_MS)
+
+  it('[G16] removes the container when the hook that started the lift times out and the worker ends', async () => {
+    const f = fixture('beforeAll')
+    const { code, output } = await f.run()
+    expect(output).toContain('Hook timed out in 5000ms')
+    expect(code).not.toBe(0)
+    // The premise: the lift had started its container when the hook gave up on it.
+    expect(existsSync(f.pidFile), output).toBe(true)
+    const removed = f.docker.invocations().filter((line) => /^rm --force o2-lift-[0-9a-f-]+$/.test(line))
+    expect(removed, output).toHaveLength(1)
+    expect(await standInAlive(f.pidFile)).toBe(false)
+  }, 2 * WITHIN_MS)
 })

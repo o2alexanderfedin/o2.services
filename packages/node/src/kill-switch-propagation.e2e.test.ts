@@ -117,6 +117,34 @@ let server: ViteDevServer
 let baseUrl: string
 let browser: Browser
 let workerPeerId: string
+
+/**
+ * The local relay's own death, as a rejection the test races its arms against — 47-GAPS B19.
+ *
+ * Measured 2026-11-23 under host saturation: `wrangler dev` 4.125.0's proxy worker reported
+ * `Error: Network connection lost.` on a request it was forwarding to the user worker, its
+ * `ProxyController` treated that as fatal, and the dev server exited after printing an `[ERROR]`
+ * with an empty message. Every tab started after that point failed with *"no relay could be
+ * reached"* — true, and pointing at the tab rather than at the harness; and a death after the
+ * last tab started left the observation wait running out its whole deadline (~200 s). What
+ * loses that connection was NOT found: client-side aborts and a 15 s `SIGSTOP` of the user
+ * worker, each tried on a standalone instance, did not reproduce it.
+ *
+ * **CORRECTED 2026-11-23 (47-GAPS B19b).** A trigger for the same exit WAS found. It is not
+ * shown to be what loses the connection under host load. On a standalone `wrangler dev` of this
+ * worker, seven concurrent clients each held an open WebSocket and sent a body-bearing POST every
+ * 4.9-5.1 s. One such client alone, for 90 s, did not trigger it. On 4.125.0, seven clients made
+ * the dev server exit with code 1 after an empty `[ERROR]` in 5 of 5 runs. Two of the five debug
+ * logs flushed `Error inside ProxyWorker` / `Network connection lost.` before the exit. On 4.158.0
+ * the same stimulus ran 60 s in 5 of 5 runs, with every request answered and no error logged. So
+ * it no longer raises the error at all, and 4.158.0's tolerance of the error, when it does occur,
+ * was not observed. That tolerance is read from source: since workers-sdk PR #15252 (issues
+ * #15451, #15317), `ProxyController` logs the error as non-fatal and the dev server continues.
+ * The race below stays, so that any other exit is still named and immediate: the arm rejects
+ * with the exit and the dev server's last stderr, instead of a tab's dial error or a timeout.
+ */
+let workerDied: Promise<never> = new Promise<never>(() => {})
+const workerStderrTail: string[] = []
 const contexts: BrowserContext[] = []
 
 async function readSelf(): Promise<Record<string, unknown>> {
@@ -188,8 +216,26 @@ beforeAll(async () => {
   )
   worker.stderr?.on('data', (chunk: Buffer) => {
     const text = chunk.toString()
+    workerStderrTail.push(text)
+    if (workerStderrTail.length > 20) workerStderrTail.shift()
     if (text.includes('ERROR')) process.stdout.write(`[workerd] ${text}`)
   })
+  const spawned = worker
+  workerDied = new Promise<never>((_, reject) => {
+    spawned.once('exit', (code, signal) => {
+      reject(
+        new Error(
+          `the local \`wrangler dev\` on port ${String(PORT)} exited (code ${String(code)}, signal ` +
+            `${String(signal)}) while an arm was running, so the relay every tab dials is gone. ` +
+            `This is the harness's relay dying, not a tab failing — 47-GAPS B19. Last stderr:\n` +
+            workerStderrTail.join(''),
+        ),
+      )
+    })
+  })
+  // Attached now so an exit while no arm is racing it — afterAll's own SIGTERM — is not an
+  // unhandled rejection. Racing it below still observes the rejection.
+  workerDied.catch(() => {})
   workerPeerId = await waitForReady(120_000)
 
   server = await createServer({ root: ROOT, logLevel: 'error', server: { port: 0 }, cacheDir: fixtureViteCacheDir(ROOT) })
@@ -275,6 +321,32 @@ async function measureArm(intervalMs: number): Promise<ArmReading> {
     )
   }
 
+  // **The flip lands on a poll, not on the readiness check above** — 47-GAPS B19, 2026-11-23.
+  //
+  // `main.ts` starts the switch BEFORE `BrowserNode.start`, and `start` resolves only after
+  // the relay dial, so a tab's first poll fires when `window.o2.start` is CALLED and the
+  // readiness check passes a whole start-up later. Flipping there made the window
+  // `interval − (last tab's start-up + readiness + write)`: a reading of how long a tab takes
+  // to start, subtracted from the poll. Measured, instrumented, ten runs at load 13–21 on
+  // HEAD and on `e6772dfb` (before Phase 47's first browser-node edit): the last tab's first
+  // poll preceded the flip by 738–837 ms (start-up ~650 ms of it, on both trees alike), and the
+  // window read 29 179–29 274. On 2026-11-23 that gap reached 2–4 s and the window read 26 076
+  // and 27 968 — red, with nothing about the poll having changed.
+  //
+  // So wait for the last-started tab — the one whose poll phase is latest — to complete a
+  // FRESH read, and write at once. Its next poll is then one interval after a read the harness
+  // watched happen, and the window is the poll's alone, whatever start-up cost. `polling: 10`
+  // keeps the watcher's own lag to tens of milliseconds rather than a frame. Two intervals and
+  // a margin, because a failed poll does not advance `reads`.
+  const latest = pages[pages.length - 1]
+  if (latest === undefined) throw new Error('no tab was started')
+  const readsBefore = await latest.evaluate(() => window.o2.admissionState()?.reads ?? 0)
+  await latest.waitForFunction(
+    (before) => (window.o2.admissionState()?.reads ?? 0) > before,
+    readsBefore,
+    { timeout: intervalMs * 2 + 20_000, polling: 10 },
+  )
+
   const status = await postAdmission({
     region: REGION,
     halted: true,
@@ -310,8 +382,8 @@ async function measureArm(intervalMs: number): Promise<ArmReading> {
 
 describe('RUN-02 criterion 3 — how long a halt takes to reach the last tab', () => {
   it('measures the window at two poll intervals and compares them inside one run', async () => {
-    const shortArm = await measureArm(SHORT_INTERVAL_MS)
-    const productionArm = await measureArm(ADMISSION_POLL_INTERVAL_MS)
+    const shortArm = await Promise.race([measureArm(SHORT_INTERVAL_MS), workerDied])
+    const productionArm = await Promise.race([measureArm(ADMISSION_POLL_INTERVAL_MS), workerDied])
 
     for (const arm of [shortArm, productionArm]) {
       console.log(

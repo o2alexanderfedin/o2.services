@@ -1,8 +1,10 @@
 import { spawn } from 'node:child_process'
 import type { ChildProcess } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
-import { readdirSync, rmSync } from 'node:fs'
+import { existsSync, readdirSync, rmSync } from 'node:fs'
+import { createServer } from 'node:net'
 import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 /**
  * How the e2e fixtures launch a browser, and the one Chromium flag they all pass.
  *
@@ -257,9 +259,21 @@ export const HERMETIC_PROXY = {
  *
  * ## The fence
  *
- * `--listening-ip=127.0.0.1 --relay-ip=127.0.0.1`, a fresh port per run, `--no-tls --no-dtls
- * --no-cli`, and a secret generated per run with `randomBytes` that is never written to a
- * tracked file. **A coturn bound to a LAN address is an open relay on somebody's network.**
+ * `--listening-ip=127.0.0.1 --relay-ip=127.0.0.1`, a fresh port per run, `--no-tls --no-cli`,
+ * and a secret generated per run with `randomBytes` that is never written to a tracked file.
+ * **A coturn bound to a LAN address is an open relay on somebody's network.**
+ *
+ * **AMENDED 2026-11-21: `--no-dtls` is gone from the argument list.** coturn 4.18.0 removed
+ * the option (`src/apps/relay/mainrelay.c` names `"no-dtls"` once at tag 4.17.2 and not at
+ * 4.18.0 or 4.19.0), and 4.19.2 refuses it: `turnserver: unrecognized option '--no-dtls'`,
+ * then the usage text, and the harness timed out waiting for a listener. Homebrew's stable
+ * coturn is 4.19.2 on that date, so the install line below produced that red too. On coturn
+ * 4.17.0 and later nothing is lost from the fence: those versions start DTLS listeners only
+ * when `--dtls` is given (ChangeLog #2026), so the flag was already a no-op on the 4.17.2
+ * measured above. On a coturn older than 4.17.0, dropping the flag may start a loopback DTLS
+ * listener. That was not measured. Probed on
+ * 4.19.2 with the remaining arguments: one `UDP listener opened`, no DTLS listener, and the
+ * `ALLOCATE processed, success` and `error 401` lines in the form the readers below match.
  */
 
 export interface CoturnHarness {
@@ -285,6 +299,36 @@ export interface CoturnHarness {
   stop(): void
 }
 
+/** The repository root, from this module's own location (`packages/node/src/`). */
+const ROOT = fileURLToPath(new URL('../../..', import.meta.url))
+
+/**
+ * The `turnserver` command `startCoturn` spawns: the repo prefix's binary when
+ * `scripts/build-coturn.sh` has built one into `<root>/.cache/coturn`, and the bare name
+ * otherwise, so PATH decides and a host with coturn on PATH keeps working. 47.1 G3(a), 47.2-02.
+ */
+export function turnserverCommand(root: string): string {
+  const built = join(root, '.cache', 'coturn', 'bin', 'turnserver')
+  return existsSync(built) ? built : 'turnserver'
+}
+
+/**
+ * The refusal `startCoturn` rejects with when `turnserver` cannot be spawned. Its first remedy
+ * is the repo script, which builds into the prefix {@link turnserverCommand} reads, so no PATH
+ * edit is needed. 47.1 G3(a), 47.2-02.
+ */
+export function coturnMissingMessage(cause: string): string {
+  return (
+    `could not start 'turnserver': ${cause}\n` +
+    `coturn is REQUIRED by this spec and a skip would be a vacuous green. Build it:\n` +
+    `  bash scripts/build-coturn.sh\n` +
+    `which builds coturn 4.19.2 from pinned, checksummed source into .cache/coturn, where this\n` +
+    `harness finds it with no PATH edit (README.md, Testing). Or put a turnserver on PATH:\n` +
+    `  brew install coturn\n` +
+    `Verified as coturn 4.17.2 (2026-09-02) and 4.19.2 (2026-11-21, built from source).`
+  )
+}
+
 /** The line coturn prints once its UDP listener is up. Matched rather than slept on. */
 const READY_PATTERN = /listener opened on/i
 
@@ -300,14 +344,14 @@ export async function startCoturn(options: { readonly port?: number } = {}): Pro
   const realm = 'o2.invalid'
 
   const child: ChildProcess = spawn(
-    'turnserver',
+    turnserverCommand(ROOT),
     [
       // Loopback only, both legs. This is the fence, not a preference.
       '--listening-ip=127.0.0.1',
       '--relay-ip=127.0.0.1',
       `--listening-port=${String(port)}`,
       '--no-tls',
-      '--no-dtls',
+      // No `--no-dtls`: coturn >= 4.18 refuses it, and DTLS is off unless `--dtls` is given.
       '--no-cli',
       // The scheme under test: a username carrying its own expiry, HMAC'd with a shared secret.
       '--use-auth-secret',
@@ -342,14 +386,7 @@ export async function startCoturn(options: { readonly port?: number } = {}): Pro
     const poll = setInterval(() => {
       if (spawnError !== null) {
         clearInterval(poll)
-        reject(
-          new Error(
-            `could not start 'turnserver': ${String(spawnError)}\n` +
-              `coturn is REQUIRED by this spec and a skip would be a vacuous green. Install it:\n` +
-              `  brew install coturn\n` +
-              `(verified 2026-09-02 as coturn 4.17.2, bottled.)`,
-          ),
-        )
+        reject(new Error(coturnMissingMessage(String(spawnError))))
         return
       }
       if (READY_PATTERN.test(log)) {
@@ -558,4 +595,56 @@ function pruneStaleFixtureViteCaches(root: string): void {
     }
     rmSync(join(modules, entry), { recursive: true, force: true })
   }
+}
+
+/**
+ * A port free on the wildcard address AND on `127.0.0.1`, for a spawned `bin/seed.ts`'s
+ * `--port` — 47-GAPS B25, shared since B27.
+ *
+ * Neither probe alone is enough, measured on this host 2026-11-23: a `127.0.0.1` bind succeeds
+ * while another process holds the port on the wildcard, and a wildcard bind succeeds while
+ * another process holds it on `127.0.0.1` alone. The seed binds the wildcard and the specs dial
+ * `127.0.0.1`. The port can still be taken between this probe and the seed's bind, which is
+ * why a spawner uses the port {@link seedBannerPorts} reads, not this one.
+ *
+ * The HTTP port is still chosen by the spawner because `--port 0` is not "any port" to Vite: it
+ * falls back to 5173, a port other projects on a shared host use. `--ws-port 0` is the OS's
+ * choice, and the banner names it.
+ */
+export async function freeSeedHttpPort(): Promise<number> {
+  const bind = async (port: number, host?: string): Promise<number | null> =>
+    new Promise((resolve) => {
+      const probe = createServer()
+      probe.once('error', () => resolve(null))
+      const onListening = (): void => {
+        const address = probe.address()
+        const bound = address === null || typeof address === 'string' ? null : address.port
+        probe.close(() => resolve(bound))
+      }
+      if (host === undefined) probe.listen(port, onListening)
+      else probe.listen(port, host, onListening)
+    })
+  for (let attempt = 0; attempt < 8; attempt += 1) {
+    const port = await bind(0)
+    if (port !== null && (await bind(port, '127.0.0.1')) === port) return port
+  }
+  throw new Error('no port was free on both the wildcard address and 127.0.0.1 in 8 tries')
+}
+
+/**
+ * The HTTP and WebSocket ports a spawned `bin/seed.ts` actually bound, as its banner states
+ * them, or `undefined` while either line has not been written yet — 47-GAPS B25, shared since
+ * B27.
+ *
+ * The seed's Vite server binds every interface and is not `strictPort`: given a `--port` that
+ * another process holds on the wildcard, it moves to the next port without failing, and only
+ * the banner says so. The HTTP port is read off the join URL, which `bin/seed.ts` prints after
+ * its `trusts` and `enrol at` lines, and the WebSocket port off the first `relay` line. Each
+ * pattern needs text after the digits, so a chunk cut mid-number cannot match.
+ */
+export function seedBannerPorts(banner: string): { readonly httpPort: number; readonly wsPort: number } | undefined {
+  const httpPort = /^\s*http:\/\/\S+:(\d+)\/packages\/browser\/demo\/index\.html/m.exec(banner)?.[1]
+  const wsPort = /^\s*relay\s+\/ip4\/\S+\/tcp\/(\d+)\/ws\/p2p\//m.exec(banner)?.[1]
+  if (httpPort === undefined || wsPort === undefined) return undefined
+  return { httpPort: Number(httpPort), wsPort: Number(wsPort) }
 }

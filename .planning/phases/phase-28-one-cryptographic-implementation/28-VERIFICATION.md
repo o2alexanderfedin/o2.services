@@ -9,6 +9,10 @@ human_verification:
     expected: "Owner either accepts the substituted downward relation and the 3.93x figure as the honest end state (in which case criterion 5 closes with a recorded deviation), or re-sites the guard / re-scopes the criterion."
     why_human: "Both are judgement calls about what an acceptance criterion is FOR, not facts a scan can settle. The phase reported both against its own interest and bent neither constant; nothing here is a defect to fix, it is a ruling to make."
 gaps: []
+audit_acknowledged:
+  milestone: v2.1
+  at: 2026-11-27
+  status: human_needed
 ---
 
 # Phase 28: One Cryptographic Implementation, and the Facades Ledgered — Verification Report

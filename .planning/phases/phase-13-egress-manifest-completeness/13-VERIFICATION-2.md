@@ -97,6 +97,10 @@ human_verification:
     why_human: >
       Scope call. The measurement is unambiguous — I watched the raw row cross — but which
       of the two ways to reconcile it is right is a decision about the fabric's promise.
+audit_acknowledged:
+  milestone: v2.1
+  at: 2026-11-27
+  status: human_needed
 ---
 
 # Phase 13: Egress Manifest Completeness — Second Independent Verification

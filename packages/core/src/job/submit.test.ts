@@ -22,7 +22,7 @@ import { publicNodes } from '../sovereignty.ts'
 import type { NodeDescriptor } from '../sovereignty.ts'
 import { MODULE_METERED, MODULE_WRITES_PARTITION } from '../executor/fixtures.ts'
 import { WasmExecutor } from '../executor/wasm.ts'
-import { DEFAULT_SPECULATION_WATCHDOG_MS, jobIdOf, submitJob } from './submit.ts'
+import { DEFAULT_SPECULATION_WATCHDOG_MS, jobCompleteOver, jobIdOf, submitJob } from './submit.ts'
 import type {
   CheckpointSink,
   JobClock,
@@ -5498,5 +5498,520 @@ describe('WIRE-04 — the barrel offers exactly one way to run a job', () => {
     delete withoutSubmit['submitJob']
     expect(jobShapedExports(withoutSubmit)).not.toContain('submitJob')
     expect(jobShapedExports(withoutSubmit)).not.toStrictEqual([...JOB_SHAPED_EXPORTS])
+  })
+})
+
+describe('CAP-05 - a network-reaching result is network-attested, never agreed', () => {
+  // The class is read off the requestor's own signed record and nothing else. Two records
+  // from one publisher over one module, differing only in the declaration, so every pair
+  // of runs below differs in exactly the fact under test.
+  const publisher = new Uint8Array(32).fill(47)
+  const REACHING = signName(publisher, {
+    name: 'reacher',
+    cid: MODULE_CID,
+    version: 1,
+    expiresAt: 2_000_000_000_000,
+    wantsNetworkReach: true,
+  })
+  const PLAIN = signName(publisher, { name: 'reacher', cid: MODULE_CID, version: 1, expiresAt: 2_000_000_000_000 })
+
+  /** `inner`, counting every call per node and the calls in flight at once. */
+  function counted(
+    inner: Executor,
+    calls: Map<string, number>,
+    flight: { now: number; peak: number } = { now: 0, peak: 0 },
+  ): Executor {
+    return {
+      nodeId: inner.nodeId,
+      async execute(t: Task): Promise<ExecutionOutcome> {
+        calls.set(inner.nodeId, (calls.get(inner.nodeId) ?? 0) + 1)
+        flight.now += 1
+        flight.peak = Math.max(flight.peak, flight.now)
+        try {
+          return await inner.execute(t)
+        } finally {
+          flight.now -= 1
+        }
+      },
+    }
+  }
+
+  function total(calls: ReadonlyMap<string, number>): number {
+    return [...calls.values()].reduce((sum, n) => sum + n, 0)
+  }
+
+  function specFor(record: typeof REACHING, executors: readonly Executor[], shards = 2): JobSpec {
+    return {
+      moduleCid: MODULE_CID,
+      moduleRecord: record,
+      shards: Array.from({ length: shards }, (_, i): ShardSpec => ({ value: { n: i }, label: 'public' })),
+      executors,
+      nodes: publicNodes(executors),
+      redundancy: 3,
+      onQuorumShortfall: 'runs-at-available-redundancy',
+    }
+  }
+
+  it('runs a declaring module on one executor per shard and returns network-attested, complete, beside a control that agrees at 3', async () => {
+    const reachingCalls = new Map<string, number>()
+    const reachingStore = new MemoryBlockstore()
+    const reaching = await submitJob(
+      specFor(REACHING, ['a', 'b', 'c'].map((id) => counted(honest(id), reachingCalls))),
+      reachingStore,
+      { checkpoints: 'checkpoints-nothing' },
+    )
+    const plainCalls = new Map<string, number>()
+    const plain = await submitJob(
+      specFor(PLAIN, ['a', 'b', 'c'].map((id) => counted(honest(id), plainCalls))),
+      new MemoryBlockstore(),
+      { checkpoints: 'checkpoints-nothing' },
+    )
+    expect(reaching.ok && plain.ok).toBe(true)
+    if (!reaching.ok || !plain.ok) return
+
+    // One executor per shard, read off the executors rather than off the result.
+    expect(total(reachingCalls)).toBe(2)
+    for (const shard of reaching.job.shards) {
+      expect(shard.verification.status).toBe('network-attested')
+      expect(shard.ending).toBe('network-attested')
+      expect(shard.attempted).toHaveLength(1)
+      expect(shard.generations).toBe(1)
+      expect(shard.degraded).toBe(false)
+      if (shard.verification.status === 'network-attested') {
+        expect(shard.verification.answeredBy.nodeId).toBe(shard.attempted[0])
+        expect(shard.verification.attempts).toBe(1)
+        // Retrievable by CID like any other answer, though it is never checkpointed.
+        expect(await reachingStore.has(shard.verification.resultCid)).toBe(true)
+      }
+    }
+    expect(reaching.job.complete).toBe(true)
+    // The work was done and the answer was bought by it, so the job's figures say so.
+    expect(reaching.job.grossFuel).toBe(2 * 100)
+    expect(reaching.job.usefulFuel).toBe(2 * 100)
+
+    // The control: the same job without the declaration is exactly what it was.
+    expect(total(plainCalls)).toBe(6)
+    for (const shard of plain.job.shards) {
+      expect(shard.verification.status).toBe('agreed')
+      expect(shard.ending).toBe('agreed')
+      if (shard.verification.status === 'agreed') expect(shard.verification.replicas).toBe(3)
+    }
+    expect(plain.job.complete).toBe(true)
+  })
+
+  // ── Task 2: at-least-once under silence and failure ────────────────────────────────
+
+  /** One executor that takes the work and answers only when released. */
+  function holding(nodeId: string, calls: Map<string, number>): { executor: Executor; release: () => void; released: () => boolean } {
+    let answer: ((outcome: ExecutionOutcome) => void) | null = null
+    let handed: Task | null = null
+    let done = false
+    const work = new Promise<ExecutionOutcome>((resolve) => {
+      answer = resolve
+    })
+    return {
+      executor: {
+        nodeId,
+        execute(t: Task): Promise<ExecutionOutcome> {
+          calls.set(nodeId, (calls.get(nodeId) ?? 0) + 1)
+          handed = t
+          return work
+        },
+      },
+      release: (): void => {
+        if (answer === null || handed === null) return
+        done = true
+        // A DIFFERENT answer from `honest`'s, so a late answer that were read or compared
+        // could not hide behind matching bytes.
+        answer({
+          ok: true,
+          output: { shard: handed.partitionIndex, of: handed.partitionCount, sum: 999 },
+          fuelUsed: 100,
+          execMs: 0, hostCalls: 0, peakMemoryPages: 0,
+          attestation: 'signed-by-nobody',
+        })
+      },
+      released: () => done,
+    }
+  }
+
+  /** Virtual time whose only advance is the module's own `sleep`, with a horizon. */
+  function capClock(horizon = DEFAULT_LEASE_MS * 10): JobClock {
+    let t = 0
+    return {
+      now: (): number => t,
+      sleep: async (ms: number): Promise<void> => {
+        t += ms
+        if (t > horizon) throw new Error(`the clock passed ${horizon}ms of virtual time — this job is not bounded`)
+        await new Promise<void>((resolve) => {
+          setTimeout(resolve, 0)
+        })
+      },
+    }
+  }
+
+  /**
+   * `capClock`, except time moves when the wait ENDS rather than when it is asked for. With
+   * `capClock` a dispatch that answers inside its first wait completes at the deadline the
+   * wait already moved the clock to, and the lease table rightly reads that as stale; this
+   * clock lets an answer that beat its deadline be read as having beaten it.
+   */
+  function afterWaitClock(horizon = DEFAULT_LEASE_MS * 10): JobClock {
+    let t = 0
+    return {
+      now: (): number => t,
+      sleep: async (ms: number): Promise<void> => {
+        await new Promise<void>((resolve) => {
+          setTimeout(resolve, 0)
+        })
+        t += ms
+        if (t > horizon) throw new Error(`the clock passed ${horizon}ms of virtual time — this job is not bounded`)
+      },
+    }
+  }
+
+  function kinds(history: readonly { readonly kind: string }[]): readonly string[] {
+    return history.map((event) => event.kind)
+  }
+
+  it('re-places a shard whose first executor failed, counts two attempts, and names the failure first', async () => {
+    const calls = new Map<string, number>()
+    const flight = { now: 0, peak: 0 }
+    const executors = [
+      counted(failing('a', 'the endpoint said 503'), calls, flight),
+      counted(honest('b'), calls, flight),
+      counted(honest('c'), calls, flight),
+    ]
+    const r = await submitJob(specFor(REACHING, executors, 1), new MemoryBlockstore(), {
+      checkpoints: 'checkpoints-nothing',
+    })
+    expect(r.ok).toBe(true)
+    if (!r.ok) return
+    const shard = r.job.shards[0] as ShardResult
+    expect(shard.verification.status).toBe('network-attested')
+    if (shard.verification.status !== 'network-attested') return
+    expect(shard.verification.answeredBy.nodeId).toBe('b')
+    expect(shard.verification.attempts).toBe(2)
+    expect(shard.generations).toBe(2)
+    expect(shard.verification.failures).toStrictEqual([{ nodeId: 'a', reason: 'the endpoint said 503' }])
+    expect(shard.attempted).toStrictEqual(['a', 'b'])
+    expect(kinds(r.job.leaseHistory)).toStrictEqual(['granted', 'surrendered', 'granted', 'completed'])
+    // [probe CAP-05/concurrency] one attempt at a time: `c` was never asked, and no two
+    // runs overlapped.
+    expect([...calls]).toStrictEqual([['a', 1], ['b', 1]])
+    expect(flight.peak).toBe(1)
+    expect(r.job.complete).toBe(true)
+  })
+
+  it('drops the late answer of an attempt whose lease lapsed: one answer, two attempts, never disagreed', async () => {
+    const calls = new Map<string, number>()
+    const slow = holding('a', calls)
+    const executors = [slow.executor, counted(honest('b'), calls), counted(honest('c'), calls)]
+    const r = await submitJob(specFor(REACHING, executors, 1), new MemoryBlockstore(), {
+      checkpoints: 'checkpoints-nothing',
+      clock: afterWaitClock(),
+    })
+    expect(r.ok).toBe(true)
+    if (!r.ok) return
+    const shard = r.job.shards[0] as ShardResult
+    const reading = (): string =>
+      JSON.stringify({
+        status: shard.verification.status,
+        by: shard.verification.status === 'network-attested' ? shard.verification.answeredBy.nodeId : null,
+        attempts: shard.verification.status === 'network-attested' ? shard.verification.attempts : null,
+        cid: shard.verification.status === 'network-attested' ? shard.verification.resultCid.toString() : null,
+        output: shard.verification.status === 'network-attested' ? shard.verification.output : null,
+        failures: shard.verification.failures,
+        disagreed: shard.disagreed,
+        copies: shard.copies,
+        ending: shard.ending,
+        complete: r.job.complete,
+      })
+    const before = reading()
+
+    // [probe CAP-05/adjacency] the second attempt's answer is the one reported.
+    expect(shard.verification.status).toBe('network-attested')
+    if (shard.verification.status !== 'network-attested') return
+    expect(shard.verification.answeredBy.nodeId).toBe('b')
+    expect(shard.verification.attempts).toBe(2)
+    expect(shard.disagreed).toBe(false)
+    expect(shard.copies).toStrictEqual([])
+    expect(kinds(r.job.leaseHistory)).toStrictEqual(['granted', 'expired', 'granted', 'completed'])
+    // Silence is not a failure, so nothing is named for `a`.
+    expect(shard.verification.failures).toStrictEqual([])
+
+    // Now `a` answers — after its lease lapsed and after `b` answered — with different bytes.
+    slow.release()
+    expect(slow.released()).toBe(true)
+    for (let i = 0; i < 5; i++) {
+      await new Promise<void>((resolve) => {
+        setTimeout(resolve, 0)
+      })
+    }
+    expect(reading()).toBe(before)
+    // At-least-once, stated: both attempts really ran, so the guest may have reached the
+    // network twice. This is the silent case the concurrency probe does NOT cover.
+    expect([...calls]).toStrictEqual([['a', 1], ['b', 1]])
+  })
+
+  it('ends insufficient with every attempt counted when every executor fails, and the job is not complete', async () => {
+    const calls = new Map<string, number>()
+    const executors = ['a', 'b', 'c'].map((id) => counted(failing(id, `${id} could not reach the endpoint`), calls))
+    const r = await submitJob(specFor(REACHING, executors, 1), new MemoryBlockstore(), {
+      checkpoints: 'checkpoints-nothing',
+    })
+    expect(r.ok).toBe(true)
+    if (!r.ok) return
+    const shard = r.job.shards[0] as ShardResult
+    // [probe CAP-05/empty] never network-attested without an answer.
+    expect(shard.verification.status).toBe('insufficient')
+    expect(shard.ending).not.toBe('network-attested')
+    expect(shard.generations).toBe(3)
+    expect(total(calls)).toBe(shard.generations)
+    // [probe CAP-05/ordering] failures in attempt order.
+    expect(shard.verification.failures.map((f) => f.nodeId)).toStrictEqual(['a', 'b', 'c'])
+    expect(shard.attempted).toStrictEqual(['a', 'b', 'c'])
+    expect(r.job.complete).toBe(false)
+  })
+
+  it('starts no speculative copy of a network-reaching shard under a speculation dial, beside a control that does', async () => {
+    const run = async (record: typeof REACHING) => {
+      const calls = new Map<string, number>()
+      const slow = holding('n00', calls)
+      const executors: Executor[] = Array.from({ length: 10 }, (_, i) =>
+        i === 0 ? slow.executor : counted(honest(`n${String(i).padStart(2, '0')}`), calls),
+      )
+      const r = await submitJob(
+        {
+          moduleCid: MODULE_CID,
+          moduleRecord: record,
+          shards: Array.from({ length: 10 }, (_, i): ShardSpec => ({ value: { n: i }, label: 'public' })),
+          executors,
+          nodes: publicNodes(executors),
+          redundancy: 1,
+          onQuorumShortfall: 'runs-at-available-redundancy',
+        },
+        new MemoryBlockstore(),
+        // Forty leases of horizon: without speculation every shard's first wait is a whole
+        // lease on this clock, and ten shards plus one lapse is eleven of them.
+        { checkpoints: 'checkpoints-nothing', clock: capClock(DEFAULT_LEASE_MS * 40), speculation: { fraction: 0.5 } },
+      )
+      if (!r.ok) throw new Error(`fixture submission failed: ${JSON.stringify(r.error)}`)
+      return { job: r.job, calls }
+    }
+    const reaching = await run(REACHING)
+    const plain = await run(PLAIN)
+
+    // The control: the held shard is a straggler and gets one copy.
+    const plainSlow = plain.job.shards[0] as ShardResult
+    expect(plainSlow.speculated).toBe(true)
+    expect(plain.job.speculationSpent).toBe(1)
+    const plainGenerations = plain.job.shards.reduce((sum, s) => sum + s.generations, 0)
+    expect(total(plain.calls)).toBe(plainGenerations + 1)
+
+    // The declaring job: no copy anywhere, and one call per attempt exactly.
+    expect(reaching.job.speculationSpent).toBe(0)
+    for (const shard of reaching.job.shards) {
+      expect(shard.speculated).toBe(false)
+      expect(shard.judgedAt).toBeNull()
+      expect(shard.copies).toStrictEqual([])
+      expect(shard.verification.status).toBe('network-attested')
+    }
+    const reachingGenerations = reaching.job.shards.reduce((sum, s) => sum + s.generations, 0)
+    expect(total(reaching.calls)).toBe(reachingGenerations)
+    const reachingSlow = reaching.job.shards[0] as ShardResult
+    expect(kinds(reaching.job.leaseHistory)).toContain('expired')
+    if (reachingSlow.verification.status === 'network-attested') {
+      expect(reachingSlow.verification.attempts).toBe(2)
+      expect(reachingSlow.verification.answeredBy.nodeId).not.toBe('n00')
+    }
+  })
+
+  it('never enters the commit-reveal ceremony for a public declaring shard over committing executors, beside a control that does', async () => {
+    const run = async (record: typeof REACHING) => {
+      const calls = new Map<string, number>()
+      const commits = new Map<string, number>()
+      const executors = ['a', 'b', 'c'].map((id) => {
+        const inner = counted(honest(id), calls)
+        return {
+          nodeId: id,
+          execute: (t: Task) => inner.execute(t),
+          async commit(): Promise<{ ok: false; reason: string }> {
+            commits.set(id, (commits.get(id) ?? 0) + 1)
+            return { ok: false, reason: 'this fixture holds no ceremony' }
+          },
+          async reveal(): Promise<{ ok: false; reason: string }> {
+            return { ok: false, reason: 'this fixture holds no ceremony' }
+          },
+        }
+      })
+      const r = await submitJob(specFor(record, executors, 1), new MemoryBlockstore(), {
+        checkpoints: 'checkpoints-nothing',
+      })
+      if (!r.ok) throw new Error(`fixture submission failed: ${JSON.stringify(r.error)}`)
+      return { job: r.job, calls, commits }
+    }
+    const reaching = await run(REACHING)
+    const plain = await run(PLAIN)
+
+    // The control enters the ceremony: three replicas, each asked to commit.
+    expect(total(plain.commits)).toBeGreaterThanOrEqual(3)
+    // The declaring job never does, and runs on exactly one executor.
+    expect(total(reaching.commits)).toBe(0)
+    expect(total(reaching.calls)).toBe(1)
+    expect((reaching.job.shards[0] as ShardResult).verification.status).toBe('network-attested')
+    // 47-GAPS A7, 2026-11-21. Two mechanisms keep a declaring shard out of the ceremony, and each
+    // assertion here is carried by one of them, measured by planting each alone:
+    // - placement asks for one node (`placedRedundancy`). This line carries it: forced to
+    //   `spec.redundancy`, the first generation is placed on all three and `attempted` has three,
+    //   while every other assertion stays green, because `runOn` still runs only `chosen[0]`;
+    // - `runOn`'s early return carries `calls` and `status`: without it the one placed node runs
+    //   `executeVerified`, agrees at 1 of 3, and the shard is re-placed twice (`calls` 3).
+    // `commits` is 0 under either plant alone, because the ceremony needs two chosen executors
+    // and only the first mechanism can supply them. It goes red only with both planted, which is
+    // recorded as one compound reading, not as a proof of either.
+    expect((reaching.job.shards[0] as ShardResult).attempted).toHaveLength(1)
+  })
+
+  it('records no checkpoint for a network-attested shard, and a resume never carries one forward', async () => {
+    const recorder = (): { sink: CheckpointSink; handles: CID[] } => {
+      const handles: CID[] = []
+      return { handles, sink: { publish: async (handle: CID): Promise<void> => { handles.push(handle) } } }
+    }
+    const store = new MemoryBlockstore()
+    const reachingLog = recorder()
+    const first = await submitJob(specFor(REACHING, [honest('a'), honest('b')]), store, { checkpoints: reachingLog.sink })
+    expect(first.ok).toBe(true)
+    if (!first.ok) return
+    expect(first.job.shards.map((s) => s.ending)).toStrictEqual(['network-attested', 'network-attested'])
+    // No handle for a network-attested shard ...
+    expect(reachingLog.handles).toStrictEqual([])
+    // ... beside the control, whose sink is the same kind and does write one per shard.
+    const plainLog = recorder()
+    const plainRun = await submitJob(specFor(PLAIN, [honest('a'), honest('b')]), store, { checkpoints: plainLog.sink })
+    expect(plainRun.ok).toBe(true)
+    expect(plainLog.handles).toHaveLength(2)
+
+    // The only handle that exists for this module and these inputs is the control's. A
+    // declaring job resumed from it runs every shard itself; a non-declaring one carries.
+    const handle = plainLog.handles[plainLog.handles.length - 1] as CID
+    const calls = new Map<string, number>()
+    const resumed = await submitJob(
+      specFor(REACHING, ['a', 'b'].map((id) => counted(honest(id), calls))),
+      store,
+      { checkpoints: 'checkpoints-nothing', resumeFrom: [handle] },
+    )
+    expect(resumed.ok).toBe(true)
+    if (!resumed.ok) return
+    for (const shard of resumed.job.shards) {
+      expect(shard.ending).not.toBe('carried-from-checkpoint')
+      expect(shard.verification.status).toBe('network-attested')
+    }
+    expect(total(calls)).toBe(2)
+    const control = await submitJob(specFor(PLAIN, [honest('a'), honest('b')]), store, {
+      checkpoints: 'checkpoints-nothing',
+      resumeFrom: [handle],
+    })
+    expect(control.ok).toBe(true)
+    if (!control.ok) return
+    expect(control.job.shards.map((s) => s.ending)).toStrictEqual(['carried-from-checkpoint', 'carried-from-checkpoint'])
+  })
+
+  it('labels a network-attested shard with the named absence of a receipt, never owner-attested, even where a quorum shortfall refuses the control', async () => {
+    // Three enrolled nodes of ONE operator: a quorum of 3 cannot be composed from them.
+    const nodes = await Promise.all(['s1', 's2', 's3'].map((id, i) => enrol(id, 'op-one', [`relay-${i}`])))
+    const run = async (record: typeof REACHING, redundancy: number) => {
+      const executors = nodes.map((node) => signing(node))
+      const r = await submitJob(
+        {
+          moduleCid: MODULE_CID,
+          moduleRecord: record,
+          shards: [{ value: { n: 1 }, label: 'public' }],
+          executors,
+          nodes: nodes.map((node) => descriptorFor(node)),
+          redundancy,
+          onQuorumShortfall: 'refuses-the-shard',
+        },
+        new MemoryBlockstore(),
+        { checkpoints: 'checkpoints-nothing' },
+      )
+      if (!r.ok) throw new Error(`fixture submission failed: ${JSON.stringify(r.error)}`)
+      return r.job
+    }
+    const reaching = await run(REACHING, 3)
+    const refused = await run(PLAIN, 3)
+    const single = await run(PLAIN, 1)
+
+    // The controls: the quorum shortfall refuses the shard, and one signed replica reads
+    // owner-attested — which is the label the declaring job must not wear.
+    expect((refused.shards[0] as ShardResult).ending).toBe('never-placed')
+    expect((single.shards[0] as ShardResult).attestation).toMatchObject({ strength: 'owner-attested' })
+
+    const shard = reaching.shards[0] as ShardResult
+    expect(shard.verification.status).toBe('network-attested')
+    expect(shard.degraded).toBe(false)
+    expect(shard.quorum.kind).toBe('not-attempted')
+    expect(shard.attestation).toMatchObject({ kind: 'holds-no-verified-attestation' })
+    expect('kind' in shard.attestation && shard.attestation.reason).toContain('network-attested')
+    expect(JSON.stringify(shard.attestation)).not.toContain('owner-attested')
+    expect(reaching.attestation).toStrictEqual(shard.attestation)
+    expect(reaching.complete).toBe(true)
+  })
+
+  it('[47-REVIEW WR-04] refuses a declaring job with a sovereign shard before placement, by name, and calls no executor', async () => {
+    // CAP-01 refuses this pair at every node of this repository; the requestor refuses it too,
+    // up front, so it never depends on the executor having that guard (B18's unguarded node).
+    const nodes: readonly NodeDescriptor[] = [
+      { nodeId: 'alice-1', ownerId: 'alice', canExecuteSovereign: true, load: 0, certificate: 'carries-no-certificate' },
+    ]
+    const calls = new Map<string, number>()
+    const run = (record: typeof REACHING, shards: JobSpec['shards']) =>
+      submitJob(
+        {
+          moduleCid: MODULE_CID,
+          moduleRecord: record,
+          shards,
+          executors: [counted(honest('alice-1'), calls)],
+          nodes,
+          redundancy: 1,
+          onQuorumShortfall: 'runs-at-available-redundancy',
+        },
+        new MemoryBlockstore(),
+        { checkpoints: 'checkpoints-nothing' },
+      )
+    const sovereign = { value: { n: 1 }, label: 'sovereign', ownerId: 'alice' } as const
+    const open = { value: { n: 2 }, label: 'public' } as const
+
+    // The control: the same sovereign job without the declaration runs, agrees and is complete.
+    const plain = await run(PLAIN, [sovereign])
+    expect(plain.ok && plain.job.complete).toBe(true)
+    expect(total(calls)).toBe(1)
+    calls.clear()
+
+    // Declaring, sovereign alone or beside a public shard: refused whole, naming the shard.
+    for (const shards of [[sovereign], [open, sovereign]] as const) {
+      const refused = await run(REACHING, shards)
+      expect(refused).toStrictEqual({
+        ok: false,
+        error: { kind: 'reach-against-sovereign', partitionIndex: shards.length - 1, moduleCid: MODULE_CID.toString() },
+      })
+    }
+    expect(total(calls)).toBe(0)
+  })
+
+  it('never reports a job complete while a sovereign owner reads missing, when a node without CAP-01 answers a declaring sovereign shard (47-GAPS B18)', async () => {
+    // 47-REVIEW WR-04 made this pair unreachable through `submitJob` (refused before placement,
+    // above). The `complete` clause is kept as defence in depth, so it is read here directly:
+    // a real network-attested shard result, judged as the sovereign shard B18 named.
+    const calls = new Map<string, number>()
+    const run = await submitJob(specFor(REACHING, [counted(honest('a'), calls)], 1), new MemoryBlockstore(), {
+      checkpoints: 'checkpoints-nothing',
+    })
+    if (!run.ok) throw new Error(`fixture submission failed: ${JSON.stringify(run.error)}`)
+    const shards = run.job.shards
+    expect((shards[0] as ShardResult).verification.status).toBe('network-attested')
+    // The control: the same result judged as the public shard it was is complete.
+    expect(jobCompleteOver(shards, [{ value: { n: 1 }, label: 'public' }])).toBe(true)
+    expect(jobCompleteOver(shards, [{ value: { n: 1 }, label: 'sovereign', ownerId: 'alice' }])).toBe(false)
   })
 })

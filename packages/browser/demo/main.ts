@@ -55,6 +55,11 @@
 // pulls in `@libp2p/webrtc`. `packages/cloudflare/src/workerd-shims.ts` is the precedent, and
 // its header records what the same mistake cost there.
 import '../src/ice-observer-install.ts'
+// 47-GAPS A10. A relative import, not the barrel, as the line above: this page is the
+// function's one caller outside its spec, and both are in `@o2/browser`. No other package needs
+// it, and a barrel export reached only from inside the `window.o2` literal would be one more
+// `global-object-hop` row (`reachability-dispositions.ts`) for a symbol nobody outside imports.
+import { nameRecordFromTab } from '../src/tab-api.ts'
 import {
   canonicalCid,
   checkpointsInto,
@@ -69,6 +74,7 @@ import type {
   CanonicalValue,
   NodeCertificate,
   NodeDescriptor,
+  NameRecord,
   StartFailure,
   StartOutcome,
 } from '@o2/core'
@@ -83,6 +89,7 @@ import {
   parseResponse,
   publishStartOutcome,
   reduceJob,
+  requiredFeaturesFor,
   rpcAdmission,
   submitJobWithEgress,
 } from '@o2/net'
@@ -743,6 +750,23 @@ function armFunnel(): void {
  */
 export function funnelFacts(): { readonly active: boolean; readonly furthest: string | null } {
   return { active: funnel.active, furthest: funnel.furthest }
+}
+
+/**
+ * The running node's record of the runtimes it hosts, or `null` before a node runs —
+ * 47-GAPS B23 limit (3), Phase 47.2 (orchestrator ruling R9 item 4, research option A1).
+ *
+ * **Exported here rather than added to `TabApi`**, for {@link funnelFacts}' reason and reached
+ * the same way: a fixture imports the URL the page loaded. `TabApi` is what a visitor's page and
+ * an embedding host are handed, and a test seam belongs on neither.
+ *
+ * **Nothing in this page consumes it.** It exists so the observe line in `api.start`, the one
+ * production caller of `FunnelReporter.hostedRuntime`, is observable: a fixture records a
+ * runtime here the way a `hello` would, and that line is then what sends it to the funnel after
+ * consent. `hello -> record` itself is covered by `host-runtime.browser.test.ts`.
+ */
+export function hostedRuntimesOfThisTab(): BrowserNode['hostedRuntimes'] | null {
+  return node === null ? null : node.hostedRuntimes
 }
 
 /** Set once stage six has been reported, so the poll loop stops asking. */
@@ -1546,6 +1570,9 @@ async function discoveredPool(
   n: BrowserNode,
   peerIds: readonly string[],
   inputCid: CID,
+  // CAP-04 - the record the job dispatches, so a declaring module is looked up only among
+  // nodes that advertise network reach (47-18). Each surface passes its own.
+  record: NameRecord,
 ): Promise<DiscoveredPool> {
   const none: DiscoveredPool = { unnamed: [], descriptors: new Map() }
   const held = n.certificate
@@ -1570,7 +1597,10 @@ async function discoveredPool(
     // Both arms land on the same named absence, exactly as `peerCertificate`'s race does:
     // the one thing a lookup that decorates a placement may never do is throw into a job.
     discoverCandidates(
-      { inputCid },
+      {
+        inputCid,
+        requiredFeatures: requiredFeaturesFor(record),
+      },
       {
         rpc: n.rpc,
         // `verifiedPeers` and not `transport.peers` — `discover-candidates.ts`'s own
@@ -2276,6 +2306,10 @@ const api: TabApi = {
     // A peer dispatching work here changes what the surface must say, and the page
     // cannot poll for it — see `onActivity`.
     node.onActivity(notify)
+    // 47-GAPS B23 (owner ruling 2026-11-23): each runtime this node hosts goes to the funnel by
+    // its own capped name and version. `FunnelReporter.hostedRuntime` holds the report until
+    // consent, as it holds every stage report.
+    node.hostedRuntimes.observe((provider) => funnel.hostedRuntime(provider))
     // RUN-04 — which peers are relays, so `funnelTick` does not count stage three's connection
     // a second time as stage five. Recorded from what this tab actually started with.
     noteFunnelRelays(options.relayAddrs ?? [])
@@ -2586,7 +2620,7 @@ const api: TabApi = {
     }
     // NET-06 — awaited before the pool is composed, because what it answers is *who is in
     // it*. See `discoveredPool`; the same call supplies the descriptors below.
-    const pool = await discoveredPool(node, options.peerIds, moduleCid)
+    const pool = await discoveredPool(node, options.peerIds, moduleCid, PI_RECORD)
     const executors = [
       node.signingExecutor,
       ...options.peerIds.map((id) => new RemoteExecutor(id, node.rpc, 'dispatches-unauthenticated')),
@@ -2760,7 +2794,7 @@ const api: TabApi = {
     // NET-06 — as `runPi` above, and on every surface for that function's stated reason: a
     // lookup that ran on one Run button and not the others would place two differently
     // derived pools depending on which one a visitor pressed.
-    const pool = await discoveredPool(node, options.peerIds, moduleCid)
+    const pool = await discoveredPool(node, options.peerIds, moduleCid, PRIMES_RECORD)
     const executors = [
       node.signingExecutor,
       ...options.peerIds.map((id) => new RemoteExecutor(id, node.rpc, 'dispatches-unauthenticated')),
@@ -2832,6 +2866,7 @@ const api: TabApi = {
     // returning a zero, and catching it here is what turns the throw into a named gap in the
     // row instead of a failed run. Deriving these from the total would make the surface's
     // per-shard table a decomposition of one number and its agreement with the total vacuous.
+    // CAP-05: never `network-attested` here. PRIMES_RECORD declares no network reach.
     const perShard = result.job.shards.map((shard) => {
       if (shard.verification.status !== 'agreed') return null
       try {
@@ -2893,7 +2928,7 @@ const api: TabApi = {
 
     // NET-06 — as `runPi`, and this is the surface the Run button reaches, so it is the one
     // an ordinary visitor gets it on.
-    const pool = await discoveredPool(node, options.peerIds, moduleCid)
+    const pool = await discoveredPool(node, options.peerIds, moduleCid, KERNEL_RECORD)
     const executors = [
       // VER-08/VER-09/VER-10 — `signingExecutor`, not `executor`, and the difference is
       // the whole of what a visitor is told about this run. Both names reach the same
@@ -3115,6 +3150,8 @@ const api: TabApi = {
     const manifest = result.manifests[0]
     if (manifest === undefined) throw new Error('unreachable: no manifest for the sole guard')
 
+    // CAP-05: never `network-attested` here or in `agreeing` below. KERNEL_RECORD declares
+    // no network reach, and `submitJob` reads the class off that record.
     const statuses = result.job.shards.map((shard) =>
       shard.verification.status === 'agreed' ? readPartial(shard.verification.output).status : 'unagreed',
     )
@@ -3418,9 +3455,34 @@ const api: TabApi = {
     // produced descriptors; now the lookup also decides who is in the pool, so the pool
     // cannot be built before the module it is looked up against exists.
     const moduleCid = CID.parse(options.moduleCid)
+    // DET-03/DATA-08. Read through `@o2/core`'s own decoder rather than spread, and that is
+    // not style: this object arrived through structured cloning from whatever called
+    // `page.evaluate`, so its shape is whatever the harness sent and a spread would carry
+    // every extra property straight into a signed-payload comparison. `nameRecordFromTab`
+    // reads exactly the fields `payloadOf` hashes and no others.
+    //
+    // **It replaced a field-by-field rebuild, and that rebuild lost fields twice** — each
+    // time a field was added to the signed payload and not to its list. `delegation` first:
+    // its absence turned every demo dispatch into `untrusted-signer` the day the demo records
+    // became delegated (the list named six of eight). Then `wantsNetworkReach` and
+    // `wantedHosts` (47-GAPS A10): a declaring module crossed as a non-declaring one, refused
+    // as `bad-signature` wherever a signature is checked and run as non-declaring where none
+    // is. The decoder is the one list, and it refuses a malformed record by name here rather
+    // than handing every executor something that is not one.
+    //
+    // **Hoisted above the lookup by 47-18**: the lookup's `requiredFeatures` are read off this
+    // record (CAP-04), so it must be decoded first. A malformed record still dispatches
+    // nothing; it now also asks nobody.
+    const moduleRecord = nameRecordFromTab(options.moduleRecord)
+    if (moduleRecord === null) {
+      throw new Error(
+        'runJob: moduleRecord is not a well-formed name record (decodeNameRecord refused it); ' +
+          'nothing was dispatched',
+      )
+    }
     // NET-06 — as `runPi`. This surface is the bring-your-own form, so the module a
     // visitor names is what `providers` is asked about.
-    const pool = await discoveredPool(n, options.peerIds, moduleCid)
+    const pool = await discoveredPool(n, options.peerIds, moduleCid, moduleRecord)
     // AUTH-03 — minted here rather than inside a supplier, because signing is asynchronous
     // and `CapabilitySupplier` is not. Over BOTH populations: a discovered candidate is
     // dispatched to on the same terms as a listed one, and giving one a chain and the other
@@ -3477,36 +3539,6 @@ const api: TabApi = {
           ),
       ),
     ]
-    // DET-03/DATA-08. Rebuilt field by field rather than spread, and that is not style:
-    // this object arrived through structured cloning from whatever called
-    // `page.evaluate`, so its shape is whatever the harness sent and a spread would carry
-    // every extra property straight into a signed-payload comparison. Only `cid` changes
-    // form — it crossed as a string because a `CID` instance does not survive the clone;
-    // see `TabNameRecord`.
-    const moduleRecord = {
-      name: options.moduleRecord.name,
-      cid: CID.parse(options.moduleRecord.cid),
-      version: options.moduleRecord.version,
-      expiresAt: options.moduleRecord.expiresAt,
-      signer: options.moduleRecord.signer,
-      signature: options.moduleRecord.signature,
-      // Task #4. Named field by field for the SAME reason the five above are — a spread would
-      // carry whatever the harness attached — and present only when the sender sent one, so a
-      // record signed directly by an anchor still hashes exactly as it did before delegations
-      // existed. Its absence here is what turned every demo dispatch into `untrusted-signer`
-      // the first time the demo records became delegated: this list must name every field
-      // `payloadOf` hashes, and it named six of eight.
-      ...(options.moduleRecord.delegation === undefined
-        ? {}
-        : {
-            delegation: {
-              root: options.moduleRecord.delegation.root,
-              delegate: options.moduleRecord.delegation.delegate,
-              expiresAt: options.moduleRecord.delegation.expiresAt,
-              signature: options.moduleRecord.delegation.signature,
-            },
-          }),
-    }
     // DATA-10, WIRE-03 — the shard label is the caller's, defaulting to public.
     //
     // **A page may submit owner-pinned data, and the reason is not a concession.**
@@ -3592,6 +3624,13 @@ const api: TabApi = {
     const manifest = result.manifests[0]
     if (manifest === undefined) throw new Error('unreachable: no manifest for the sole guard')
 
+    // CAP-05. A shard below CAN be `network-attested` since 47-GAPS A10: `TabNameRecord` now
+    // carries `wantsNetworkReach`, and `submitJob` reads the class off that record. The three
+    // per-shard vectors read such a shard as not agreed (-1, [], 0), which is what it is: one
+    // answer, never compared. `failures` skips it, because its entries are earlier attempts
+    // that did not answer, not reasons it did not agree. `statuses` names the class per shard
+    // (47-GAPS A20), so a reader can tell such a shard from one that never answered; `complete`
+    // and `attestation` are `JobResult`'s own.
     return {
       complete: result.job.complete,
       partitions: result.job.shards.map((s) =>
@@ -3604,6 +3643,8 @@ const api: TabApi = {
       replicas: result.job.shards.map((s) =>
         s.verification.status === 'agreed' ? s.verification.replicas : 0,
       ),
+      // 47-GAPS A20. Passed through, never derived.
+      statuses: result.job.shards.map((s) => s.verification.status),
       verificationMultiplier: result.job.verificationMultiplier,
       fetched: n.blockstore.fetched,
       rejected: n.blockstore.rejected,
@@ -3617,7 +3658,9 @@ const api: TabApi = {
       // distinction — `two-tabs.e2e.test.ts` reads the resolver's own wording out of
       // here rather than inferring it from a boolean that a flaky run also produces.
       failures: result.job.shards.flatMap((s) =>
-        s.verification.status === 'agreed' ? [] : [...s.verification.failures],
+        s.verification.status === 'agreed' || s.verification.status === 'network-attested'
+          ? []
+          : [...s.verification.failures],
       ),
       // `JobResult`'s own, as in `runColouring` above.
       attestation: result.job.attestation,

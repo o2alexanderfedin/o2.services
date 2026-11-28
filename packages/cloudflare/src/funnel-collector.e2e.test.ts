@@ -61,7 +61,7 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { DatabaseSync } from 'node:sqlite'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import { FUNNEL_SCHEMA_DIGEST } from '@o2/net'
+import { FUNNEL_RUNTIME_NAME_MAX_CHARS, FUNNEL_RUNTIME_VERSION_MAX_CHARS, FUNNEL_SCHEMA_DIGEST } from '@o2/net'
 import { CLIENT_ADDRESS_HEADER } from './websocket-connection.ts'
 import { CLIENT_COUNTRY_HEADER } from './funnel-collector.ts'
 
@@ -353,6 +353,22 @@ describe('criterion 4 — the dump, checked against the store and not against th
     ).toContain('/journal/funnel')
   })
 
+  /**
+   * 47-GAPS B23 (owner ruling 2026-11-23): a hosted runtime at the widest label the caps admit,
+   * and the labels are all hex, which is the shape the scan in the next case calls an
+   * identifier. Banked here so that scan reads a non-empty `byRuntime`. With the caps at 15 no
+   * admissible label is identifier-shaped, so the next case stays green over this record; at 16
+   * a 16-hex version would be, and the next case goes red (ledger B23j).
+   */
+  it('B23: banks a hosted runtime at the widest label the caps admit, and the labels are hex', async () => {
+    const hex = '0123456789abcdef'.repeat(4)
+    const runtimeName = hex.slice(0, FUNNEL_RUNTIME_NAME_MAX_CHARS)
+    const runtimeVersion = hex.slice(0, FUNNEL_RUNTIME_VERSION_MAX_CHARS)
+    expect(await report({ kind: 'runtime', population: 'opted-in-only', runtimeName, runtimeVersion })).toBe(204)
+    const after = (await readFunnel()) as unknown as { byRuntime: Record<string, number> }
+    expect(after.byRuntime).toEqual({ [`${runtimeName}|${runtimeVersion}`]: 1 })
+  })
+
   it('holds no IP address and no cross-session identifier — every key, every byte', () => {
     const rows = dumpStore()
     const keys = rows.map((row) => row.key)
@@ -420,13 +436,16 @@ describe('criterion 4 — the dump, checked against the store and not against th
     //    healthy record, which is what it did.
     //
     //    Deriving the expected set from the record would also be worthless — an assertion
-    //    must not reuse the value it tests. So the seven names are typed in, and a field
+    //    must not reuse the value it tests. So the seven names (eight since 2026-11-23) are typed in, and a field
     //    added to the banked record without a person editing this line fails here.
     expect(
       Object.keys(record as object).sort(),
       `the funnel record carries a field nothing declared. ${where}`,
     ).toEqual(
       [
+        // 47-GAPS B23, 2026-11-23: added by hand, as the note above asks. It stays inside the
+        // identifier scan below; the case before this one banks a cell in it.
+        'byRuntime',
         'byStageHour',
         'entered',
         'population',

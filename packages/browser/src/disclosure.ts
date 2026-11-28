@@ -180,9 +180,38 @@
  * below"* clause is unchanged and still true — what leaves is still that key and nothing else;
  * what changed is that it is now the same key next time, which the answer below it states.
  *
+ * ## Version 9, 2026-11-23 — the counted record gains the hosted runtime, by owner ruling
+ *
+ * 47-GAPS B23. The owner ruled: *"add the hosted runtime's name and version to the usage
+ * telemetry, length-capped, with the disclosure updated."* The code and this text change in
+ * the same commit series. Version 8's *"That is the entire list"* would be false the moment
+ * the funnel counted a runtime that the list did not name, which is the v4 -> v5 defect again.
+ *
+ * What the line now adds, and every part of it is a fact about the code:
+ *
+ * - **The two values and their caps**: the runtime name and the runtime version, each cut to 15
+ *   characters (`FUNNEL_RUNTIME_NAME_MAX_CHARS`, `FUNNEL_RUNTIME_VERSION_MAX_CHARS`).
+ *   `disclosure-four-elements.node.test.ts` reads both figures from those constants, so a
+ *   change to a cap without a change to this text is red.
+ * - **The alphabet**: letters, digits and `. _ + -`. A value with any other character is not
+ *   sent at all (`funnelRuntimeLabel`).
+ * - **Once a visit, on its own**: the runtime report has no step, hour or country beside it
+ *   (`FunnelRuntimeReport`).
+ * - **What the page adds to it: nothing.** The value is what the runtime says in `hello`.
+ *   The page cannot make a runtime name itself honestly, so the text does not claim the name
+ *   says nothing about the visitor. What bounds it is the cap: 15 characters cannot hold a run
+ *   the store's identifier scan (`funnel-collector.e2e.test.ts`) matches, and `byRuntime`
+ *   keeps at most 64 pairs.
+ *
+ * **What this version does NOT claim.** It does not say what the runtime's provider learns
+ * by other means. A runtime is page code, and the page that loads it is the visitor's choice.
+ * It also says nothing about the start report. The ruling names the telemetry, and
+ * `DISCLOSURE.reporting` is unchanged because the start row is unchanged.
+ *
  * Pure module — no DOM, no storage, no side effects at import.
  */
 
+import { FUNNEL_RUNTIME_NAME_MAX_CHARS, FUNNEL_RUNTIME_VERSION_MAX_CHARS } from '@o2/net'
 import { DISCLOSED_DATA_COST_BYTES } from './data-cost.ts'
 
 /**
@@ -191,7 +220,7 @@ import { DISCLOSED_DATA_COST_BYTES } from './data-cost.ts'
  * A test asserts that this constant appears in the rendered gate, so a silent
  * edit to the terms fails rather than quietly re-using an old agreement.
  */
-export const DISCLOSURE_VERSION = '8'
+export const DISCLOSURE_VERSION = '9'
 
 /**
  * Why the current version differs from the one before it.
@@ -247,16 +276,13 @@ export const DISCLOSURE_VERSION = '8'
  * whichever of the two sentences is the true one, so the guard fires in both directions.
  */
 export const CONSENT_VERSION_NOTE: string =
-  'this page keeps a node key again, and now it is sealed under a passphrase you choose. ' +
-  'Version 7 told you the opposite — that a fresh key was made each visit and written ' +
-  'nowhere, so that two visits were two different nodes. That has changed: you are now asked ' +
-  'to register with a passphrase on the way in, and the key is stored in this browser ' +
-  'encrypted under it, so your next visit is the same node rather than a stranger. Nothing ' +
-  'runs and no key is made until you register or log in. The passphrase is held for one ' +
-  'visit, is never written down anywhere by this page, and cannot be recovered by anybody, ' +
-  'because there is no account and no server here to recover it from. If an earlier version ' +
-  'of this page left a key here in the clear, registering seals that same key where it is, ' +
-  'so you keep the node you already were'
+  'the list of what this page counts about a visit has two more values in it. If a program ' +
+  'on this page runs inside your node as a hosted runtime, that runtime\u2019s own name and ' +
+  `version are now counted — cut to ${String(FUNNEL_RUNTIME_NAME_MAX_CHARS)} and ` +
+  `${String(FUNNEL_RUNTIME_VERSION_MAX_CHARS)} characters, once per visit, with nothing ` +
+  'about you, your step, the hour or your country beside them. This page sends what that ' +
+  'program calls itself and adds nothing to it. Nothing else changed: the counters still begin only when you allow the ' +
+  'work to run, and a visitor who declines is still counted nowhere'
 
 export interface DisclosureLine {
   /** Short label — the question a visitor is actually asking. */
@@ -375,7 +401,14 @@ export const DISCLOSURE: Disclosure = {
         'people building this can see where visitors get stuck. For the two steps where your ' +
         'browser tries to reach another browser, three coarse values travel beside the count: ' +
         'a two-letter country code, a rough label for the kind of connection you are on, and ' +
-        'the hour of the day in UTC. That is the entire list. There is no identifier of any ' +
+        'the hour of the day in UTC. If a program on this page runs inside your node as a ' +
+        'hosted runtime, two more values are sent, once per visit and in a count of their own: ' +
+        `the runtime name, cut to ${String(FUNNEL_RUNTIME_NAME_MAX_CHARS)} characters, and the ` +
+        `runtime version, cut to ${String(FUNNEL_RUNTIME_VERSION_MAX_CHARS)}, exactly as that ` +
+        'program names itself, and only if both use plain letters, digits and the marks . _ + - ' +
+        '— otherwise nothing about it is sent. This page sends what that program calls itself ' +
+        'and adds nothing to it, and no step, hour or country travels with them. ' +
+        'That is the entire list. There is no identifier of any ' +
         'kind in it — nothing that joins two of your visits together and nothing that joins a ' +
         'step to you — and your network address is used to work out the two-letter country ' +
         'and is then gone. An hour is not a time, and two letters is a country rather than a ' +

@@ -133,6 +133,47 @@ import { chromiumFixtureArgs, fixtureViteCacheDir } from './e2e-browser-launch.t
  * three sit in an order — 2000 x 100 tolerates ≥2000 ms, 500 x 400 needs ≤1000 ms,
  * 250 x 250 needs ≤250 ms — and that order, not the size column, is the finding.
  *
+ * ## AMENDED 2026-11-21: the pair is re-sited on 125 x 500, and read as ratios
+ *
+ * Everything above is history from the host it was measured on, inferred to be an Apple M1
+ * Pro with 8 cores (47.1-GAPS G3(b)). It is kept as written. On the host this repository
+ * runs on now, an Intel Xeon W-3245 with 32 logical cores, `x86_64` macOS, with the same
+ * Chromium (revision 1234, Chrome for Testing 151.0.7922.34), **250 x 250 caches at the
+ * default window**. Three runs of this file, alone, host load/core 0.41 to 0.50: `quiet-default`
+ * visit 1 wrote `wasm.SerializeModule` and 230,085 B each time, and visit 2 read it back. So
+ * the "uncached at default" half of the pair did not exist here, and the case was red for
+ * that reason and not for a code change.
+ *
+ * The order is not the M1 Pro's. A default-window sweep on this host, chained, 60,000 calls,
+ * one fresh profile per shape, visits settled 15 s and 8 s:
+ *
+ * | shape | default, visit 1 | `--wasm-caching-timeout-ms=0`, visit 1 |
+ * |---|---|---|
+ * | 500 x 400 | CACHES 675,562 B, 1 run | (not run) |
+ * | 4000 x 50 | CACHES 114,104 B, 1 run | (not run) |
+ * | 1000 x 400 | CACHES 1,067,454 B, 1 run | (not run) |
+ * | 1000 x 150 | 72 B, 3 of 3 runs | CACHES 3,337,523 B, 1 run |
+ * | 125 x 500 | 72 B, 3 of 3 runs | CACHES 535,585 B, 1 run |
+ * | 100 x 1000 | 72 B, 3 of 3 runs | CACHES 791,214 B, 1 run |
+ * | 250 x 1000 | 72 B, 3 of 3 runs | CACHES 3,980,438 B, 1 run |
+ *
+ * 500 x 400, which never cached on the M1 Pro, caches here, and 1000 x 150, which was flaky
+ * there, is stable uncached here. **So the claim the pair carries is unchanged and the
+ * subject moved**: one shape, uncached at the default window and cached with the timer
+ * disabled, one Chromium argument apart. 125 x 500 was chosen from the four stable shapes
+ * because its heat is the cheapest (about 1.3 s). Whether it stays uncached at the default
+ * window on the M1 Pro is **not measured**.
+ *
+ * The two bounds that went red are now ratios against readings taken in the same run. They
+ * are not thresholds carried over from another machine:
+ *
+ * - **Uncached** is `entry / quietDefault > UNCACHED_RATIO`, where `entry` is the
+ *   `hot-platform` profile's visit 1. That profile is a module this run proved writes an
+ *   entry (its own case asserts the write trace).
+ * - **The pair** is `quietDisabled / quietDefault > PAIR_RATIO`, at visit 1 of each.
+ *
+ * The bounds and the populations they were chosen from are documented at the constants.
+ *
  * ## A hypothesis that fit the arithmetic and was false anyway
  *
  * V8's own accounting, read for the first time with `--trace-wasm-compilation-times`
@@ -223,7 +264,12 @@ const HOT_LOADER_ARM = syntheticArtifact({ ...CHAINED_HOT, functions: CHAINED_HO
  * published fixture, and `streaming-load.browser.test.ts` pins byte-exact output for
  * the shapes that are.
  */
-const QUIET_SHAPE = { functions: 250, opsPerFunction: 250, chained: true } as const
+//
+// AMENDED 2026-11-21: the shape is 125 x 500, not 250 x 250. The text above is the M1 Pro
+// reading and is kept as history. On the 32-core Xeon this repository runs on now, 250 x 250
+// caches at the default window (230,085 B, 3 of 3 runs), and 125 x 500 stays at the 72 B floor
+// (3 of 3 runs) and caches with the timer disabled. See the amendment in the module comment.
+const QUIET_SHAPE = { functions: 125, opsPerFunction: 500, chained: true } as const
 const QUIET_DEFAULT_ARM = syntheticArtifact(QUIET_SHAPE)
 /** A distinct module for the other profile, for the reason the other arms are distinct. */
 const QUIET_DISABLED_ARM = syntheticArtifact({ ...QUIET_SHAPE, functions: QUIET_SHAPE.functions + 1 })
@@ -671,6 +717,45 @@ async function visit(profile: Profile, index: number, settleMs: number, arms: re
  */
 const INDEX_ONLY_CEILING = 4096
 
+/**
+ * How many times smaller than a known entry a reading must be to count as **uncached**.
+ *
+ * The comparison is taken within one run, and `entry` is that run's `hot-platform` visit 1.
+ * Added 2026-11-21 for the quiet pair, in place of the `< 4096` absolute bound that pair used.
+ * Populations measured on the 32-core Xeon, as `entry / reading`:
+ *
+ * - **Uncached (the true arm).** 57,368 / 72 = **797** in each baseline run. The 72 B floor
+ *   comes from both the straight-line profile and the 125 x 500 sweep.
+ * - **Cached (the false arm).** 250 x 250 at the default window gave 57,368 / 230,085 =
+ *   **0.25**, in 3 of 3 runs. Planted (ledger `NF18`, both quiet profiles flagged), 125 x 500
+ *   gave 57,368 / 476,265 = **0.12**.
+ *
+ * The re-sited file, three runs on 2026-11-21 (load/core 0.28 to 0.41), read 57,368 / 72 =
+ * 797 on both visits of every run.
+ *
+ * 16 is about 50 times below the first population and 64 times above the second. With
+ * `entry` at 57,368 B, it admits a reading up to 3,585 B, which is still below the 4096
+ * ceiling it replaces. So the new bound does not admit anything the old one refused.
+ */
+const UNCACHED_RATIO = 16
+
+/**
+ * How many times larger `quiet-disabled` visit 1 must be than `quiet-default` visit 1.
+ *
+ * It was `10` until 2026-11-21. Populations measured on the 32-core Xeon:
+ *
+ * - **Flag honoured (the true arm).** 125 x 500 gave 535,585 / 72 = **7,439** in the sweep.
+ *   The re-sited file's three runs gave 406,380 / 72 = **5,644** (twice) and
+ *   497,150 / 72 = **6,905**. The `quiet-disabled` module is 126 x 500.
+ * - **Flag ignored or on both (the false arm).** Planted, flag removed from `quiet-disabled`
+ *   (ledger `NF19`): 72 / 72 = **1**. Planted, flag on both (`NF18`): 406,380 / 476,265 =
+ *   **0.85**. A silently ignored `--js-flags` would produce the first of these.
+ *
+ * 100 is about 56 times below the lowest true reading and 100 times above the false ones,
+ * and stricter than the 10 it replaces.
+ */
+const PAIR_RATIO = 100
+
 const straightReadings: VisitReading[] = []
 const hotPlatformReadings: VisitReading[] = []
 const hotLoaderReadings: VisitReading[] = []
@@ -837,12 +922,24 @@ describe('AOT-05 — the code cache is written and read back, once the module ca
     expect(last.jsCacheBytes).toBeGreaterThan(first.jsCacheBytes)
   })
 
-  it('leaves 250x250 uncached at V8\'s default quiescence window, reproducing the residual', () => {
+  it('leaves the quiet shape uncached at V8\'s default quiescence window, reproducing the residual', () => {
     // The row the sweep recorded as "never writes". It is reproduced here rather than
     // quoted, because it is the half of the pair that carries the contrast: without it,
     // the flagged profile below is a module that caches, which was never in doubt.
+    //
+    // AMENDED 2026-11-21: the title said `250x250`, and the shape is now 125 x 500 (see
+    // QUIET_SHAPE). The bound is a ratio against this run's own known entry, not `< 4096`.
+    // The ratio is asserted first, so a planted defect shows it going red rather than
+    // only the trace line after it.
+    const entry = hotPlatformReadings[0]
+    expect(entry).toBeDefined()
+    if (entry === undefined) return
+    expect(entry.writeTraceEvents, 'the calibration entry was itself not written').toEqual(CACHE_WRITE_TRACE_NAMES)
     for (const reading of quietDefaultReadings) {
-      expect(reading.wasmCacheBytes, `quiet-default visit ${reading.visit}`).toBeLessThan(INDEX_ONLY_CEILING)
+      expect(
+        entry.wasmCacheBytes / reading.wasmCacheBytes,
+        `quiet-default visit ${reading.visit}: entry ${entry.wasmCacheBytes} B / reading ${reading.wasmCacheBytes} B`,
+      ).toBeGreaterThan(UNCACHED_RATIO)
       expect(reading.writeTraceEvents).toEqual([])
       expect(reading.readTraceEvents).toEqual([])
     }
@@ -869,12 +966,16 @@ describe('AOT-05 — the code cache is written and read back, once the module ca
     expect(flaggedFirst).toBeDefined()
     expect(flaggedSecond).toBeDefined()
     if (first === undefined || flaggedFirst === undefined || flaggedSecond === undefined) return
+    // The comparison stated as a ratio within the run, which is what makes it a reading
+    // of the flag rather than of this machine on this day. AMENDED 2026-11-21: the bound is
+    // PAIR_RATIO (was 10), and it is asserted first so that a plant shows it red.
+    expect(
+      flaggedFirst.wasmCacheBytes / first.wasmCacheBytes,
+      `quiet-disabled ${flaggedFirst.wasmCacheBytes} B / quiet-default ${first.wasmCacheBytes} B`,
+    ).toBeGreaterThan(PAIR_RATIO)
     expect(flaggedFirst.writeTraceEvents).toEqual(CACHE_WRITE_TRACE_NAMES)
     expect(flaggedSecond.readTraceEvents).toEqual(CACHE_READ_TRACE_NAMES)
     expect(flaggedFirst.wasmCacheBytes).toBeGreaterThan(INDEX_ONLY_CEILING)
-    // The comparison stated as a ratio within the run, which is what makes it a reading
-    // of the flag rather than of this machine on this day.
-    expect(flaggedFirst.wasmCacheBytes).toBeGreaterThan(first.wasmCacheBytes * 10)
   })
 
   it('reports every reading, including the figures it deliberately does not assert', () => {
@@ -909,9 +1010,11 @@ describe('AOT-05 — the code cache is written and read back, once the module ca
     lines.push(
       '  RESIDUAL SETTLED 2026-08-14: the governing variable is V8\'s quiescence window' +
         ' (--wasm-caching-timeout-ms), not module size, not function count, and not bytes of' +
-        ' top-tier code. The quiet-default and quiet-disabled rows above are the same 250x250' +
-        ' shape one Chromium argument apart: uncached at the default 2000 ms, cached at 0.',
+        ' top-tier code. The quiet-default and quiet-disabled rows above are the same' +
+        ` ${QUIET_SHAPE.functions}x${QUIET_SHAPE.opsPerFunction} shape one Chromium argument apart:` +
+        ' uncached at the default 2000 ms, cached at 0. (250x250 on the M1 Pro; re-sited 2026-11-21.)',
     )
+    lines.push(`  quiet arms ${QUIET_DEFAULT_ARM.length} B / ${QUIET_DISABLED_ARM.length} B`)
     lines.push('  Limitations of this reading, published rather than dropped:')
     lines.push('    - automation-driven Chromium with fresh temporary profiles; neither isolated as a factor')
     lines.push('    - a loopback http origin, not the https gateway a deployment would use')

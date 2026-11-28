@@ -9,14 +9,23 @@ import {
   signNameDelegation,
   signResult,
   toHex,
+  verifyChain,
 } from '@o2/core'
-import type { AttestedResult, CanonicalValue, NameRecord, ResultAttestation } from '@o2/core'
+import type { AttestedResult, CanonicalValue, Delegation, NameRecord, ResultAttestation } from '@o2/core'
 import { describe, expect, it } from 'vitest'
 // Test-only relative import, the same one `distributed.test.ts` documents: `@o2/core`'s
 // export map exposes only its public entry, and adding a fixtures export would modify
 // the kernel package. Reaching the file directly keeps the fixture DRY.
 import { MODULE_WRITES_PARTITION } from '../../core/src/executor/fixtures.ts'
-import { encodeRequest, encodeResponse, parseRequest, parseResponse } from './protocol.ts'
+import {
+  decodeReachGrantsFile,
+  describeReachGrantsFileFailure,
+  encodeRequest,
+  encodeResponse,
+  parseRequest,
+  parseResponse,
+} from './protocol.ts'
+import type { ReachGrantsFileFailure } from './protocol.ts'
 
 /**
  * DET-03 / DATA-08 at the wire — a signed name record survives the crossing.
@@ -205,6 +214,138 @@ describe('DET-03 — a signed module record crosses the wire and still verifies'
     expect(carried.wantsNetworkReach).toBe(true)
     // The assertion that matters, per the DELEGATED case's own comment: re-verification,
     // not field equality, proves the bytes the publisher signed survived the wire intact.
+    expect(new SignedNameResolver([publisher.pub]).accept(carried, NOW).ok).toBe(true)
+  })
+
+  it('carries a DECLARED HOST LIST across the wire so it still verifies, and a swapped host is a forgery', () => {
+    // CAP-03, wire half. The Phase 46 codec trap again: a field `payloadOf` hashes and either
+    // wire half drops arrives as a record nobody signed, and the receiver reports
+    // `bad-signature` for a transport bug. So the proof is re-verification of the decoded
+    // record, never a comparison of its fields.
+    const declared = signName(publisher.priv, {
+      name: 'host-declaring',
+      cid: record.cid,
+      version: 1,
+      expiresAt: record.expiresAt,
+      wantsNetworkReach: true,
+      wantedHosts: ['api.example.com'],
+    })
+    expect(declared.wantedHosts).toEqual(['api.example.com'])
+    const resolver = new SignedNameResolver([publisher.pub])
+    expect(resolver.accept(declared, NOW).ok).toBe(true)
+
+    const parsed = parseRequest(
+      encodeRequest({
+        kind: 'exec',
+        task: {
+          moduleCid,
+          inputCid: moduleCid,
+          partitionIndex: 0,
+          partitionCount: 1,
+          label: 'public',
+          moduleRecord: declared,
+        },
+      }),
+    )
+
+    expect(parsed).not.toBeNull()
+    if (parsed === null || parsed.kind !== 'exec') return
+    const carried = parsed.task.moduleRecord
+    expect(carried).toBeDefined()
+    if (carried === undefined) return
+
+    expect(carried.wantedHosts).toEqual(['api.example.com'])
+    expect(resolver.accept(carried, NOW).ok).toBe(true)
+
+    // The host the publisher signed is the only one that verifies: the same decoded record
+    // with a different host is refused as a forgery, by name.
+    const swapped = resolver.accept({ ...carried, wantedHosts: ['evil.example.com'] }, NOW)
+    expect(swapped.ok).toBe(false)
+    if (swapped.ok) return
+    expect(swapped.failure.kind).toBe('bad-signature')
+  })
+
+  it('refuses the WHOLE frame for a malformed host list rather than parsing a record with the list dropped', () => {
+    // CAP-03, wire half, refusal side. Every frame below is a genuinely signed record's encoded
+    // value with ONE edit to `wantedHosts` (or to the reach declaration beside it) — never a
+    // record assembled by hand that nobody signed — so the only thing that can make the parse
+    // fail is the edit. The assertion is `null` for the whole request: a parser that dropped
+    // the field instead would hand the resolver a record the publisher never signed, and the
+    // refusal would arrive later as `bad-signature`, a parsing choice wearing a forgery's name.
+    const declared = signName(publisher.priv, {
+      name: 'hosts-malformed',
+      cid: record.cid,
+      version: 1,
+      expiresAt: record.expiresAt,
+      wantsNetworkReach: true,
+      wantedHosts: ['a.example.com', 'b.example.com'],
+    })
+    const frame = (moduleRecord: NameRecord) =>
+      encodeRequest({
+        kind: 'exec',
+        task: {
+          moduleCid,
+          inputCid: moduleCid,
+          partitionIndex: 0,
+          partitionCount: 1,
+          label: 'public',
+          moduleRecord,
+        },
+      })
+    const edited = (edit: (moduleRecord: Record<string, CanonicalValue>) => void): CanonicalValue => {
+      // An `exec` frame is flat: the record sits at its top level beside `moduleCid`.
+      const value = frame(declared) as Record<string, CanonicalValue>
+      const moduleRecord = { ...(value['moduleRecord'] as Record<string, CanonicalValue>) }
+      edit(moduleRecord)
+      return { ...value, moduleRecord }
+    }
+
+    // The control: the same frame, unedited, parses and the record still verifies.
+    const control = parseRequest(edited(() => {}))
+    expect(control).not.toBeNull()
+    if (control === null || control.kind !== 'exec') return
+    expect(control.task.moduleRecord?.wantedHosts).toEqual(['a.example.com', 'b.example.com'])
+    expect(new SignedNameResolver([publisher.pub]).accept(control.task.moduleRecord as NameRecord, NOW).ok).toBe(true)
+
+    const malformed: readonly (readonly [string, (moduleRecord: Record<string, CanonicalValue>) => void])[] = [
+      ['a string', (r) => { r['wantedHosts'] = 'a.example.com' }],
+      ['contains a number', (r) => { r['wantedHosts'] = ['a.example.com', 7] }],
+      ['empty', (r) => { r['wantedHosts'] = [] }],
+      ['unsorted', (r) => { r['wantedHosts'] = ['b.example.com', 'a.example.com'] }],
+      ['duplicated', (r) => { r['wantedHosts'] = ['a.example.com', 'a.example.com', 'b.example.com'] }],
+      ['upper-case', (r) => { r['wantedHosts'] = ['A.example.com', 'b.example.com'] }],
+      ['a wildcard over one label', (r) => { r['wantedHosts'] = ['*.com', 'a.example.com'] }],
+      ['an IP literal', (r) => { r['wantedHosts'] = ['127.0.0.1', 'a.example.com'] }],
+      ['without wantsNetworkReach', (r) => { delete r['wantsNetworkReach'] }],
+    ]
+    for (const [what, edit] of malformed) {
+      expect(parseRequest(edited(edit)), what).toBeNull()
+    }
+  })
+
+  it('still parses and verifies a record that declares nothing, with no wantedHosts key on either side', () => {
+    const encoded = encodeRequest({
+      kind: 'exec',
+      task: {
+        moduleCid,
+        inputCid: moduleCid,
+        partitionIndex: 0,
+        partitionCount: 1,
+        label: 'public',
+        moduleRecord: record,
+      },
+    })
+    const moduleRecord = (encoded as Record<string, CanonicalValue>)['moduleRecord']
+    expect(moduleRecord).toBeDefined()
+    expect(Object.hasOwn(moduleRecord as object, 'wantedHosts')).toBe(false)
+
+    const parsed = parseRequest(encoded)
+    expect(parsed).not.toBeNull()
+    if (parsed === null || parsed.kind !== 'exec') return
+    const carried = parsed.task.moduleRecord
+    expect(carried).toBeDefined()
+    if (carried === undefined) return
+    expect(Object.hasOwn(carried, 'wantedHosts')).toBe(false)
     expect(new SignedNameResolver([publisher.pub]).accept(carried, NOW).ok).toBe(true)
   })
 
@@ -634,4 +775,363 @@ describe('what a node said about its own result survives the wire', async () => 
     const encoded = encodeResponse(reply(value)) as { readonly [k: string]: CanonicalValue }
     return encoded['attestation'] as CanonicalValue
   }
+})
+
+/**
+ * CAP-02 at the wire: an operator's reach grant is an ordinary `Delegation` with the ability
+ * `'reach'` and two optional signed fields, `hosts` and `subject`. A field the type and the
+ * payload carry but the codec drops is the bug this repository has already shipped once, so the
+ * strong assertion is re-verification through `verifyChain`, not field equality.
+ */
+describe('CAP-02 - a reach delegation crosses the wire and still verifies', () => {
+  const operator = keypair(31)
+  const node = keypair(32)
+  const reachOptions = {
+    ownerKey: operator.pub,
+    ownerId: operator.pub,
+    audience: node.pub,
+    ability: 'reach' as const,
+    now: NOW,
+  }
+
+  function reachLink(): Delegation {
+    return delegate(operator.priv, {
+      audience: node.pub,
+      ownerId: operator.pub,
+      abilities: ['reach'],
+      expiresAt: EXPIRES,
+      hosts: ['api.example.com'],
+      subject: { moduleCid: moduleCid.toString() },
+    })
+  }
+
+  function reachFrame(chain: readonly Delegation[]): CanonicalValue {
+    return encodeRequest({
+      kind: 'exec',
+      task: { moduleCid, inputCid: moduleCid, partitionIndex: 0, partitionCount: 1, label: 'public' },
+      capability: chain,
+    })
+  }
+
+  it('carries the reach ability, hosts and subject, so the parsed chain re-verifies, and a swapped host is a bad signature', () => {
+    const chain = [reachLink()]
+    expect(verifyChain(chain, reachOptions).ok).toBe(true)
+
+    const parsed = parseRequest(reachFrame(chain))
+    expect(parsed).not.toBeNull()
+    if (parsed === null || parsed.kind !== 'exec') return
+    const carried = parsed.capability ?? []
+    expect(carried).toHaveLength(1)
+    expect(carried[0]?.abilities).toEqual(['reach'])
+    expect(carried[0]?.hosts).toEqual(['api.example.com'])
+    expect(carried[0]?.subject).toEqual({ moduleCid: moduleCid.toString() })
+    expect(verifyChain(carried, reachOptions).ok).toBe(true)
+
+    const swapped = [{ ...carried[0]!, hosts: ['evil.example.com'] }]
+    const refused = verifyChain(swapped, reachOptions)
+    expect(refused.ok).toBe(false)
+    if (refused.ok) return
+    expect(refused.failure.kind).toBe('bad-signature')
+  })
+
+  /** The encoded frame with link 0's encoded value edited, so every case starts from a genuinely signed link. */
+  function editedFrame(edit: (link: { [k: string]: CanonicalValue }) => void): CanonicalValue {
+    const frame = reachFrame([reachLink()]) as { [k: string]: CanonicalValue }
+    const links = frame['capability'] as { [k: string]: CanonicalValue }[]
+    const link = { ...links[0]! }
+    edit(link)
+    return { ...frame, capability: [link] }
+  }
+
+  it('admits the unedited frame these refusals are built from, and it re-verifies', () => {
+    // The control: every refusal below would pass against a parser that refused every frame.
+    const parsed = parseRequest(editedFrame(() => {}))
+    expect(parsed).not.toBeNull()
+    if (parsed === null || parsed.kind !== 'exec') return
+    expect(verifyChain(parsed.capability ?? [], reachOptions).ok).toBe(true)
+  })
+
+  it('refuses the whole frame for a malformed reach field, never repairing it', () => {
+    const cases: readonly [string, (link: { [k: string]: CanonicalValue }) => void][] = [
+      ['hosts unsorted', (link) => void (link['hosts'] = ['b.example.com', 'a.example.com'])],
+      ['hosts duplicated', (link) => void (link['hosts'] = ['api.example.com', 'api.example.com'])],
+      ['an upper-case host', (link) => void (link['hosts'] = ['API.example.com'])],
+      ['hosts empty', (link) => void (link['hosts'] = [])],
+      ['hosts not an array', (link) => void (link['hosts'] = 'api.example.com')],
+      ['a host that is not a string', (link) => void (link['hosts'] = [7])],
+      ['a wildcard over one label', (link) => void (link['hosts'] = ['*.com'])],
+      ['subject with an unknown key', (link) => void (link['subject'] = { module: moduleCid.toString() })],
+      ['subject with both keys', (link) => void (link['subject'] = { moduleCid: moduleCid.toString(), publisher: publisher.pub })],
+      ['subject with no key', (link) => void (link['subject'] = {})],
+      ['subject with an empty value', (link) => void (link['subject'] = { publisher: '' })],
+      ['subject not a record', (link) => void (link['subject'] = moduleCid.toString())],
+      ['an unknown ability', (link) => void (link['abilities'] = ['reach', 'fetch'])],
+      ['hosts and subject on a link whose reach was edited out', (link) => void (link['abilities'] = ['execute'])],
+    ]
+    for (const [name, edit] of cases) {
+      expect(`${name}: ${parseRequest(editedFrame(edit)) === null ? 'refused' : 'admitted'}`).toBe(`${name}: refused`)
+    }
+  })
+
+  it('refuses hosts alone and subject alone on a link without reach', () => {
+    const withoutReach = (field: 'hosts' | 'subject') =>
+      editedFrame((link) => {
+        link['abilities'] = ['execute']
+        delete link[field === 'hosts' ? 'subject' : 'hosts']
+      })
+    expect(parseRequest(withoutReach('hosts'))).toBeNull()
+    expect(parseRequest(withoutReach('subject'))).toBeNull()
+    // And the same link with both fields removed is an ordinary execute link again: the refusal
+    // above is about the fields, not about the edited ability.
+    const ordinary = editedFrame((link) => {
+      link['abilities'] = ['execute']
+      delete link['hosts']
+      delete link['subject']
+    })
+    expect(parseRequest(ordinary)).not.toBeNull()
+  })
+
+  it('encodes a link signed without reach fields with no hosts or subject key at all', () => {
+    const frame = reachFrame([
+      delegate(operator.priv, { audience: node.pub, ownerId: operator.pub, abilities: ['execute'], expiresAt: EXPIRES }),
+    ]) as { [k: string]: CanonicalValue }
+    const link = (frame['capability'] as { [k: string]: CanonicalValue }[])[0]!
+    expect(Object.hasOwn(link, 'hosts')).toBe(false)
+    expect(Object.hasOwn(link, 'subject')).toBe(false)
+  })
+})
+
+/**
+ * CAP-04 (47-18) - the operator's reach-grants file, which `bin/agent.ts --reach-grants` reads.
+ * The strong claim is that the file and the wire cannot disagree about a link: the same link
+ * edits that refuse an `exec` frame refuse the file, and a link the file admits re-verifies.
+ */
+describe('CAP-04 - a reach-grants file is decoded by the wire\'s own delegation parser', () => {
+  const operator = keypair(41)
+  const node = keypair(42)
+  const reachOptions = {
+    ownerKey: operator.pub,
+    ownerId: operator.pub,
+    audience: node.pub,
+    ability: 'reach' as const,
+    now: NOW,
+  }
+  const link = delegate(operator.priv, {
+    audience: node.pub,
+    ownerId: operator.pub,
+    abilities: ['reach'],
+    expiresAt: EXPIRES,
+    hosts: ['api.example.com'],
+    subject: { moduleCid: moduleCid.toString() },
+  })
+  /** A grant over a wildcard, for listings under `corp.example` (47-GAPS B22). */
+  const corpGrant = {
+    abilities: ['reach' as const],
+    expiresAt: EXPIRES,
+    hosts: ['*.corp.example'],
+    subject: { moduleCid: moduleCid.toString() },
+  }
+  /** The file text, as an operator would write it: plain JSON. */
+  const fileOf = (value: unknown): string => JSON.stringify(value)
+  const valid = { operatorKey: operator.pub, chains: [[link]], addresses: { 'api.example.com': ['10.0.0.0/8'] } }
+
+  function failureOf(text: string): ReachGrantsFileFailure | 'decoded' {
+    const decoded = decodeReachGrantsFile(text)
+    return decoded.ok ? 'decoded' : decoded.failure
+  }
+
+  it('decodes a valid file, and its chain re-verifies after the round trip through JSON', () => {
+    const decoded = decodeReachGrantsFile(fileOf(valid))
+    expect(decoded.ok).toBe(true)
+    if (!decoded.ok) return
+    expect(decoded.grants.operatorKey).toBe(operator.pub)
+    expect(decoded.grants.chains).toHaveLength(1)
+    expect(verifyChain(decoded.grants.chains[0] ?? [], reachOptions).ok).toBe(true)
+    expect(decoded.grants.addresses).toStrictEqual({ 'api.example.com': ['10.0.0.0/8'] })
+    // `addresses` is optional, and absent means no key at all, not `undefined`.
+    const bare = decodeReachGrantsFile(fileOf({ operatorKey: operator.pub, chains: [[link]] }))
+    expect(bare.ok && !('addresses' in bare.grants)).toBe(true)
+  })
+
+  it('refuses each malformed shape by name, naming the first bad field', () => {
+    const cases: readonly [string, ReachGrantsFileFailure][] = [
+      ['{', { kind: 'not-json', detail: (failureOf('{') as { detail: string }).detail }],
+      [fileOf([valid]), { kind: 'not-an-object' }],
+      [fileOf({ ...valid, adresses: {} }), { kind: 'unknown-field', field: 'adresses' }],
+      [fileOf({ ...valid, operatorKey: undefined }), { kind: 'bad-operator-key' }],
+      [fileOf({ ...valid, operatorKey: operator.pub.toUpperCase() }), { kind: 'bad-operator-key' }],
+      [fileOf({ ...valid, operatorKey: operator.pub.slice(2) }), { kind: 'bad-operator-key' }],
+      [fileOf({ ...valid, chains: { 0: [link] } }), { kind: 'chains-not-an-array' }],
+      [fileOf({ ...valid, chains: [[link], link] }), { kind: 'chain-not-an-array', chain: 1 }],
+      [fileOf({ ...valid, chains: [[link], []] }), { kind: 'empty-chain', chain: 1 }],
+      [fileOf({ ...valid, chains: [[link], [link, { ...link, hosts: ['b.example.com', 'a.example.com'] }]] }), { kind: 'bad-link', chain: 1, link: 1 }],
+      [fileOf({ ...valid, addresses: ['10.0.0.1'] }), { kind: 'addresses-not-an-object' }],
+      [fileOf({ ...valid, addresses: { 'api.example.com': '10.0.0.1' } }), { kind: 'bad-address-list', host: 'api.example.com' }],
+      [fileOf({ ...valid, addresses: { 'api.example.com': [10] } }), { kind: 'bad-address-list', host: 'api.example.com' }],
+    ]
+    for (const [text, expected] of cases) expect(failureOf(text)).toStrictEqual(expected)
+    expect((failureOf('{') as { kind: string }).kind).toBe('not-json')
+  })
+
+  it('[47-REVIEW WR-02] folds each listing key to the form the pinner looks up, and refuses a key no granted host can be', () => {
+    // 47-GAPS B22: a second chain grants `*.corp.example`, so every folded key below is a host
+    // some chain could grant, and only the folding rule is read.
+    const corp = delegate(operator.priv, { ...corpGrant, audience: node.pub, ownerId: operator.pub })
+    const keysOf = (addresses: { readonly [k: string]: unknown }): readonly string[] | ReachGrantsFileFailure => {
+      const decoded = decodeReachGrantsFile(fileOf({ ...valid, chains: [[link], [corp]], addresses }))
+      return decoded.ok ? Object.keys(decoded.grants.addresses ?? {}) : decoded.failure
+    }
+    // Folded: lower case, and one trailing dot, so the key is the `URL.hostname` the pinner reads.
+    expect(keysOf({ 'API.Corp.Example': ['203.0.113.10'] })).toStrictEqual(['api.corp.example'])
+    expect(keysOf({ 'api.corp.example.': ['203.0.113.10'] })).toStrictEqual(['api.corp.example'])
+    const folded = decodeReachGrantsFile(fileOf({ ...valid, chains: [[link], [corp]], addresses: { 'API.corp.example.': ['203.0.113.10'] } }))
+    expect(folded.ok && folded.grants.addresses?.['api.corp.example']).toStrictEqual(['203.0.113.10'])
+    // Refused, by name: a key the grant check never passes to the pinner would silently widen
+    // that host to "any public address".
+    for (const key of ['*.corp.example', 'ünicode.example', 'fd00::1', '[fd00::1]', '203.0.113.10', 'localhost', 'api..example', 'a.example..']) {
+      const failure = keysOf({ [key]: ['203.0.113.10'] })
+      expect(Array.isArray(failure) ? `${key}: decoded` : `${key}: ${(failure as ReachGrantsFileFailure).kind}`).toBe(`${key}: bad-address-host`)
+    }
+    // Two keys that fold to one host are refused, never merged.
+    expect(keysOf({ 'api.corp.example': ['203.0.113.10'], 'API.corp.example.': ['198.51.100.1'] })).toStrictEqual({
+      kind: 'duplicate-address-host',
+      host: 'API.corp.example.',
+      folded: 'api.corp.example',
+    })
+    const wild = keysOf({ '*.corp.example': ['203.0.113.10'] }) as ReachGrantsFileFailure
+    expect(describeReachGrantsFileFailure(wild)).toBe(
+      'addresses["*.corp.example"] is a wildcard; an address listing names exact hosts',
+    )
+  })
+
+  it('[47-GAPS B22] refuses, by name, a listed host no configured chain could grant, and keeps one some chain grants', () => {
+    const corp = delegate(operator.priv, { ...corpGrant, audience: node.pub, ownerId: operator.pub })
+    const decode = (chains: unknown, addresses: { readonly [k: string]: unknown }): readonly string[] | ReachGrantsFileFailure => {
+      const decoded = decodeReachGrantsFile(fileOf({ ...valid, chains, addresses }))
+      return decoded.ok ? Object.keys(decoded.grants.addresses ?? {}) : decoded.failure
+    }
+    // The control: granted exactly by the first chain, and under the second chain's wildcard.
+    expect(decode([[link], [corp]], { 'api.example.com': ['10.0.0.1'], 'api.corp.example': ['203.0.113.10'] })).toStrictEqual([
+      'api.example.com',
+      'api.corp.example',
+    ])
+    // A typo of a granted host: the listing would pin nothing, so the host meant is unpinned.
+    const typo = decode([[link], [corp]], { 'api.crop.example': ['203.0.113.10'] })
+    expect(typo).toStrictEqual({ kind: 'ungranted-address-host', host: 'api.crop.example', folded: 'api.crop.example' })
+    expect(describeReachGrantsFileFailure(typo as ReachGrantsFileFailure)).toBe(
+      'addresses["api.crop.example"] names "api.crop.example", which no configured chain grants, so the listing would pin nothing',
+    )
+    // Named as written, matched as folded; and the apex of a wildcard is not under it.
+    expect(decode([[corp]], { 'API.Example.com.': ['10.0.0.1'] })).toMatchObject({ kind: 'ungranted-address-host', host: 'API.Example.com.' })
+    expect(decode([[corp]], { 'corp.example': ['10.0.0.1'] })).toMatchObject({ kind: 'ungranted-address-host' })
+    // A chain's granted set is the intersection over its links: an onward link that narrows
+    // away the host leaves that chain granting nothing for it.
+    const narrowed = delegate(node.priv, {
+      audience: operator.pub,
+      ownerId: operator.pub,
+      abilities: ['reach'],
+      expiresAt: EXPIRES,
+      hosts: ['other.example.com'],
+      subject: { moduleCid: moduleCid.toString() },
+    })
+    expect(decode([[link, narrowed]], { 'api.example.com': ['10.0.0.1'] })).toMatchObject({ kind: 'ungranted-address-host' })
+    // A malformed key is named for that first, even when another key is ungranted.
+    expect(decode([[link]], { 'api.crop.example': ['10.0.0.1'], '*.corp.example': ['10.0.0.1'] })).toMatchObject({
+      kind: 'bad-address-host',
+      host: '*.corp.example',
+    })
+  })
+
+  it('agrees with the wire about every link edit: refused in a frame exactly when refused in the file', () => {
+    const edits: readonly [string, (one: { [k: string]: unknown }) => void][] = [
+      ['unedited', () => {}],
+      ['hosts unsorted', (one) => void (one['hosts'] = ['b.example.com', 'a.example.com'])],
+      ['an upper-case host', (one) => void (one['hosts'] = ['API.example.com'])],
+      ['subject with both keys', (one) => void (one['subject'] = { moduleCid: moduleCid.toString(), publisher: node.pub })],
+      ['an unknown ability', (one) => void (one['abilities'] = ['reach', 'fetch'])],
+      ['reach edited out under hosts', (one) => void (one['abilities'] = ['execute'])],
+      ['expiresAt not a number', (one) => void (one['expiresAt'] = 'soon')],
+    ]
+    for (const [name, edit] of edits) {
+      const edited: { [k: string]: unknown } = { ...link }
+      edit(edited)
+      const frame = encodeRequest({
+        kind: 'exec',
+        task: { moduleCid, inputCid: moduleCid, partitionIndex: 0, partitionCount: 1, label: 'public' },
+        capability: [link],
+      }) as { [k: string]: CanonicalValue }
+      const wire = parseRequest({ ...frame, capability: [edited as CanonicalValue] }) === null ? 'refused' : 'admitted'
+      const file = decodeReachGrantsFile(fileOf({ operatorKey: operator.pub, chains: [[edited]] })).ok ? 'admitted' : 'refused'
+      expect(`${name}: file ${file}`).toBe(`${name}: file ${wire}`)
+    }
+  })
+
+  it('describes every failure in one line naming the field', () => {
+    const lines: readonly [ReachGrantsFileFailure, string][] = [
+      [{ kind: 'not-json', detail: 'x' }, 'is not JSON: x'],
+      [{ kind: 'not-an-object' }, 'is not a JSON object'],
+      [{ kind: 'unknown-field', field: 'adresses' }, 'unknown field "adresses"'],
+      [{ kind: 'bad-operator-key' }, 'operatorKey'],
+      [{ kind: 'chains-not-an-array' }, 'chains is not an array'],
+      [{ kind: 'chain-not-an-array', chain: 2 }, 'chains[2]'],
+      [{ kind: 'empty-chain', chain: 3 }, 'chains[3] holds no links'],
+      [{ kind: 'bad-link', chain: 1, link: 4 }, 'chains[1][4]'],
+      [{ kind: 'addresses-not-an-object' }, 'addresses is not an object'],
+      [{ kind: 'bad-address-list', host: 'h.example' }, 'addresses["h.example"]'],
+    ]
+    for (const [failure, part] of lines) expect(describeReachGrantsFileFailure(failure)).toContain(part)
+  })
+})
+
+/**
+ * 47-GAPS B37, 47.2-04 — an `exec` failure says whose condition ended it, as a typed key.
+ *
+ * `ExecutionOutcome`'s failure arm carries an optional `failure: 'task' | 'node'` since
+ * 47.2-03. These cases read the key across the codec. The decode rule follows the `standing`
+ * precedent above: `'task'` and `'node'` are read, and anything else, or no key, reads as
+ * absent. It is never refused (a later value must not cost an old requestor the reason) and
+ * never read as `'node'` (garbage must not buy a verdict that blames nobody).
+ */
+describe('47-GAPS B37 — an exec failure carries its failure kind over the wire', () => {
+  it('round-trips an exec failure filed against the node', () => {
+    const response = { kind: 'exec', outcome: { ok: false, reason: 'r', failure: 'node' } } as const
+    expect(parseResponse(encodeResponse(response))).toStrictEqual(response)
+  })
+
+  it('round-trips an exec failure filed against the task', () => {
+    const response = { kind: 'exec', outcome: { ok: false, reason: 'r', failure: 'task' } } as const
+    expect(parseResponse(encodeResponse(response))).toStrictEqual(response)
+  })
+
+  it('encodes no failure key for an exec failure that has none, and decodes none', () => {
+    const response = { kind: 'exec', outcome: { ok: false, reason: 'r' } } as const
+    const encoded = encodeResponse(response) as Record<string, CanonicalValue>
+    expect('failure' in encoded).toBe(false)
+    expect(parseResponse(encoded)).toStrictEqual(response)
+  })
+})
+
+/**
+ * 47-GAPS B37, 47.2-04, R5 — a frame from a peer built before the key decodes as it did.
+ *
+ * Read through the same `asRecord` an old parser uses, so these are also the reading an old
+ * requestor makes of a new frame: a key it does not know is a key it does not read.
+ */
+describe('47-GAPS B37 — an exec failure frame without a recognised kind reads as before', () => {
+  it('decodes an exec failure frame with no failure key to the reason alone', () => {
+    const frame = { kind: 'exec', ok: false, reason: 'trapped' } as CanonicalValue
+    expect(parseResponse(frame)).toStrictEqual({ kind: 'exec', outcome: { ok: false, reason: 'trapped' } })
+  })
+
+  it('reads an unrecognised exec failure kind as absent, never refused and never as node', () => {
+    for (const failure of ['sender', 7, 'NODE', null] as const) {
+      const frame = { kind: 'exec', ok: false, reason: 'trapped', failure } as CanonicalValue
+      expect(parseResponse(frame)).toStrictEqual({ kind: 'exec', outcome: { ok: false, reason: 'trapped' } })
+    }
+  })
+
+  it('decodes an exec failure frame carrying an unrelated extra key exactly as without it', () => {
+    const frame = { kind: 'exec', ok: false, reason: 'trapped', hint: 'later' } as CanonicalValue
+    expect(parseResponse(frame)).toStrictEqual({ kind: 'exec', outcome: { ok: false, reason: 'trapped' } })
+  })
 })

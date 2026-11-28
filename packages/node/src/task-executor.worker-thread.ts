@@ -8,7 +8,7 @@
  */
 
 import { parentPort } from 'node:worker_threads'
-import { runTaskAndPost } from '@o2/core'
+import { runTaskAndPost, THREAD_STARTED } from '@o2/core'
 import type { WorkerTaskRequest } from '@o2/core'
 
 const port = parentPort
@@ -28,4 +28,7 @@ if (port !== null) {
       port.postMessage(response)
     })
   })
+  // 47-GAPS B32: listening now, and no guest has run, so the parent can tell a thread that
+  // never started from a guest that overran. See `THREAD_STARTED`.
+  port.postMessage(THREAD_STARTED)
 }

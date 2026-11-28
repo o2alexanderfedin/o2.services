@@ -231,6 +231,7 @@ the thing a display plan must not do.
 
 **Both VER-09 and VER-10 stay unticked**, and their rows now name this and the sovereign-path
 gap by name rather than by plan number.
+  status: acknowledged
 
 ## 7. No visitor path enrols, so every real visitor's receipt is the named absence — filed by 19-11
 
@@ -301,6 +302,7 @@ different owner and reading the refusal *text*, not merely `ok: false` — Phase
 mutated tab that still refused, at a different precedence step, naming a different thing.
 
 ---
+  status: acknowledged
 
 ## 10. No runnable entry point has been measured reaching the quorum gate — filed by 19-12
 

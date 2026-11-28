@@ -1,0 +1,15 @@
+{
+  "comment": [
+    "Advisories the audit gate may see at high or critical severity without failing.",
+    "",
+    "An entry is a dated statement that the flaw is not reachable in THIS tree, with the",
+    "measurement that establishes it. It is not a judgement that the advisory is wrong.",
+    "`scripts/audit-gate.sh` refuses an advisory that is not here, an entry whose `until`",
+    "has passed, and an entry that no longer matches anything — a dead exemption is as much",
+    "a defect as a missing one, because it is a claim nobody has to justify any more.",
+    "",
+    "`packages/node/src/audit-gate.node.test.ts` reads this same file independently.",
+    "Adding an entry therefore costs a dated reason that survives two readers."
+  ],
+  "entries": []
+}

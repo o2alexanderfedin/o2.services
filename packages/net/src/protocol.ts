@@ -64,11 +64,15 @@ import { CID } from 'multiformats/cid'
 import {
   CEREMONY_NONCE_BYTES,
   MAX_COMBINE_INPUTS,
+  chainsCouldGrantHost,
   NotEncodableError,
   START_FAILURES,
   compareExtensionIds,
+  canonicalHostPatterns,
   decodeCanonical,
+  describeHostListRefusal,
   encodeCanonical,
+  isCanonicalHostList,
   isStartBrowserLabel,
 } from '@o2/core'
 import type {
@@ -83,6 +87,7 @@ import type {
   EnrollmentRefusal,
   EnrollmentRequest,
   EnrollmentResult,
+  ExecutionFailureKind,
   ExecutionOutcome,
   Freshness,
   NameDelegation,
@@ -1099,6 +1104,10 @@ function nameRecordToValue(record: NameRecord): CanonicalValue {
     ...(record.wantsNetworkReach === undefined
       ? {}
       : { wantsNetworkReach: record.wantsNetworkReach }),
+    // CAP-03. Spread-omitted on `=== undefined` like the field above, and copied as the list
+    // the record carries — `signName` already stored it in canonical form, and re-sorting it
+    // here would hide a record whose field and payload disagree.
+    ...(record.wantedHosts === undefined ? {} : { wantedHosts: [...record.wantedHosts] }),
     signature: record.signature,
   }
 }
@@ -1130,8 +1139,39 @@ function delegationToValue(link: Delegation): CanonicalValue {
     ownerId: link.ownerId,
     abilities: [...link.abilities],
     expiresAt: link.expiresAt,
+    // CAP-02: spread-omitted on exactly the rule `payloadOf` signs, and written key by key, so a
+    // link signed before these fields existed encodes as it always did.
+    ...(link.hosts === undefined ? {} : { hosts: [...link.hosts] }),
+    ...(link.subject === undefined ? {} : { subject: reachSubjectToValue(link.subject) }),
     signature: link.signature,
   }
+}
+
+type ReachSubject = NonNullable<Delegation['subject']>
+
+/** Each key that is present, written out: the same rule as `capability.ts`'s `subjectValue`. */
+function reachSubjectToValue(subject: ReachSubject): CanonicalValue {
+  return {
+    ...('moduleCid' in subject ? { moduleCid: subject.moduleCid } : {}),
+    ...('publisher' in subject ? { publisher: subject.publisher } : {}),
+  }
+}
+
+/** Exactly one of `moduleCid` or `publisher`, its value a non-empty string; anything else is null. */
+function parseReachSubject(value: CanonicalValue): ReachSubject | null {
+  const record = asRecord(value)
+  if (record === null) return null
+  const keys = Object.keys(record)
+  if (keys.length !== 1) return null
+  const moduleCid = record['moduleCid']
+  if (keys[0] === 'moduleCid' && typeof moduleCid === 'string' && moduleCid.length > 0) {
+    return { moduleCid }
+  }
+  const publisher = record['publisher']
+  if (keys[0] === 'publisher' && typeof publisher === 'string' && publisher.length > 0) {
+    return { publisher }
+  }
+  return null
 }
 
 /** Parse a delegation off the wire. Every field validated — this is a security input. */
@@ -1144,12 +1184,248 @@ function parseDelegation(value: CanonicalValue): Delegation | null {
   if (typeof expiresAt !== 'number' || !Number.isFinite(expiresAt)) return null
   const abilities = record['abilities']
   if (!Array.isArray(abilities)) return null
-  const parsed: ('execute' | 'read' | 'delegate')[] = []
+  const parsed: Delegation['abilities'][number][] = []
   for (const ability of abilities) {
-    if (ability !== 'execute' && ability !== 'read' && ability !== 'delegate') return null
+    if (ability !== 'execute' && ability !== 'read' && ability !== 'delegate' && ability !== 'reach') {
+      return null
+    }
     parsed.push(ability)
   }
-  return { issuer, audience, ownerId, abilities: parsed, expiresAt, signature }
+
+  // CAP-02. Absent means the link names no reach scope and parses as it always did. Present
+  // without 'reach', or present and malformed — a host list that is not already canonical
+  // (unsorted, duplicated, upper-case, a wildcard over one label, empty), a subject with an
+  // unknown key, both keys or an empty value — refuses the link, and so the whole chain. Never
+  // repaired: a sorted or lower-cased list would hand verifyChain a payload nobody signed.
+  const reach = parsed.includes('reach')
+  const hostsValue = record['hosts']
+  let hosts: readonly string[] | undefined
+  if (hostsValue !== undefined) {
+    if (!reach) return null
+    if (!isCanonicalHostList(hostsValue)) return null
+    hosts = [...hostsValue]
+  }
+  const subjectValue = record['subject']
+  let subject: ReachSubject | undefined
+  if (subjectValue !== undefined) {
+    if (!reach) return null
+    const parsedSubject = parseReachSubject(subjectValue)
+    if (parsedSubject === null) return null
+    subject = parsedSubject
+  }
+
+  return {
+    issuer,
+    audience,
+    ownerId,
+    abilities: parsed,
+    expiresAt,
+    ...(hosts === undefined ? {} : { hosts }),
+    ...(subject === undefined ? {} : { subject }),
+    signature,
+  }
+}
+
+/**
+ * CAP-04 (47-18) - an operator's reach-grants file, decoded: what `bin/agent.ts
+ * --reach-grants <path>` reads into `FabricNodeOptions.reachGrants`.
+ *
+ * The file is JSON, `{ "operatorKey": "<64 hex>", "chains": [[<link>, ...], ...],
+ * "addresses": { "<host>": ["<address or CIDR>", ...] } }`, with `addresses` optional
+ * (47-GAPS A15, o2 #63: the hosts whose resolved addresses the operator lists; a host with no
+ * listing may resolve only to publicly routable addresses). A file and not argv because a
+ * delegation chain on a command line is in every process listing.
+ *
+ * **Every link goes through {@link parseDelegation}, the parser the wire uses**, so the file
+ * and an `exec` frame cannot disagree about what a reach link is. No link is verified here:
+ * the grant decision verifies the chain per dispatch, against the clock then.
+ *
+ * **Chain order decides (47-REVIEW IN-05).** A module's grant comes from the FIRST chain in
+ * `chains` that covers it, and that chain alone sets its hosts and expiry; chains are never
+ * combined. If chain 0 grants `{a}` and chain 1 grants `{b}`, a module that declares both gets
+ * `{a}` only, and swapping the two chains swaps the result. Each rule narrows; none widens. The
+ * reach log names the chain used (`grant=chain <n> ...`).
+ *
+ * An unknown top-level field is refused rather than ignored, so a misspelt `addresses` is a
+ * named start failure and not a silently empty listing. Only the shape of an address entry is
+ * checked here (a string); whether it parses as an address or a CIDR range is the Node tier's
+ * check, because it needs `node:net` and this module is portable.
+ */
+export interface ReachGrantsFile {
+  readonly operatorKey: PublicKeyHex
+  readonly chains: readonly (readonly Delegation[])[]
+  readonly addresses?: Readonly<Record<string, readonly string[]>>
+}
+
+/** Why a reach-grants file was refused. The first failure found, by name. */
+export type ReachGrantsFileFailure =
+  | { readonly kind: 'not-json'; readonly detail: string }
+  | { readonly kind: 'not-an-object' }
+  | { readonly kind: 'unknown-field'; readonly field: string }
+  | { readonly kind: 'bad-operator-key' }
+  | { readonly kind: 'chains-not-an-array' }
+  | { readonly kind: 'chain-not-an-array'; readonly chain: number }
+  | { readonly kind: 'empty-chain'; readonly chain: number }
+  | { readonly kind: 'bad-link'; readonly chain: number; readonly link: number }
+  | { readonly kind: 'addresses-not-an-object' }
+  | { readonly kind: 'bad-address-list'; readonly host: string }
+  /** 47-REVIEW WR-02: a key no granted host can be, so the pinner would never look it up. */
+  | { readonly kind: 'bad-address-host'; readonly host: string; readonly reason: string }
+  /** 47-REVIEW WR-02: two keys that fold to one host. Refused, never merged. */
+  | { readonly kind: 'duplicate-address-host'; readonly host: string; readonly folded: string }
+  /** 47-GAPS B22: a listed host no configured chain could grant, so the listing pins nothing. */
+  | { readonly kind: 'ungranted-address-host'; readonly host: string; readonly folded: string }
+
+export type ReachGrantsFileResult =
+  | { readonly ok: true; readonly grants: ReachGrantsFile }
+  | { readonly ok: false; readonly failure: ReachGrantsFileFailure }
+
+const REACH_GRANTS_FILE_FIELDS: ReadonlySet<string> = new Set(['operatorKey', 'chains', 'addresses'])
+
+/** A plain JSON object, not an array and not null. */
+function asJsonObject(value: unknown): { readonly [k: string]: unknown } | null {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+    ? (value as { readonly [k: string]: unknown })
+    : null
+}
+
+/** A listing key folded to the host the pinner looks up, or why no granted host can be it. */
+export type ListedHost = { readonly ok: true; readonly host: string } | { readonly ok: false; readonly reason: string }
+
+/**
+ * 47-REVIEW WR-02 - fold an operator's address-listing key to the form the pinner is asked for.
+ *
+ * The pinner is asked only for a host the grant check passed, and that is always a canonical
+ * name (`reach-hosts.ts`): lower-case ASCII, an A-label for an IDN, no trailing dot, never an IP
+ * literal and never a wildcard. A key in any other form is never looked up, so the host it meant
+ * to pin may resolve to any public address. So the key is folded (lower case, one trailing dot
+ * dropped; unlike a signed host list, the listing is the operator's own and unsigned, so folding
+ * changes no signature) and then must be a canonical, non-wildcard name. Anything else is refused
+ * by name. Used by the file decoder and by the Node tier's pinner, so a programmatic listing is
+ * held to the same rule.
+ */
+export function foldListedHost(key: string): ListedHost {
+  const lower = key.toLowerCase()
+  const host = lower.endsWith('.') ? lower.slice(0, -1) : lower
+  if (host.startsWith('*.')) return { ok: false, reason: 'is a wildcard; an address listing names exact hosts' }
+  const canonical = canonicalHostPatterns([host])
+  if (!canonical.ok) {
+    return { ok: false, reason: `is not a host an address listing can name: ${describeHostListRefusal(canonical.refusal)}` }
+  }
+  return { ok: true, host }
+}
+
+/**
+ * 47-GAPS B22 - why an operator's listed `host` (already folded) pins nothing, or `null` when
+ * some chain could grant it. The pinner is asked only for a granted host, so a listed host no
+ * chain could grant is never looked up, and the host the operator meant (`api.corp.example`
+ * written `api.crop.example`) may then resolve to any public address. Refused at start rather
+ * than logged: the chains are fixed at start, so the mismatch is knowable before any fetch.
+ * Used by the file decoder and by the Node tier's start, so a programmatic listing is held to it.
+ */
+export function listedHostGrantRefusal(host: string, chains: readonly (readonly Delegation[])[]): string | null {
+  return chainsCouldGrantHost(chains, host)
+    ? null
+    : `names ${JSON.stringify(host)}, which no configured chain grants, so the listing would pin nothing`
+}
+
+/** Decode a reach-grants file. See {@link ReachGrantsFile}. */
+export function decodeReachGrantsFile(text: string): ReachGrantsFileResult {
+  const refuse = (failure: ReachGrantsFileFailure): ReachGrantsFileResult => ({ ok: false, failure })
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(text)
+  } catch (cause) {
+    return refuse({ kind: 'not-json', detail: cause instanceof Error ? cause.message : String(cause) })
+  }
+  const file = asJsonObject(parsed)
+  if (file === null) return refuse({ kind: 'not-an-object' })
+  for (const field of Object.keys(file)) {
+    if (!REACH_GRANTS_FILE_FIELDS.has(field)) return refuse({ kind: 'unknown-field', field })
+  }
+
+  // The rule `parseKeyHex` (`@o2/libp2p`) applies to every key flag on the agent: 64
+  // lower-case hex characters. Not imported, because this package may not depend on that one.
+  const operatorKey = file['operatorKey']
+  if (typeof operatorKey !== 'string' || !/^[0-9a-f]{64}$/.test(operatorKey)) {
+    return refuse({ kind: 'bad-operator-key' })
+  }
+
+  const chainsValue = file['chains']
+  if (!Array.isArray(chainsValue)) return refuse({ kind: 'chains-not-an-array' })
+  const chains: (readonly Delegation[])[] = []
+  for (const [chain, linksValue] of chainsValue.entries()) {
+    if (!Array.isArray(linksValue)) return refuse({ kind: 'chain-not-an-array', chain })
+    // A chain of no links grants nothing, and an operator who wrote one meant something else.
+    if (linksValue.length === 0) return refuse({ kind: 'empty-chain', chain })
+    const links: Delegation[] = []
+    for (const [link, value] of linksValue.entries()) {
+      // A JSON value is a `CanonicalValue` (no bytes, no CIDs), so the wire parser takes it.
+      const parsedLink = parseDelegation(value as CanonicalValue)
+      if (parsedLink === null) return refuse({ kind: 'bad-link', chain, link })
+      links.push(parsedLink)
+    }
+    chains.push(links)
+  }
+
+  const addressesValue = file['addresses']
+  if (addressesValue === undefined) return { ok: true, grants: { operatorKey, chains } }
+  const listing = asJsonObject(addressesValue)
+  if (listing === null) return refuse({ kind: 'addresses-not-an-object' })
+  const addresses: Record<string, readonly string[]> = {}
+  for (const [host, entries] of Object.entries(listing)) {
+    if (!Array.isArray(entries) || !entries.every((entry) => typeof entry === 'string')) {
+      return refuse({ kind: 'bad-address-list', host })
+    }
+    const folded = foldListedHost(host)
+    if (!folded.ok) return refuse({ kind: 'bad-address-host', host, reason: folded.reason })
+    if (Object.prototype.hasOwnProperty.call(addresses, folded.host)) {
+      return refuse({ kind: 'duplicate-address-host', host, folded: folded.host })
+    }
+    Object.defineProperty(addresses, folded.host, { value: [...entries], enumerable: true })
+  }
+  // 47-GAPS B22 (orchestrator ruling 2026-11-23, fail closed; the owner may override): a key
+  // no chain could grant is refused by name. Read after every key folded, so a malformed or
+  // duplicated key is named for that first.
+  for (const host of Object.keys(listing)) {
+    const folded = foldListedHost(host)
+    if (folded.ok && listedHostGrantRefusal(folded.host, chains) !== null) {
+      return refuse({ kind: 'ungranted-address-host', host, folded: folded.host })
+    }
+  }
+  return { ok: true, grants: { operatorKey, chains, addresses } }
+}
+
+/** One operator-facing line naming the first bad field of a reach-grants file. */
+export function describeReachGrantsFileFailure(failure: ReachGrantsFileFailure): string {
+  switch (failure.kind) {
+    case 'not-json':
+      return `is not JSON: ${failure.detail}`
+    case 'not-an-object':
+      return 'is not a JSON object'
+    case 'unknown-field':
+      return `has an unknown field ${JSON.stringify(failure.field)}; the fields are operatorKey, chains and addresses`
+    case 'bad-operator-key':
+      return 'operatorKey is not 64 lower-case hex characters'
+    case 'chains-not-an-array':
+      return 'chains is not an array of chains'
+    case 'chain-not-an-array':
+      return `chains[${String(failure.chain)}] is not an array of links`
+    case 'empty-chain':
+      return `chains[${String(failure.chain)}] holds no links`
+    case 'bad-link':
+      return `chains[${String(failure.chain)}][${String(failure.link)}] is not a delegation link the wire would accept`
+    case 'addresses-not-an-object':
+      return 'addresses is not an object of host to address list'
+    case 'bad-address-list':
+      return `addresses[${JSON.stringify(failure.host)}] is not an array of strings`
+    case 'bad-address-host':
+      return `addresses[${JSON.stringify(failure.host)}] ${failure.reason}`
+    case 'duplicate-address-host':
+      return `addresses[${JSON.stringify(failure.host)}] names ${JSON.stringify(failure.folded)}, which an earlier key already names`
+    case 'ungranted-address-host':
+      return `addresses[${JSON.stringify(failure.host)}] names ${JSON.stringify(failure.folded)}, which no configured chain grants, so the listing would pin nothing`
+  }
 }
 
 /**
@@ -1201,6 +1477,19 @@ function parseNameRecord(value: CanonicalValue): NameRecord | null {
     wantsNetworkReach = true
   }
 
+  // CAP-03, on the same rule: absent means the module declares no host and parses fine;
+  // present and not an already-canonical list of strings — empty, unsorted, duplicated,
+  // upper-case, a wildcard over one label, an IP literal — or present without the reach
+  // declaration refuses the whole record. Never repaired: sorting, de-duplicating or
+  // lower-casing a received list would hand the resolver a payload the publisher never signed.
+  const wantedHostsValue = record['wantedHosts']
+  let wantedHosts: readonly string[] | undefined
+  if (wantedHostsValue !== undefined) {
+    if (wantsNetworkReach !== true) return null
+    if (!isCanonicalHostList(wantedHostsValue)) return null
+    wantedHosts = [...wantedHostsValue]
+  }
+
   return {
     name,
     cid,
@@ -1211,6 +1500,7 @@ function parseNameRecord(value: CanonicalValue): NameRecord | null {
     ...(translationKeyCid === undefined ? {} : { translationKeyCid }),
     ...(delegation === undefined ? {} : { delegation }),
     ...(wantsNetworkReach === undefined ? {} : { wantsNetworkReach }),
+    ...(wantedHosts === undefined ? {} : { wantedHosts }),
   }
 }
 
@@ -1540,7 +1830,13 @@ export function encodeResponse(response: AgentResponse): CanonicalValue {
             digest: response.outcome.digest,
             handle: response.outcome.handle,
           }
-        : { kind: 'commit', ok: false, reason: response.outcome.reason }
+        : {
+            kind: 'commit',
+            ok: false,
+            reason: response.outcome.reason,
+            // 47-GAPS B37: the commit refusal's kind, under the exec arm's rule.
+            ...(response.outcome.failure === undefined ? {} : { failure: response.outcome.failure }),
+          }
     case 'reveal':
       return response.outcome.ok
         ? {
@@ -1573,7 +1869,13 @@ export function encodeResponse(response: AgentResponse): CanonicalValue {
             peakMemoryPages: response.outcome.peakMemoryPages,
             attestation: attestationToValue(response.outcome.attestation),
           }
-        : { kind: 'exec', ok: false, reason: response.outcome.reason }
+        : {
+            kind: 'exec',
+            ok: false,
+            reason: response.outcome.reason,
+            // 47-GAPS B37: on the wire only when the outcome has one, never as `undefined`.
+            ...(response.outcome.failure === undefined ? {} : { failure: response.outcome.failure }),
+          }
   }
 }
 
@@ -1612,6 +1914,20 @@ function parseGuestCount(value: CanonicalValue | undefined): number | null {
   if (value === undefined) return 0
   if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0) return null
   return value
+}
+
+/**
+ * The `failure` of an `exec` or `commit` failure frame (47-GAPS B37), or `undefined` for none.
+ *
+ * **Absent reads as absent**, on `parseExecMs`'s reasoning: a peer on a build from before the
+ * field answers without it, and its frame reads exactly as it did then. **Unrecognised reads as
+ * absent too, and is never refused**, the disposition `offer`'s `standing` takes: a value a
+ * later build adds must not cost an old requestor the reason it came with. **Never read as
+ * `'node'` unless the frame says exactly that**: `'node'` blames nobody, and garbage must not
+ * buy it. The value is self-reported and unverified, like `execMs`.
+ */
+function parseFailureKind(value: CanonicalValue | undefined): ExecutionFailureKind | undefined {
+  return value === 'task' || value === 'node' ? value : undefined
 }
 
 export function parseResponse(body: CanonicalValue): AgentResponse | null {
@@ -1745,9 +2061,14 @@ export function parseResponse(body: CanonicalValue): AgentResponse | null {
       }
       if (record['ok'] !== false) return null
       const reason = record['reason']
+      const commitFailure = parseFailureKind(record['failure'])
       return {
         kind: 'commit',
-        outcome: { ok: false, reason: typeof reason === 'string' ? reason : 'unspecified' },
+        outcome: {
+          ok: false,
+          reason: typeof reason === 'string' ? reason : 'unspecified',
+          ...(commitFailure === undefined ? {} : { failure: commitFailure }),
+        },
       }
     }
     case 'reveal': {
@@ -1821,9 +2142,14 @@ export function parseResponse(body: CanonicalValue): AgentResponse | null {
       }
       if (record['ok'] !== false) return null
       const reason = record['reason']
+      const failure = parseFailureKind(record['failure'])
       return {
         kind: 'exec',
-        outcome: { ok: false, reason: typeof reason === 'string' ? reason : 'unspecified' },
+        outcome: {
+          ok: false,
+          reason: typeof reason === 'string' ? reason : 'unspecified',
+          ...(failure === undefined ? {} : { failure }),
+        },
       }
     }
     default:

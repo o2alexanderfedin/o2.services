@@ -94,6 +94,14 @@ jobs:
       - run: npx vitest run --project node
         env:
           O2_UNIT_ONLY: '1'
+      # 47-GAPS A14, owner ruling 2026-11-22: the specs that start agent processes are the
+      # `agents` project, run one file at a time and on their own, after `node` and never in
+      # the same invocation (vitest runs projects beside each other). Under `O2_UNIT_ONLY=1`
+      # most of them are above `SLOW_CUTOFF_MS` and excluded, as they were from `node`; the
+      # rest ran in this job before the split and still do.
+      - run: npx vitest run --project agents
+        env:
+          O2_UNIT_ONLY: '1'
 
   browser:
     # The three-engine matrix. `vitest.config.ts` says why it exists: to catch "a spec that
@@ -187,7 +195,12 @@ jobs:
           node-version: '24'
           cache: npm
       - run: npm ci
-      - run: npm audit --omit=dev --audit-level=high
+      # Not `npm audit --omit=dev --audit-level=high` directly, since 2026-10-05. `npm audit`
+      # has no allowlist, and an advisory with no fix turns this lane permanently red — at which
+      # point nobody reads it and the next reachable advisory hides inside the same red. The gate
+      # keeps the refusal and makes each exception a dated entry with a measured reason:
+      # `scripts/audit-allowlist.json`, read independently by `audit-gate.node.test.ts`.
+      - run: scripts/audit-gate.sh
 
   # ─────────────────────────────────────────────────────────────────────────────────────
   # THE `aot` LANE IS NOT IN CI, AND THAT IS A FINDING RATHER THAN AN OMISSION.

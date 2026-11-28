@@ -1559,8 +1559,107 @@ interface OpenFinding {
  * exemption: a `global-object-hop` entry is hidden by an edge this graph cannot trace, not by
  * work nobody has done. It comes down if and when the walk learns the `window.o2` assignment,
  * at which point all of them do.
+ *
+ * ## RAISED 121 -> 122 on 2026-11-20 (APP-01, Phase 47, plan 47-03) - one row
+ *
+ * `libp2p/AppProtocolRefusedError`, named in `OPEN_FINDINGS`. 47-03 put two callable symbols on
+ * `@o2/libp2p`'s barrel in the same commit as this raise, and the guard's first run over that
+ * tree named exactly one of them: `expected [ 'libp2p/AppProtocolRefusedError' ] to deeply
+ * equal []`, with the reported set at 122 against this bound at 121. Raised by exactly the one
+ * row added.
+ *
+ * **`PeerLimits` arrived in the same change and did NOT move this number**, which is the check
+ * on the raise. `Libp2pTransport`'s constructor constructs one (`new PeerLimits`, the default
+ * when no `limits` option is passed), and `FabricNode.start` calls `Libp2pTransport.start`,
+ * which calls that constructor, so it is reached from an entry point. The construction sat in
+ * `start` in 47-03's first commit and moved to the constructor in a follow-up: there, the
+ * member-expression ablation in `reachability.node.test.ts` counted `libp2p/PeerLimits` among
+ * the symbols reached only through a member call, because `start` is a static method.
+ *
+ * **A first draft moved `EgressGuard.send`'s body into a private method so `EgressGuard.tap`
+ * could share it, and the guard named `net/EgressRefusal` as newly reached.** The walk names no
+ * `#private` method, so the refusal's construction was attributed to the class, which is
+ * reached. `EgressRefusal` is disposed under `DEFERRED_IN_SOURCE` for a reason that did not
+ * change, so the draft was the defect and not the disposition: `tap` repeats `send`'s four lines
+ * instead, and says why at the method.
+ *
+ * ## RAISED 122 -> 126 on 2026-11-22 (APP-02, Phase 47, plan 47-14) - four rows
+ *
+ * `net/HostRuntime`, `net/describeHostRuntimeRefusal`, `net/encodeHostRuntimeReply` and
+ * `net/parseHostRuntimeRequest`, each named in `OPEN_FINDINGS`. 47-14 put the host-runtime
+ * protocol and its host on `@o2/net`'s barrel in the same commit as this raise, and the guard's
+ * first run over that tree named exactly those four: `expected [ 'net/HostRuntime', ...(3) ] to
+ * deeply equal []`, with the reported set at 126 against this bound at 122. Raised by exactly the
+ * four rows added. The two constants on the same lines (`HOST_RUNTIME_PROTOCOL_VERSION`,
+ * `HOST_RUNTIME_MAX_IN_FLIGHT`) are not callable and the guard did not name them.
+ *
+ * ## LOWERED 126 -> 125 on 2026-11-22 (Phase 47, plan 47-24, 47-GAPS B11) - one row deleted
+ *
+ * `libp2p/AppProtocolRefusedError` gained a call path, and its row was deleted. 47-24 made both
+ * factories' `stop()` release each app endpoint through `releaseAppEndpoint` (B11 (c)), and
+ * `releaseAppEndpoint` constructs `AppProtocolRefusedError` for an id still opening. `stop` is
+ * reached from the entry points, so the class is too. The guard's first run over that tree
+ * named it: *"these are registered as having no call path and the guard now reaches them ...
+ * expected [ 'libp2p/AppProtocolRefusedError' ] to deeply equal []"*, with the reported set at
+ * 125. The row's own closing condition read "an entry point opens an app endpoint"; what closed
+ * it is an entry point releasing one, and the class is reached either way.
+ *
+ * ## RAISED 125 -> 126 on 2026-11-22 (Phase 47, plan 47-19, APP-02 / CAP-04) - one row added
+ *
+ * `core/reachSessionForRecord`, named in `OPEN_FINDINGS`. 47-19 put it on `@o2/core`'s barrel in
+ * the same commit as this raise, because both factories import it. Its only callers are the two
+ * `openReachSession` methods, which trusted page code calls and no in-tree entry point does. The
+ * guard's first run over that tree named exactly that one: `expected [
+ * 'core/reachSessionForRecord' ] to deeply equal []`, with the reported set at 126 against this
+ * bound at 125. Raised by exactly the one row added. The type-only lines beside it
+ * (`ReachOffer`, `ReachSessionRefusal`, `ReachSessionResult`) are not callable and the guard did
+ * not name them, and no 47-14 host-runtime row moved.
+ *
+ * ## LOWERED 126 -> 125 on 2026-11-22 (Phase 47, 47-GAPS B15) - one row deleted with its code
+ *
+ * `cloudflare/acceptWebSocket` was deleted from `websocket-connection.ts` and from
+ * `@o2/cloudflare`'s barrel as the superseded `socket.accept()` listener (orchestrator ruling
+ * under the owner's "garbage collect what is just a residue"). The deployed listener is
+ * `acceptInboundSocket`. The guard's first run over that tree named it as a stale row:
+ * `expected [ 'cloudflare/acceptWebSocket' ] to deeply equal []`, with the reported set at 125
+ * against registers at 126. Lowered by exactly the one row deleted; no other name moved.
+ *
+ * ## LOWERED 125 -> 122 on 2026-11-22 (Phase 47, 47-GAPS B16) - three rows deleted
+ *
+ * `net/parseHostRuntimeRequest`, `net/encodeHostRuntimeReply` and `net/describeHostRuntimeRefusal`
+ * came off `@o2/net`'s barrel (orchestrator ruling; the functions stay, and `HostRuntime` still
+ * calls them in-package). They are the node side of the codec: a provider encodes requests and
+ * parses replies, and the in-tree reference provider imported none of them. Off the barrel they
+ * are not exports the guard walks, so their rows went stale. The guard's first run over that tree
+ * named all three (`expected [ …(3) ] to deeply equal []`) with the reported set at 122 against
+ * registers at 125. Lowered by exactly the three rows deleted. `net/HostRuntime` stays, and so do
+ * the 47-14 RAISED note above and its reasoning.
+ *
+ * ## RAISED 122 -> 123 on 2026-11-23 (Phase 47, 47-GAPS B23, owner ruling) - one row added
+ *
+ * `net/funnelRuntimeLabel`, in `GLOBAL_OBJECT_HOP`, not in `OPEN_FINDINGS`. It caps a hosted
+ * runtime's name and version for the usage telemetry. `@o2/browser`'s `FunnelReporter` calls it
+ * across the package boundary, so it is on `@o2/net`'s barrel, and its production caller is
+ * `main.ts#start`, reached through `window.o2`. The guard's first run over that tree named it
+ * (`expected [ 'net/funnelRuntimeLabel' ] to deeply equal []`), with the reported set at 123
+ * against this bound at 122. Raised by exactly the one row added.
+ *
+ * ## RAISED 123 -> 124 on 2026-11-23 (Phase 47, 47-GAPS B25) - one row added
+ *
+ * `libp2p/RelayReask`, in `GLOBAL_OBJECT_HOP`, not in `OPEN_FINDINGS`. `BrowserNode.start` builds
+ * it so a tab asks a gated relay again once it can answer `records`; `BrowserNode.start` is
+ * reached through `window.o2`. The guard's first run over that tree named it (`expected [
+ * 'libp2p/RelayReask' ] to deeply equal []`), with the reported set at 124 against this bound at
+ * 123. Raised by exactly the one row added.
+ *
+ * ## LOWERED 124 -> 123 on 2026-11-23 (Phase 47, 47-GAPS B26) - one row removed
+ *
+ * `libp2p/RelayReask` left `GLOBAL_OBJECT_HOP`: `FabricNode.start` builds it as well, so a Node
+ * joiner asks a gated relay again once it can answer `records`, and the guard reaches it without
+ * the hop. The guard named it (`expected [ 'libp2p/RelayReask' ] to deeply equal []`), with the
+ * reported set at 123 against this bound at 124. Lowered by exactly the one row removed.
  */
-const UNREACHABLE_CEILING = 121
+const UNREACHABLE_CEILING = 123
 
 const OPEN_FINDINGS: readonly OpenFinding[] = [
   {
@@ -1688,6 +1787,33 @@ const OPEN_FINDINGS: readonly OpenFinding[] = [
       + 'part with a trap in it and a spec should be able to read it without a network '
       + 'stack: `traffic-split.test.ts` feeds it the `<relay>/p2p-circuit/webrtc/p2p/<self>` '
       + 'form directly.',
+  },
+  {
+    key: 'net/HostRuntime',
+    declaredIn: 'packages/net/src/host-runtime.ts',
+    callers: 'none',
+    reason:
+      'APP-02 (o2 #61), Phase 47 plan 47-14 - the node side of one host-runtime MessagePort: '
+      + 'library surface for an embedder. No in-tree entry point constructs `HostRuntime`; trusted '
+      + 'page code does, over a `HostRuntimeNode` it assembles from a started node, and the first '
+      + 'such page is outside this repository, o2alexanderfedin/photo-compression#19. The in-tree '
+      + 'reference Worker is 47-24\'s and constructs nothing on the node side either. Read '
+      + 'behaviourally by `packages/node/src/host-runtime.node.test.ts` at real FabricNodes. Closes '
+      + 'when an entry point opens a host-runtime port.',
+  },
+  {
+    key: 'core/reachSessionForRecord',
+    declaredIn: 'packages/core/src/executor/reach-grant.ts',
+    callers: 'unreachable-only',
+    reason:
+      'APP-02 / CAP-04, Phase 47 plan 47-19 - the app-session path through `verifyReachGrant`: '
+      + 'library surface for an embedder. Its only callers are the two `openReachSession` methods '
+      + '(`FabricNode` and `BrowserNode`), which trusted page code calls with the app\'s signed '
+      + 'record before it opens a `HostRuntime`, and no in-tree entry point does. On the barrel '
+      + 'because both factories import it. Read behaviourally by '
+      + '`packages/node/src/reach-fetch.node.test.ts` (CAP-04 - one fetch service serves a guest '
+      + 'and a runtime). First consumer o2alexanderfedin/photo-compression#19. Closes when an '
+      + 'entry point opens a reach session (with `net/HostRuntime`).',
   },
   {
     key: 'libp2p/RelayServiceLog',
@@ -2048,18 +2174,12 @@ const OPEN_FINDINGS: readonly OpenFinding[] = [
       'the same reason as `HostedNode` above: its caller is the deployed Worker and nothing ' +
       'deploys. Proved able to fail — five plants, one per requirement, each watched red: ' +
       'direction, the client address, the backpressure answer, the binaryType ordering, and ' +
-      'the send-side copy.',
-  },
-  {
-    key: 'cloudflare/acceptWebSocket',
-    declaredIn: 'packages/cloudflare/src/websocket-connection.ts',
-    callers: 'none',
-    reason:
-      'Sets `binaryType` on the REAL socket before accepting it and wires the frame handlers — ' +
-      'the whole listener in one call. It deliberately does NOT call the upgrader: ' +
-      '`upgradeInbound` must not be awaited before the 101 is returned, since no byte moves ' +
-      'until the response is sent, so awaiting deadlocks by construction. Keeping that at the ' +
-      "caller makes the ordering a visible decision. Same closing condition as the row above.",
+      'the send-side copy.' +
+      ' **CORRECTED 2026-11-22 (Phase 47, 47-GAPS B15): four of those five plants still have a ' +
+      'case; the binaryType-ordering one does not.** Its subject was `acceptWebSocket`, the ' +
+      'superseded `socket.accept()` listener, which was deleted with its row. The class is now ' +
+      'constructed only by `HibernatableSockets.adopt`, and `websocket-connection.test.ts` builds ' +
+      'it the same way. Its closing condition (a deploy) is unchanged.',
   },
   {
     key: 'cloudflare/remoteAddrFromRequest',
@@ -2791,9 +2911,10 @@ describe('WIRE-02 — every unreachable export is named by a register, in both d
 // `guardNetworkReach` is now composed into both `fabric-node.ts:2934` and
 // `browser-node.ts:2540` (`guardSovereignty(guardNetworkReach(provenance(abi)), sovereignty)`),
 // so both production sites import it and the traced graph reaches it through each factory's
-// own barrel. The entry above is left in place rather than deleted, matching this list's own
-// convention of recording a raise and its close as a pair rather than erasing the history of
-// why the number moved.
+// own barrel. (Those were the lines on 2026-09-23; on 2026-11-22, after 47-24, the same call
+// is at `fabric-node.ts:3204` and `browser-node.ts:2774`.) The entry above is left in place
+// rather than deleted, matching this list's own convention of recording a raise and its close
+// as a pair rather than erasing the history of why the number moved.
 //
 // 2026-09-29: 35 -> 36, raised by exactly one and named.
 // `packages/cloudflare/src/process-group.ts` starts a `wrangler dev` child in a process group
@@ -2808,7 +2929,56 @@ describe('WIRE-02 — every unreachable export is named by a register, in both d
 // Closing condition, checkable: none is scheduled. The entry leaves only if the drill's
 // process handling moves into a module some production entry point imports, which nothing
 // plans.
-const ORPHAN_MODULE_CEILING = 36
+//
+// 2026-09-30: 36 -> 38, raised by exactly two and named, both from the node's memory cap.
+// `packages/demo/src/publish-check.ts` is the check `demo/scripts/sign-kernel.ts` runs before
+// it signs; its importers are that script — run by hand, never by a production entry point —
+// and its own two specs. It is a module rather than code in the script because the script
+// cannot be imported by a test: every run makes new keys. `packages/aot/src/fixtures/memory-limits.ts`
+// re-declares a module's memory limits for the cap's specs, and sits beside
+// `wasi-fixtures.ts`, which is on this list for the same reason: test support that only specs
+// import.
+//
+// Closing condition, checkable: none is scheduled for either. `publish-check.ts` leaves if the
+// signer becomes a production entry point; `memory-limits.ts` if the lift driver ever
+// declares a maximum itself and imports it.
+//
+// 2026-11-21 (Phase 47, 47-GAPS A4): 38 -> 39, raised by exactly one and named.
+// `packages/node/src/browser-lane-peers.ts` starts real `FabricNode`s for the browser lane, so
+// a spec running inside one tab has a remote peer to send to `BrowserNode.openAppEndpoint`. Its
+// one importer is `vitest.config.ts`, by a non-literal `import()` inside the browser project's
+// `commands`, and its one caller is `app-endpoint.browser.test.ts`; neither is production. It
+// is test support in the category of `e2e-browser-launch.ts` and `capability-fixture.ts`, both
+// already on this list. The first run over this tree named it, verbatim: *"39 production
+// modules have no production importer, against a ceiling of 38 ... packages/node/src/
+// browser-lane-peers.ts"*.
+//
+// Closing condition, checkable: none is scheduled. The entry leaves only if a browser-lane
+// peer comes from somewhere other than this module.
+//
+// 2026-11-22 (Phase 47, 47-GAPS A22): 39 -> 40, raised by exactly one and named.
+// `packages/node/src/child-teardown.ts` is the one teardown helper the spawning specs share:
+// SIGTERM, then SIGKILL, then a bounded wait for the exit, replacing 36 copies that resolved
+// the moment they sent SIGKILL. Its importers are 36 spec files and its own spec; none is
+// production. Test support in the category of `e2e-browser-launch.ts` and
+// `browser-lane-peers.ts` above. The first run over this tree named it: *"40 production
+// modules have no production importer, against a ceiling of 39"*.
+//
+// Closing condition, checkable: none is scheduled. The entry leaves only if the specs stop
+// spawning child processes.
+//
+// 2026-11-22 (Phase 47, plan 24, APP-02 / o2 #61): 40 -> 41, raised by exactly one and named.
+// `packages/browser/src/host-runtime.worker.ts` is the in-tree reference provider #61's first
+// acceptance criterion names: a plain module Worker with no runtime, whose only path to a node
+// is one `MessagePort`. It is test support. Specs build it from its URL
+// (`host-runtime.browser.test.ts`, `host-runtime.e2e.test.ts`), and a URL is not an import, so
+// no production module imports it. The first run over this tree named it: *"41 production
+// modules have no production importer, against a ceiling of 40"*, and the list differed from
+// the one before by this one path.
+//
+// Closing condition, checkable: an in-tree page or provider loads
+// `host-runtime.worker.ts` by URL. Then this entry leaves and the ceiling goes back down.
+const ORPHAN_MODULE_CEILING = 41
 
 /**
  * A production module that reaches **no barrel at all**, named by path.

@@ -183,6 +183,35 @@ function agreedShard(
   }
 }
 
+/** One owner-pinned shard that one node answered for a module that declared network reach (CAP-05). */
+function networkAttestedShard(partitionIndex: number, output: CanonicalValue): ShardResult {
+  const base = agreedShard(partitionIndex, output, {
+    kind: 'holds-no-verified-attestation',
+    reason: 'a network-attested shard is never owner-attested',
+    agreeing: 1,
+    verified: 0,
+  })
+  return {
+    ...base,
+    verification: {
+      status: 'network-attested',
+      resultCid: FIXED_CID,
+      output,
+      answeredBy: { nodeId: `n${String(partitionIndex)}`, attestation: 'signed-by-nobody' },
+      attempts: 1,
+      failures: [],
+      grossFuel: 0,
+      usefulFuel: 0,
+      grossExecMs: 0,
+      usefulExecMs: 0,
+      grossHostCalls: 0,
+      usefulHostCalls: 0,
+      grossPeakMemoryPages: 0,
+      usefulPeakMemoryPages: 0,
+    },
+  }
+}
+
 /** One shard that never reached agreement — an owner that contributed nothing. */
 function insufficientShard(partitionIndex: number): ShardResult {
   return {
@@ -677,6 +706,15 @@ describe('MR-02 — every refusal branch is reachable, and each names its own ca
         job: jobWith([insufficientShard(0), insufficientShard(1)]),
       }),
     },
+    {
+      // CAP-05: submitJob makes a whole declaring job network-reaching. Without this branch
+      // the case reads the "none produced an output" refusal above, which is false here.
+      name: 'an owner-pinned shard one node answered for a module that declared network reach',
+      says: 'is network-attested',
+      vary: () => ({
+        job: jobWith([networkAttestedShard(0, partitionOutput(0)), networkAttestedShard(1, partitionOutput(1))]),
+      }),
+    },
   ]
 
   for (const { name, says, vary } of cases) {
@@ -701,11 +739,11 @@ describe('MR-02 — every refusal branch is reachable, and each names its own ca
    * The anti-vacuity control, and it is the reason the table above is evidence.
    *
    * Every case asserts `ok === false`, which a `reduceSovereignJob` that refused
-   * *everything* would satisfy fifteen times over — the exact shape of the check `VER-02`'s
+   * *everything* would satisfy once per case — the exact shape of the check `VER-02`'s
    * predecessor was deleted for, one polarity inverted. So the unvaried call is asserted to
    * pass **here**, in this describe block, against the same builder the cases vary.
    */
-  it('passes on the unvaried call, so the fifteen refusals above are about what they varied', async () => {
+  it('passes on the unvaried call, so the refusals above are about what they varied', async () => {
     const base = await passingCall()
     try {
       const result = await reduceSovereignJob(base.job, base.spec, base.options)

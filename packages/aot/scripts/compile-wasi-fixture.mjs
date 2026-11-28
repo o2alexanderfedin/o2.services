@@ -66,6 +66,7 @@ export const FIXTURES = [
   'wasi-no-memory',
   'wasi-thread-spawn',
   'wasi-meter',
+  'wasi-fetch',
 ]
 
 /** Compile WAT source to wasm bytes, validating on the way through. */

@@ -79,8 +79,14 @@ const ROOT = fileURLToPath(new URL('../../..', import.meta.url))
  * Pruned during the walk. `node_modules` alone is ~170 top-level packages of
  * third-party CI config that says nothing about this repository's intent, and
  * `dist` is generated. Neither can cause a disclosure.
+ *
+ * `.cache` is pruned for the `node_modules` reason (47.2-GAPS G5, 2026-11-26).
+ * `scripts/build-coturn.sh` extracts third-party sources there, and coturn's own
+ * `.github/workflows/cifuzz.yml` turned "pins every action by commit SHA" red and refused a
+ * commit while a build was running. `.cache/` is git-ignored (`.gitignore`), so nothing
+ * under it is pushed and nothing under it can run as this repository's workflow.
  */
-const SKIP_DIRS: ReadonlySet<string> = new Set(['node_modules', '.git', 'dist'])
+const SKIP_DIRS: ReadonlySet<string> = new Set(['node_modules', '.git', 'dist', '.cache'])
 
 /**
  * Submodule roots, **derived from git's own index rather than named here**.
@@ -311,6 +317,12 @@ describe('the repository root this suite is checking is the real one', () => {
     expect(TREE.files.length).toBeGreaterThan(100)
     expect(TREE.dirs).toContain('packages/node/src')
     expect(TREE.files).toContain('package.json')
+  })
+
+  it('prunes the git-ignored .cache build directory, and the walk holds nothing beneath it (G5)', () => {
+    expect(SKIP_DIRS.has('.cache')).toBe(true)
+    expect(TREE.dirs.filter((d) => d === '.cache' || d.startsWith('.cache/'))).toEqual([])
+    expect(TREE.files.filter((f) => f.startsWith('.cache/'))).toEqual([])
   })
 
   it('is a git repository with tracked files, so the git-side view is real too', () => {

@@ -1,6 +1,26 @@
 import { Fd, WASI } from '@bjorn3/browser_wasi_shim'
-import { encodeCanonical, MemoryBlockstore, publicNodes, submitJob } from '@o2/core'
-import type { CanonicalValue, Task } from '@o2/core'
+import {
+  decodeCanonical,
+  encodeCanonical,
+  encodeGuestFetchResponse,
+  MemoryBlockstore,
+  publicNodes,
+  submitJob,
+  WasmExecutor,
+} from '@o2/core'
+import type {
+  CanonicalValue,
+  ExecutionOutcome,
+  Executor,
+  FetchSession,
+  FetchStep,
+  GuestFetchRequest,
+  GuestFetchResponse,
+  Task,
+} from '@o2/core'
+// The class by path, as other packages' specs take core's fixtures: on the barrel it is a type
+// until its first production construction, the grant adapter (47-13).
+import { FetchSessions } from '../../core/src/executor/guest-fetch.ts'
 import type { CID } from 'multiformats/cid'
 import { describe, expect, it, vi } from 'vitest'
 import {
@@ -9,6 +29,7 @@ import {
   wasiEnv,
   wasiFail,
   wasiFdstat,
+  wasiFetch,
   wasiHostcall,
   wasiNoisy,
   wasiNoMemory,
@@ -17,6 +38,8 @@ import {
   wasiShard,
   wasiThreadSpawn,
 } from './fixtures/wasi-fixtures.ts'
+import { withMemoryLimits } from './fixtures/memory-limits.ts'
+import { AbiExecutor } from './abi-router.ts'
 import {
   describeWasiFailure,
   FIXED_MONOTONIC_NANOS,
@@ -721,6 +744,100 @@ describe('an artifact that is not a WASI command module is named as such', () =>
   })
 })
 
+// ---- the memory cap ------------------------------------------------------------
+
+/**
+ * A WASI command module that imports its memory (`env.memory`) instead of defining it,
+ * exports it back, and has an empty `_start`. Hand-assembled because no fixture here
+ * imports memory, and every real elfconv lift defines its own.
+ */
+function wasiImportingMemory(maximum: number | null): Uint8Array<ArrayBuffer> {
+  const limits = maximum === null ? [0x00, 0x01] : [0x01, 0x01, maximum]
+  const importPayload = [0x01, 0x03, ...'env'.split('').map((c) => c.charCodeAt(0)), 0x06,
+    ...'memory'.split('').map((c) => c.charCodeAt(0)), 0x02, ...limits]
+  const exportPayload = [0x02, 0x06, ...'_start'.split('').map((c) => c.charCodeAt(0)), 0x00, 0x00,
+    0x06, ...'memory'.split('').map((c) => c.charCodeAt(0)), 0x02, 0x00]
+  return new Uint8Array([
+    0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00,
+    0x01, 0x04, 0x01, 0x60, 0x00, 0x00, // type 0: () -> ()
+    0x02, importPayload.length, ...importPayload,
+    0x03, 0x02, 0x01, 0x00, // one function of type 0
+    0x07, exportPayload.length, ...exportPayload,
+    0x0a, 0x04, 0x01, 0x02, 0x00, 0x0b, // an empty body
+  ])
+}
+
+describe('a declared maximum above the cap is refused before it runs', () => {
+  // The echo guest with only its memory declaration changed: declared `1 1` it round-trips
+  // its input, so each refusal below is the cap and nothing else.
+  it('validates every re-declared module, so a refusal is never a malformed module', () => {
+    for (const bytes of [
+      withMemoryLimits(wasiEcho, 1, null),
+      withMemoryLimits(wasiEcho, 1, 4096),
+      withMemoryLimits(wasiEcho, 1, 4097),
+      wasiImportingMemory(null),
+      wasiImportingMemory(2),
+    ]) {
+      expect(WebAssembly.validate(bytes)).toBe(true)
+    }
+  })
+
+  it('runs a module whose memory declares no maximum, as it did before the cap (#47)', async () => {
+    // Every elfconv lift declares no maximum, so refusing it stopped every translated
+    // program on every node. Until a node can state its own memory (#46) such a module
+    // runs as before the cap; only a declared maximum is held to it.
+    const outcome = await run(withMemoryLimits(wasiEcho, 1, null), { a: 1 })
+    expect(outcome.ok ? outcome.value : describeWasiFailure(outcome.failure)).toEqual({ a: 1 })
+  })
+
+  it('refuses a maximum one page above the default 256 MiB cap', async () => {
+    const failure = failureOf(await run(withMemoryLimits(wasiEcho, 1, 4097), { a: 1 }))
+    expect(failure).toEqual({
+      kind: 'memory-over-cap',
+      memory: { origin: 'defined', minimumPages: 1, maximumPages: 4097 },
+      capPages: 4096,
+    })
+  })
+
+  it('runs a module whose maximum is exactly the cap', async () => {
+    const outcome = await run(withMemoryLimits(wasiEcho, 1, 4096), { a: 1 })
+    expect(outcome.ok).toBe(true)
+    if (outcome.ok) expect(outcome.value).toEqual({ a: 1 })
+  })
+
+  it('holds a configured cap — wasi-meter grows to 3 pages: a cap of 3 runs it, 2 refuses it', async () => {
+    async function under(maxMemoryPages: number): Promise<WasiRunOutcome> {
+      const { blockstore, moduleCid, inputCid } = await store(wasiMeter, {})
+      return new WasiExecutor({ nodeId: 'n1', blockstore, maxMemoryPages }).run(task(moduleCid, inputCid))
+    }
+    expect((await under(3)).ok).toBe(true)
+    expect(failureOf(await under(2)).kind).toBe('memory-over-cap')
+  })
+
+  it('surfaces the refusal through the Executor port as a failed task, not a thrown error', async () => {
+    const { blockstore, moduleCid, inputCid } = await store(withMemoryLimits(wasiEcho, 1, 4097), {})
+    const outcome = await new WasiExecutor({ nodeId: 'n1', blockstore }).execute(task(moduleCid, inputCid))
+    expect(outcome.ok).toBe(false)
+    if (!outcome.ok) expect(outcome.reason).toMatch(/^memory-over-cap: /)
+  })
+
+  it('supplies no memory to a guest that imports one with no maximum — it fails to link, not to the cap', async () => {
+    expect(failureOf(await run(wasiImportingMemory(null))).kind).toBe('instantiation-failed')
+  })
+
+  it('still supplies no memory to a guest that imports a capped one — it fails to link, as before', async () => {
+    expect(failureOf(await run(wasiImportingMemory(2))).kind).toBe('instantiation-failed')
+  })
+
+  it('refuses a cap that is not a page count at construction', () => {
+    for (const maxMemoryPages of [0, 1.5, 65537]) {
+      expect(() => new WasiExecutor({ nodeId: 'n1', blockstore: new MemoryBlockstore(), maxMemoryPages })).toThrow(
+        RangeError,
+      )
+    }
+  })
+})
+
 // ---- the import object is the sandbox ----------------------------------------
 
 describe('the import object is the sandbox, with no allow-list involved', () => {
@@ -1304,5 +1421,257 @@ describe('a WASI artifact travels the fabric’s ordinary verified path — AOT-
       expect(outcome.output).toEqual({ k: 'v' })
       expect(outcome.fuelUsed).toBeGreaterThan(0)
     }
+  })
+})
+
+// ---- CAP-04: the WASI arm of a guest's fetch ---------------------------------
+
+function recordingSession(answer: (request: GuestFetchRequest, i: number) => FetchStep): {
+  readonly session: FetchSession
+  readonly asked: GuestFetchRequest[]
+} {
+  const asked: GuestFetchRequest[] = []
+  return {
+    asked,
+    session: {
+      fetch: async (request) => {
+        asked.push(request)
+        return answer(request, asked.length - 1)
+      },
+    },
+  }
+}
+
+const responseOf = (text: string): GuestFetchResponse => ({
+  status: 200,
+  headers: { 'content-type': 'text/plain' },
+  body: new TextEncoder().encode(text),
+})
+
+/** `run` with `compile` and `instantiate` counted, restored whatever the run does. */
+async function countingEngine<T>(go: () => Promise<T>): Promise<{ result: T; compiles: number; instantiates: number }> {
+  const compile = vi.spyOn(WebAssembly, 'compile')
+  const instantiate = vi.spyOn(WebAssembly, 'instantiate')
+  try {
+    const result = await go()
+    return { result, compiles: compile.mock.calls.length, instantiates: instantiate.mock.calls.length }
+  } finally {
+    compile.mockRestore()
+    instantiate.mockRestore()
+  }
+}
+
+/** `wasiFetch` for one fresh task, with `session` open on it unless it is undefined. */
+async function fetchingTask(session: FetchSession | undefined): Promise<{ executor: WasiExecutor; task: Task }> {
+  const { blockstore, moduleCid, inputCid } = await store(wasiFetch)
+  const fetchTask = task(moduleCid, inputCid)
+  const sessions = new FetchSessions()
+  if (session !== undefined) sessions.open(fetchTask, session)
+  return { executor: new WasiExecutor({ nodeId: 'n1', blockstore, fetchSessions: sessions }), task: fetchTask }
+}
+
+/**
+ * The body `wasi-fetch.wat` computes: eight bytes of the task's stream, the pinned realtime
+ * clock, then the first byte of stdin - `0xa0`, the encoding of the `{}` every case here stores.
+ */
+function expectedBody(fetchTask: Task): Uint8Array {
+  const body = new Uint8Array(17)
+  seededStream(taskSeed(fetchTask))(body.subarray(0, 8))
+  new DataView(body.buffer).setBigUint64(8, FIXED_REALTIME_NANOS, true)
+  body[16] = 0xa0
+  return body
+}
+
+describe('CAP-04 - a WASI guest fetches on the shared o2 namespace', () => {
+  it('imports the o2 fetch pair beside wasi_snapshot_preview1, from one module', () => {
+    const imports = WebAssembly.Module.imports(new WebAssembly.Module(wasiFetch))
+    expect(imports.filter((i) => i.module === 'o2').map((i) => i.name)).toStrictEqual(['fetch', 'fetch_read'])
+    expect(imports.filter((i) => i.module === WASI_NAMESPACE).length).toBeGreaterThan(0)
+  })
+
+  it('fetches once through a session, replays from the one compiled Module, and writes the response', async () => {
+    const { session, asked } = recordingSession(() => ({ kind: 'response', response: responseOf('wasi') }))
+    const { executor, task: fetchTask } = await fetchingTask(session)
+
+    const { result: out, compiles, instantiates } = await countingEngine(() => executor.run(fetchTask))
+
+    expect(out.ok, out.ok ? '' : describeWasiFailure(out.failure)).toBe(true)
+    if (!out.ok) return
+    // stdout is the one-element array the guest began before the fetch and finished after it:
+    // the response the session answered, as the guest read it back. A stdout carried from the
+    // discarded run into the replay would hold the array header twice.
+    expect(out.value).toStrictEqual([responseOf('wasi')])
+    expect(out.value).toStrictEqual([decodeCanonical(encodeGuestFetchResponse(responseOf('wasi')))])
+    // Asked once: the replay's request matched the logged bytes and was answered from the log.
+    expect(asked).toStrictEqual([
+      { url: 'https://reach.o2.test/wasi', method: 'GET', headers: {}, body: expectedBody(fetchTask) },
+    ])
+    // Compiled once, instantiated twice: the first run unwound at the fetch, the second ran
+    // over the logged response. A replay that recompiled would read 2 here.
+    expect(compiles).toBe(1)
+    expect(instantiates).toBe(2)
+    // The final run's calls into both namespaces: random_get, clock_time_get, fd_read,
+    // fd_write (the header), fetch, fetch_read, fd_write (the response), proc_exit.
+    expect(out.hostCalls).toBe(8)
+  })
+
+  it('keeps the request identical across replays by the pinned clock and the per-run entropy stream', async () => {
+    // The body carries entropy, the clock and a byte of stdin, so a replay that drew from a
+    // continued stream or stdin, or read a moving clock, would send different bytes and end
+    // not-replay-stable. Two
+    // tasks that differ only in their shard draw different entropy: the stream is the task's.
+    const { session, asked } = recordingSession(() => ({ kind: 'response', response: responseOf('wasi') }))
+    const { blockstore, moduleCid, inputCid } = await store(wasiFetch)
+    const sessions = new FetchSessions()
+    const first = task(moduleCid, inputCid, 0, 2)
+    const second = task(moduleCid, inputCid, 1, 2)
+    sessions.open(first, session)
+    sessions.open(second, session)
+    const executor = new WasiExecutor({ nodeId: 'n1', blockstore, fetchSessions: sessions })
+    for (const one of [first, second]) {
+      const out = await executor.run(one)
+      expect(out.ok, out.ok ? '' : describeWasiFailure(out.failure)).toBe(true)
+    }
+    expect(asked.map((one) => one.body)).toStrictEqual([expectedBody(first), expectedBody(second)])
+    expect(asked[0]?.body).not.toStrictEqual(asked[1]?.body)
+  })
+
+  it('sums the guest time of every run and leaves the fetch wait out', async () => {
+    // Run 1 reads 0 and 10, the session is awaited, run 2 reads 100 and 103: 10 + 3.
+    const { blockstore, moduleCid, inputCid } = await store(wasiFetch)
+    const fetchTask = task(moduleCid, inputCid)
+    const sessions = new FetchSessions()
+    sessions.open(fetchTask, recordingSession(() => ({ kind: 'response', response: responseOf('wasi') })).session)
+    const readings = [0, 10, 100, 103]
+    const executor = new WasiExecutor({
+      nodeId: 'n1',
+      blockstore,
+      fetchSessions: sessions,
+      now: () => readings.shift() ?? Number.NaN,
+    })
+    const out = await executor.execute(fetchTask)
+    expect(out.ok, out.ok ? '' : out.reason).toBe(true)
+    if (out.ok) expect(out.execMs).toBe(13)
+    expect(readings).toStrictEqual([])
+  })
+
+  it('refuses at instantiation, naming fetch, a WASI module whose task has no session', async () => {
+    // Default deny: the pair exists only for a task object a session was opened on. A task
+    // equal field for field, but a different object, has none; nor does an executor with no
+    // sessions at all.
+    const { blockstore, moduleCid, inputCid } = await store(wasiFetch)
+    const sessions = new FetchSessions()
+    sessions.open(
+      task(moduleCid, inputCid),
+      recordingSession(() => ({ kind: 'response', response: responseOf('wasi') })).session,
+    )
+    for (const executor of [
+      new WasiExecutor({ nodeId: 'n1', blockstore }),
+      new WasiExecutor({ nodeId: 'n1', blockstore, fetchSessions: sessions }),
+    ]) {
+      const out = await executor.run(task(moduleCid, inputCid))
+      const failure = failureOf(out)
+      expect(failure.kind).toBe('instantiation-failed')
+      expect(describeWasiFailure(failure)).toContain('fetch')
+    }
+  })
+})
+
+/** The request bytes `wasi-fetch.wat` sends for `fetchTask`, as the log holds them. */
+function expectedRequestBytes(fetchTask: Task): Uint8Array<ArrayBuffer> {
+  const encoded = encodeCanonical({
+    url: 'https://reach.o2.test/wasi',
+    method: 'GET',
+    headers: {},
+    body: expectedBody(fetchTask),
+  })
+  if (!encoded.ok) throw new Error('the fixture request does not encode')
+  return encoded.bytes
+}
+
+/** An executor that records which tasks reached it, then delegates. */
+class Recording implements Executor {
+  readonly nodeId: string
+  readonly seen: Task[] = []
+  readonly #inner: Executor
+  constructor(inner: Executor) {
+    this.#inner = inner
+    this.nodeId = inner.nodeId
+  }
+  async execute(one: Task): Promise<ExecutionOutcome> {
+    this.seen.push(one)
+    return this.#inner.execute(one)
+  }
+}
+
+describe('CAP-04 - the WASI arm refuses, detects divergence and routes as the native arm does', () => {
+  it('ends the task with a session refusal and does not run _start again', async () => {
+    const { session, asked } = recordingSession(() => ({ kind: 'refused', reason: 'not granted' }))
+    const { executor, task: fetchTask } = await fetchingTask(session)
+
+    const { result: out, compiles, instantiates } = await countingEngine(() => executor.run(fetchTask))
+
+    const failure = failureOf(out)
+    expect(failure).toStrictEqual({ kind: 'fetch-ended', reason: 'refused-by-node: not granted' })
+    // One run, one question: the refusal ends the task and the guest never sees the reason.
+    expect(compiles).toBe(1)
+    expect(instantiates).toBe(1)
+    expect(asked).toHaveLength(1)
+    // The native arm's words for the same end, through the port.
+    expect(await executor.execute(fetchTask)).toStrictEqual({ ok: false, reason: 'refused-by-node: not granted' })
+  })
+
+  it('answers a byte-equal logged request from the log, and ends not-replay-stable on one byte of difference', async () => {
+    const { blockstore, moduleCid, inputCid } = await store(wasiFetch)
+    const fetchTask = task(moduleCid, inputCid)
+    const executor = new WasiExecutor({ nodeId: 'n1', blockstore })
+    const module = await WebAssembly.compile(wasiFetch)
+    const inputBytes = (await blockstore.get(inputCid)) ?? new Uint8Array()
+    const response = encodeGuestFetchResponse(responseOf('logged'))
+
+    const logged = expectedRequestBytes(fetchTask)
+    const matching = await executor.runOnce(module, inputBytes, fetchTask, [{ request: logged, response }])
+    expect(matching.kind).toBe('ended')
+    if (matching.kind !== 'ended') return
+    expect(matching.outcome.ok ? matching.outcome.value : describeWasiFailure(matching.outcome.failure)).toStrictEqual([
+      responseOf('logged'),
+    ])
+
+    // One byte of the body flipped: the guest computes the same request as before, which is
+    // no longer the one the log holds.
+    const crafted = logged.slice()
+    crafted[crafted.length - 30] = (crafted[crafted.length - 30] ?? 0) ^ 0x01
+    const diverged = await executor.runOnce(module, inputBytes, fetchTask, [{ request: crafted, response }])
+    expect(diverged).toStrictEqual({
+      kind: 'ended',
+      outcome: {
+        ok: false,
+        failure: {
+          kind: 'fetch-ended',
+          reason: 'not-replay-stable: on replay the guest sent a different request 0 than it sent before',
+        },
+      },
+    })
+  })
+
+  it('is routed to the WASI executor by AbiExecutor, which both arms share one session store behind', async () => {
+    const { blockstore, moduleCid, inputCid } = await store(wasiFetch)
+    const fetchTask = task(moduleCid, inputCid)
+    const sessions = new FetchSessions()
+    const { session, asked } = recordingSession(() => ({ kind: 'response', response: responseOf('routed') }))
+    sessions.open(fetchTask, session)
+    const native = new Recording(new WasmExecutor({ nodeId: 'n1', blockstore, fetchSessions: sessions }))
+    const wasi = new Recording(new WasiExecutor({ nodeId: 'n1', blockstore, fetchSessions: sessions }))
+
+    const out = await new AbiExecutor({ blockstore, native, wasi }).execute(fetchTask)
+
+    expect(out.ok, out.ok ? '' : out.reason).toBe(true)
+    if (out.ok) expect(out.output).toStrictEqual([responseOf('routed')])
+    // Observed by which inner executor was called, and with the same task object, which is
+    // what the session is keyed on.
+    expect(wasi.seen).toStrictEqual([fetchTask])
+    expect(wasi.seen[0]).toBe(fetchTask)
+    expect(native.seen).toStrictEqual([])
+    expect(asked).toHaveLength(1)
   })
 })

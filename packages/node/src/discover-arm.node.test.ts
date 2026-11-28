@@ -6,6 +6,7 @@ import { join } from 'node:path'
 import type { Readable, Writable } from 'node:stream'
 import { fileURLToPath } from 'node:url'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { stopChild as stopSpawned } from './child-teardown.ts'
 
 /**
  * `bin/bench.ts --discover` is executed, and its qualification counts are read.
@@ -142,17 +143,7 @@ async function stopBench(): Promise<void> {
   child = null
   if (running === null) return
   if (running.exitCode !== null || running.signalCode !== null) return
-  await new Promise<void>((resolve) => {
-    const timer = setTimeout(() => {
-      running.kill('SIGKILL')
-      resolve()
-    }, 10_000)
-    running.on('exit', () => {
-      clearTimeout(timer)
-      resolve()
-    })
-    running.kill('SIGTERM')
-  })
+  await stopSpawned(running)
 }
 
 /** The repository's own view of itself, which this run may not move. */

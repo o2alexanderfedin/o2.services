@@ -267,6 +267,51 @@ export type VerificationResult =
       reason: string
       failures: readonly { nodeId: string; reason: string }[]
     }
+  | {
+      /**
+       * One executor ran a task whose module declared network reach, and this is its answer
+       * — CAP-05.
+       *
+       * **What it claims.** The answer is the one the node in `answeredBy` produced and, if
+       * that node is enrolled, signed. It is the fetching node's statement about what it
+       * fetched and computed, and nothing more. The next phase's integrity lane may raise it;
+       * nothing in this arm does.
+       *
+       * **What it never claims: agreement.** Two honest nodes calling one endpoint can get
+       * two different answers, so comparing them would mark an honest node — and a mismatch
+       * marks the artifact, never the nodes. So this arm is never compared, never reported as
+       * `agreed`, and has no `agreeing` or `replicas` a reader could take for an agreement.
+       * The requestor chooses it from its own signed record
+       * (`JobSpec.moduleRecord.wantsNetworkReach`), never from anything an executor reports.
+       *
+       * **At-least-once, stated openly** (owner decision 2026-11-20). After silence or a
+       * failure the shard may be placed again, so the guest may have run, and its requests
+       * may have left, more than once. `attempts` says how many generations ran; exactly one
+       * answer is reported however many there were.
+       */
+      status: 'network-attested'
+      resultCid: CID
+      output: CanonicalValue
+      /** The one executor whose answer this is, with what it signed. */
+      answeredBy: AgreeingReplica
+      /** Dispatch generations that ran for this answer, the answering one included. */
+      attempts: number
+      /** Executors asked in earlier attempts that produced no answer, in attempt order. */
+      failures: readonly { nodeId: string; reason: string }[]
+      /** Fuel the answering run burned. An earlier attempt that failed reported none. */
+      grossFuel: number
+      /** The answering run's fuel — the same run `grossFuel` is read from. */
+      usefulFuel: number
+      /** Milliseconds the answering node reported running for. Self-reported. */
+      grossExecMs: number
+      usefulExecMs: number
+      /** Host calls the answering run's guest made. */
+      grossHostCalls: number
+      usefulHostCalls: number
+      /** The answering run's peak memory, in 64 KiB pages. */
+      grossPeakMemoryPages: number
+      usefulPeakMemoryPages: number
+    }
 
 /**
  * Execute one task across `executors` and verify agreement.
@@ -343,5 +388,44 @@ export async function executeVerified(
     usefulHostCalls: winner.hostCalls,
     grossPeakMemoryPages,
     usefulPeakMemoryPages: winner.peakMemoryPages,
+  }
+}
+
+/**
+ * Run one task whose module declared network reach on exactly one executor — CAP-05.
+ *
+ * Never more than one, and never compared: see the `'network-attested'` arm of
+ * {@link VerificationResult} for why. The run goes through {@link runOne}, the same
+ * conversion `executeVerified` makes, so a throw or an unencodable output is this node's
+ * failure in its own words. `attempts` is `1` here; `submitJob`'s generation loop writes the
+ * count of generations it actually used.
+ */
+export async function executeNetworkAttested(
+  task: Task,
+  executor: Executor,
+): Promise<VerificationResult> {
+  const receipt = await runOne(executor, task)
+  if (!receipt.ok) {
+    return {
+      status: 'insufficient',
+      reason: `${receipt.nodeId} did not answer this network-reaching task`,
+      failures: [{ nodeId: receipt.nodeId, reason: receipt.reason }],
+    }
+  }
+  return {
+    status: 'network-attested',
+    resultCid: receipt.resultCid,
+    output: receipt.output,
+    answeredBy: { nodeId: receipt.nodeId, attestation: receipt.attestation },
+    attempts: 1,
+    failures: [],
+    grossFuel: receipt.fuelUsed,
+    usefulFuel: receipt.fuelUsed,
+    grossExecMs: receipt.execMs,
+    usefulExecMs: receipt.execMs,
+    grossHostCalls: receipt.hostCalls,
+    usefulHostCalls: receipt.hostCalls,
+    grossPeakMemoryPages: receipt.peakMemoryPages,
+    usefulPeakMemoryPages: receipt.peakMemoryPages,
   }
 }
