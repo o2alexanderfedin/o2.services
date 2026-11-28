@@ -922,6 +922,13 @@ ruling anticipated.
 
 ## Current Position
 
+**2026-11-27: v2.1 "Run Somebody Else's Lambda" is complete. It covers Phases 46, 47, 47.1 and 47.2, with 46 plans.**
+- **Merge:** merged into `develop` (#68 `50e188af`; the risk register is #69 `53d8e8f3`). It is not released to `main`. The deploy gate is separate.
+- **Audit and archives:** the audit is `tech_debt`, at `.planning/milestones/v2.1-MILESTONE-AUDIT.md`. The roadmap and requirements are archived as `.planning/milestones/v2.1-ROADMAP.md` and `v2.1-REQUIREMENTS.md`, and the close is recorded in `.planning/MILESTONES.md`.
+- **What stays in place, and why:** `REQUIREMENTS.md`, `ROADMAP.md` and the phase directories are not removed or collapsed, unlike the GSD default. Seven guards read and parse them, among them `requirements-ledger`, `acceptance-traceability`, `readme-status`, `state-frontmatter` and `ledger-plan-staleness`. Removing them would turn the commit guards and the CI node lane red.
+- **The tool's own STATE edit was rejected:** `milestone.complete` rewrote this file's hand-kept frontmatter, and that rewrite was reverted from a backup taken just before it ran. This block, the Deferred Items table and nothing else were edited by hand.
+- **Next:** the next milestone is the owner's call, at `/gsd-new-milestone`.
+
 Phase: 29 of 41 — Hosted Tier Assembly & First Deploy (not started)
 Plan: —
 Status: Planned, not executed — `/gsd-new-milestone` completed all 11 steps
@@ -2983,11 +2990,51 @@ carrying only SDP. Remaining: real AutoTLS, which needs a publicly reachable hos
 
 ## Deferred Items
 
-Items acknowledged and carried forward from previous milestone close:
+Items acknowledged and deferred at milestone close, most recent first:
 
-| Category | Item | Status | Deferred At |
-|----------|------|--------|-------------|
-| *(none)* | | | |
+| Category | Item | Status | Deferred At | Milestone |
+|----------|------|--------|-------------|-----------|
+| debug_sessions | 2026-08-31-libp2p-bump-truncates-an-oversized-message | unknown | 2026-11-27 | v2.1 |
+| debug_sessions | 2026-09-02-the-policy-page-404s-in-production | unknown | 2026-11-27 | v2.1 |
+| debug_sessions | 2026-09-03-demo-byo-reds-in-the-full-e2e-lane | awaiting_human_verify | 2026-11-27 | v2.1 |
+| debug_sessions | 2026-09-03-the-free-tier-request-cap-took-the-hosted-tier-down | unknown | 2026-11-27 | v2.1 |
+| debug_sessions | 2026-09-05-the-worker-pool-took-the-lease-fixtures-trigger-margin.resolved | unknown | 2026-11-27 | v2.1 |
+| debug_sessions | 2026-09-23-sealed-secret-kdf-ratio-reds-on-ci-webkit | awaiting_human_verify | 2026-11-27 | v2.1 |
+| debug_sessions | browser-project-33-minute-run | open | 2026-11-27 | v2.1 |
+| debug_sessions | persistent-datastore-hangs-enrolment.resolved | unknown | 2026-11-27 | v2.1 |
+| debug_sessions | speculation-judgedat-ordering-intermittent.resolved | unknown | 2026-11-27 | v2.1 |
+| quick_tasks | 260828-pool-core-sized-worker-pool | unknown | 2026-11-27 | v2.1 |
+| verification_gaps | 47.2/47.2-VERIFICATION.md | gaps_found | 2026-11-27 | v2.1 |
+| verification_gaps | phase-10-elfconv-aot/10-VERIFICATION.md | gaps_found | 2026-11-27 | v2.1 |
+| verification_gaps | phase-13-egress-manifest-completeness/13-VERIFICATION-2.md | human_needed | 2026-11-27 | v2.1 |
+| verification_gaps | phase-13-egress-manifest-completeness/13-VERIFICATION.md | gaps_found | 2026-11-27 | v2.1 |
+| verification_gaps | phase-15-capability-chained-dispatch/15-VERIFICATION.md | human_needed | 2026-11-27 | v2.1 |
+| verification_gaps | phase-17-node-identity-enrollment/17-VERIFICATION.md | human_needed | 2026-11-27 | v2.1 |
+| verification_gaps | phase-19-quorum-composition-owner-domain-attestation/19-VERIFICATION.md | human_needed | 2026-11-27 | v2.1 |
+| verification_gaps | phase-23-multi-process-benchmark-driver/23-VERIFICATION.md | human_needed | 2026-11-27 | v2.1 |
+| verification_gaps | phase-24-certificate-gated-admission/24-VERIFICATION.md | human_needed | 2026-11-27 | v2.1 |
+| verification_gaps | phase-26-elfconv-compiled-to-wasm/26-VERIFICATION.md | human_needed | 2026-11-27 | v2.1 |
+| verification_gaps | phase-28-one-cryptographic-implementation/28-VERIFICATION.md | human_needed | 2026-11-27 | v2.1 |
+| deferred_items | phase-17-node-identity-enrollment/deferred-items.md: 3. A browser node cannot obtain a certificate at all — carried forward from 17-03  **Re-measured during:** 17- | acknowledged | 2026-11-27 | v2.1 |
+| deferred_items | phase-19-quorum-composition-owner-domain-attestation/deferred-items.md: 6.  owner-domain  is computed everywhere and displayed nowhere — filed by 19-11  **Measured 2026-08-03, on bot | acknowledged | 2026-11-27 | v2.1 |
+| deferred_items | phase-19-quorum-composition-owner-domain-attestation/deferred-items.md: 9.  guardSovereignty 's refusal branch has still never fired in a tab — filed by 19-12  **Found during:** 19-1 | acknowledged | 2026-11-27 | v2.1 |
+| deferred_items | phase-23-multi-process-benchmark-driver/deferred-items.md: 2026-08-05, during 23-02  - **Two orphaned  orphan-leash.node.test.ts  driver processes**, pids 89890 and 9001 | acknowledged | 2026-11-27 | v2.1 |
+| deferred_items | phase-23-multi-process-benchmark-driver/deferred-items.md: 2026-08-05, during 23-01 — four live  tsc  errors this plan caused and may not fix  23-01 made  RunConfig.driv | acknowledged | 2026-11-27 | v2.1 |
+| deferred_items | phase-24-certificate-gated-admission/deferred-items.md: tools/aot/lift.node.test.ts  — 9 cases red on a loaded host (found 2026-08-06, Plan 24-03)  **Observed** durin | acknowledged | 2026-11-27 | v2.1 |
+| deferred_items | phase-24-certificate-gated-admission/deferred-items.md: late-combine.node.test.ts  — one case red on a loaded host (found 2026-08-06, Plan 24-03)  **Observed** in the | acknowledged | 2026-11-27 | v2.1 |
+| deferred_items | phase-27-demo-ui-driven-by-real-fabric/deferred-items.md: Three of UI-SPEC section 4.6's cells describe a state rather than quoting a sentence  **Found during:** 27-03  | acknowledged | 2026-11-27 | v2.1 |
+| deferred_items | phase-27-demo-ui-driven-by-real-fabric/deferred-items.md: C15 and C17 have no catalogue sentence for "the ladder settled nothing"  **Found during:** 27-04 Task 1.  UI-S | acknowledged | 2026-11-27 | v2.1 |
+| deferred_items | phase-27-demo-ui-driven-by-real-fabric/deferred-items.md: Three π sentences were composed, because the catalogue's arm is false in that arm  **Found during:** 27-05 Tas | acknowledged | 2026-11-27 | v2.1 |
+| deferred_items (table rows, not acknowledgeable) | phase-14-signed-artifact-resolution/deferred-items.md: 12 rows | open, disclosed | 2026-11-27 | v2.1 |
+| deferred_items (table rows, not acknowledgeable) | phase-15-capability-chained-dispatch/deferred-items.md: 5 rows | open, disclosed | 2026-11-27 | v2.1 |
+| deferred_items (table rows, not acknowledgeable) | phase-16-decomposable-tree-reduce-wiring/deferred-items.md: 6 rows | open, disclosed | 2026-11-27 | v2.1 |
+| deferred_items (table rows, not acknowledgeable) | phase-18-discovery-capacity-placement/deferred-items.md: 10 rows | open, disclosed | 2026-11-27 | v2.1 |
+| deferred_items (table rows, not acknowledgeable) | phase-19-quorum-composition-owner-domain-attestation/deferred-items.md: 5 rows | open, disclosed | 2026-11-27 | v2.1 |
+| deferred_items (table rows, not acknowledgeable) | phase-27-demo-ui-driven-by-real-fabric/deferred-items.md: 39 rows | open, disclosed | 2026-11-27 | v2.1 |
+| deferred_items (table rows, not acknowledgeable) | phase-28-one-cryptographic-implementation/deferred-items.md: 2 rows | open, disclosed | 2026-11-27 | v2.1 |
+| deferred_items (table rows, not acknowledgeable) | phase-42-keys-at-rest-not-in-the-clear/deferred-items.md: 3 rows | open, disclosed | 2026-11-27 | v2.1 |
+
+**The 82 table rows above are disclosed, not acknowledged.** `audit-open` reads each row of a GFM table in an old phase's `deferred-items.md` as an open item. Its acknowledge writer cannot mark a table row: its own source calls this "a known, deliberate limitation". They are measurement rows (host loads, run counts, timings) from phases 14-42. Clearing them by writing `resolved` into those tables would falsify the record, so they stay as written and resurface at every audit. Owner ruling 2026-11-27: proceed with the close and disclose them.
 
 ## Session Continuity
 
