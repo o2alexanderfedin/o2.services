@@ -43,6 +43,7 @@ full `--project node` run of the same session — same code, 409.53 s — has
 and this entry is closed as "the host was swamped", not as "unexplained". It is kept rather
 than deleted because a nine-case red that vanishes on a re-run is exactly the shape somebody
 later attributes to the wrong commit.
+  status: acknowledged
 
 ## `late-combine.node.test.ts` — one case red on a loaded host (found 2026-08-06, Plan 24-03)
 
@@ -79,3 +80,4 @@ which came in at `[201, 201, 299, 348, 479, 580]` ms. The budget needs that floo
 **Not fixed.** Owner: whoever next takes MR-04's timing budgets. The file already carries a
 five-regime measurement of where its margin runs out; what it lacks is a floor that survives
 this host under whole-suite load.
+  status: acknowledged

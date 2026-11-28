@@ -11,6 +11,10 @@ human_verification:
   - test: "Rule on two ledger sentences that describe more than the code asserts (findings W1 and W2 below)"
     expected: "Either tighten AOTW-01's 'asserted equal to it at run time' and AOTW-04's 'every non-test translation unit of this repository's elfconv fork', or accept both as written with the reason recorded"
     why_human: "Both are prose precision in `.planning/REQUIREMENTS.md`, not defects in the measurement. The evidence underneath each row is real and was independently reproduced; only the sentence describing it reaches further than the assertion does."
+audit_acknowledged:
+  milestone: v2.1
+  at: 2026-11-27
+  status: human_needed
 ---
 
 # Phase 26: elfconv Compiled to Wasm Verification Report

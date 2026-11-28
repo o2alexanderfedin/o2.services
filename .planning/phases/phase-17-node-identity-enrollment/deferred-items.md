@@ -88,6 +88,7 @@ worse than the current honest absence.
 
 **It is not structurally unprovable.** `packages/node/src/browser-capability.e2e.test.ts` already
 drives a real tab, so the `e2e` project can measure the whole of it once the mechanisms exist.
+  status: acknowledged
 
 ## 4. AUTH-04's cost is still unmeasured — carried forward from 17-02
 

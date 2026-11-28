@@ -3,6 +3,10 @@ status: awaiting_human_verify
 trigger: "CI run 35926978805, job browser, webkit only: packages/core/src/sealed-secret.test.ts > cost is read comparatively... > costs more at the defaults than at the cheap parameters — AssertionError: expected 1.5040650406504066 to be greater than 2. chromium and firefox passed the same file in the same run."
 created: 2026-09-23T22:20:00Z
 updated: 2026-09-23T22:40:00Z
+audit_acknowledged:
+  milestone: v2.1
+  at: 2026-11-27
+  status: awaiting_human_verify
 ---
 
 ## Current Focus

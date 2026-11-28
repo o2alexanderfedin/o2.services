@@ -1,3 +1,10 @@
+---
+audit_acknowledged:
+  milestone: v2.1
+  at: 2026-11-27
+  status: unknown
+---
+
 # The js-libp2p family bump makes an oversized message arrive TRUNCATED and unrefused
 
 **Status: CLOSED 2026-11-21 (Phase 47.1).** The readings are in the last section.

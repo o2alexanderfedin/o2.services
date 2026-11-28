@@ -5,6 +5,10 @@ requested_by: owner, 2026-08-28
 requested_as: "Единственное что нам реально надо - это ограничивать число одновременно исполняемых задач количеством ядер CPU. Ну и выполнять задачи в WebWorkers."
 subsystem: core/executor
 completed: 2026-08-28
+audit_acknowledged:
+  milestone: v2.1
+  at: 2026-11-27
+  status: unknown
 ---
 
 # The worker pool, and the two things I got wrong about what was already there

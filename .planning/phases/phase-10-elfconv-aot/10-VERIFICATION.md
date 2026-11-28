@@ -5,6 +5,10 @@ phase: 10
 verified: 2026-07-27
 criteria_met: 3
 criteria_total: 4
+audit_acknowledged:
+  milestone: v2.1
+  at: 2026-11-27
+  status: gaps_found
 ---
 
 # Phase 10 — Verification

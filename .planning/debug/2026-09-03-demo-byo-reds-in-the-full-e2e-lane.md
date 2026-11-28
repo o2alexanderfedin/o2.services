@@ -3,6 +3,10 @@ status: awaiting_human_verify
 trigger: "On develop at 5909969 a full `npx vitest run --project e2e` gives 13 failed / 303 passed (316); 12 of 13 are in packages/node/src/demo-byo.e2e.test.ts. The same file passes 17/17 alone. Before the merge the lane was 62 files / 315 tests all passing."
 created: 2026-09-03
 updated: 2026-09-03
+audit_acknowledged:
+  milestone: v2.1
+  at: 2026-11-27
+  status: awaiting_human_verify
 ---
 
 ## Current Focus

@@ -29,6 +29,10 @@ deferred:
   - truth: "BENCH-06's distinct-machine half"
     addressed_in: "Not scheduled in v1.1"
     evidence: "REQUIREMENTS.md 'Explicitly not in v1.1' table — 'The distinct-machine half is descoped and unmeasured — not met'. Confirmed untouched by this phase."
+audit_acknowledged:
+  milestone: v2.1
+  at: 2026-11-27
+  status: human_needed
 ---
 
 # Phase 23: Multi-Process Benchmark Driver — Verification Report

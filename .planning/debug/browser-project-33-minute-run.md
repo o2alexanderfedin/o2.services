@@ -3,6 +3,10 @@ status: open
 trigger: "`npx vitest run --project browser` once took ~33 minutes to get past collection and produced no test output. It did not reproduce on a re-run. Every hypothesis named at the time has now been tested; none reproduces the magnitude."
 created: 2026-08-19T00:00:00Z
 updated: 2026-08-31T21:00:00Z
+audit_acknowledged:
+  milestone: v2.1
+  at: 2026-11-27
+  status: open
 ---
 
 ## STATE: unreproduced. Three hypotheses dead by measurement; the third took the second's pillar with it

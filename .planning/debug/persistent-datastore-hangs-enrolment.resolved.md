@@ -1,3 +1,10 @@
+---
+audit_acknowledged:
+  milestone: v2.1
+  at: 2026-11-27
+  status: unknown
+---
+
 # A persistent libp2p datastore hangs enrolment — CLOSED 2026-08-23, and the title was wrong
 
 > **RESOLVED.** A persistent datastore does not hang enrolment. `packages/node/src/fs-datastore.ts`
