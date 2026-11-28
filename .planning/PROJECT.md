@@ -46,7 +46,30 @@ decryption, so a backbone node running a sovereign task would see plaintext —
 reintroducing exactly the exposure sovereignty prevents. Without a TEE (v2),
 execution-eligible replicas are the owner's own devices only.
 
-## Current Milestone: v2.0 Open the Doors
+## Current State (2026-11-27, after v2.1)
+
+**v2.1 "Run Somebody Else's Lambda" is complete. It covers Phases 46, 47, 47.1 and 47.2, and all 9 of its requirements are satisfied.** It is merged into `develop` (#68) and is not yet released to `main`.
+- **Network reach:**
+  - A module declares the network reach it wants in its own signature, and a sovereign task that declares it is refused whole.
+  - The node operator grants reach for named HTTPS hosts through one grant-checked fetch service.
+  - A network-reaching task runs on one executor at a time, and its result is labelled `network-attested`, never compared.
+- **Apps:** apps get an app endpoint and a host-runtime interface.
+- **Transport:**
+  - Every fabric message is length-prefixed on `/o2/rpc/2.0.0`.
+  - The js-libp2p family is at its latest release: `libp2p` 3.5.2.
+- **Tech debt:** Phase 47.2 paid the milestone audit's debt.
+
+The milestone closed as **`tech_debt`**. Phase 47.2's VERIFICATION is `gaps_found`, closed by owner ruling. What is carried forward:
+- G17-G19: one-off lane reds, not attributed.
+- G14 and G15: pre-existing.
+- The stated limits.
+- NET-16's hosted node, which still offers `/o2/rpc/1.0.0` until redeploy #66.
+
+See `.planning/milestones/v2.1-MILESTONE-AUDIT.md`.
+
+**Next milestone:** not yet scoped. That is the owner's call, taken at `/gsd-new-milestone`.
+
+## Milestone v2.0 Open the Doors (closed 2026-09-17; kept as written)
 
 **Goal:** The fabric becomes reachable by real people on the real internet, and the first
 genuine scaling curve is taken on hundreds of independently-owned devices across several
@@ -124,7 +147,15 @@ added later**. The public run is therefore an ordinary phase.
 
 <!-- Shipped and confirmed valuable. -->
 
-(None yet — ship to validate)
+- ✓ CAP-01: a module declares network reach at signing time; a sovereign task that declares it is refused whole — v2.1
+- ✓ CAP-02: the node operator grants network reach by a signed `Delegation` — v2.1
+- ✓ CAP-03: a declaration names exact HTTPS hosts, with one leading wildcard and a public-suffix check — v2.1
+- ✓ CAP-04: one grant-checked fetch service on the node — v2.1
+- ✓ CAP-05: a network-reaching task runs on one executor at a time and is labelled `network-attested` — v2.1
+- ✓ APP-01: an app endpoint (`openAppEndpoint`) on both tiers — v2.1
+- ✓ APP-02: a versioned host-runtime interface — v2.1, with the Node-tier funnel sender deferred by ruling
+- ✓ NET-16: every fabric and app message is length-prefixed — v2.1; the hosted node still offers v1 until redeploy (#66)
+- ✓ NET-17: the js-libp2p family is at latest together, one vocabulary — v2.1 (libp2p 3.5.2, 2026-11-26)
 
 ### Active
 
@@ -309,6 +340,9 @@ The AGPL text is the Free Software Foundation's, unmodified. `LICENSING.md` and
 | **A Cloudflare-hosted node does not advertise execution** (owner ruling, 2026-08-24) | Runtime WASM compilation is refused on every entry point in a deployed Worker and Durable Object — an embedder flag, the same one that disables `eval`, not a quota — and `WebAssembly.instantiateStreaming` does not exist there at all. Rather than treat that as a blocker, the node simply omits the capability: the published record is already `NodeRecords = { certificate, capabilities }`, so the scheduler never learns that Cloudflare exists. **This closes the compute leg by choice rather than deferring it**, and it takes Containers off the critical path. One consequence carries separately: the absent `instantiateStreaming` removes the V8 code-cache path from anything hosted in a Worker | — Done |
 | **Multi-region relay from the start, and the three regions are US / EU / South America** (owner decisions, 2026-08-24 and 2026-08-25) | A Durable Object lives in one datacenter, so a single relay routes every tester's signalling through one city. The latency penalty is paid once per pair, because the relay drops out after the WebRTC handshake — but the **failure-rate data would be smeared**, and cross-continent NAT failure is precisely what the cohort exists to measure. Capacity is not the reason: one object held 599 connections. Sharding is free under the identity ruling above. **The three named 2026-08-25 are `bootstrap-us`, `bootstrap-eu`, `bootstrap-sam`, explicitly temporary** — South America rather than Asia-Pacific, which is where the cohort is. Read from Cloudflare's docs: `locationHint` is best-effort and not binding, `jurisdiction` (`eu`/`us`/`fedramp`) is binding and has no South-American value, and an object's location is fixed by its very first `get()` and never changes | — Pending |
 | **TURN and a relayed connection, as two fallback rungs** (owner decision, 2026-08-24) | There is no TURN in the stack, and a pair behind symmetric NAT simply fails — which across continents is where failures concentrate. The relayed fallback below it is real but bounded: measured, the relay enforces its data limit **bidirectionally**, so a symmetric protocol gets **64 KiB each way, not 128**. A pair that falls all the way through can exchange control and not work. Both rungs are wanted, and the second one's ceiling is written down where a design would otherwise assume twice the room | — Pending |
+| **The libp2p family moves only after a human checks the registry** (owner ruling 2026-11-26, "Approve all 14") | Every member of the bump was flagged `too-new` by the legitimacy check. The bump waited at a blocking-human checkpoint, the registry was read again after the answer, and the gate was `transport-bounds` 5 of 5 plus every transport plant caught | ✓ Good |
+| **A gated door that runs out of time answers "undecided", not "denied"** (owner ruling 2026-11-27) | A late member was refused by name and, after the G13 fix, never asked again. The door now answers `RESOURCE_LIMIT_EXCEEDED` when it has not decided. A decided outsider and a stranger still see the same `PERMISSION_DENIED`, so the answer reveals no membership | ✓ Good |
+| **v2.1 closes with its unattributed lane reds recorded, not chased further** (owner ruling 2026-11-27, "Close with G17-G19 recorded") | Each closure round surfaced about as many new one-off reds as it closed. The phase VERIFICATION reads `gaps_found` and the rows carry forward as stated debt; nothing is read as passed | ⚠️ Revisit |
 
 ## Evolution
 
@@ -328,4 +362,4 @@ This document evolves at phase transitions and milestone boundaries.
 4. Update Context with current state
 
 ---
-*Last updated: 2026-07-27 — milestone v1.1 "Wire What Was Built" opened from the v1.0 audit*
+*Last updated: 2026-11-27 after the v2.1 milestone*

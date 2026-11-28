@@ -168,6 +168,17 @@ const EXEMPT_LINES: readonly LineExemption[] = [
     phrase: '"hashrate", "earn", "credits", or "tokens"',
     reason: 'the archived roadmap stating this rule; the quoted list is the prohibition itself',
   },
+  // The v2.1 archive (2026-11-27) copies the same two lines, for the same reason as v1.1's.
+  {
+    file: '.planning/milestones/v2.1-ROADMAP.md',
+    phrase: 'no "mining",',
+    reason: 'the archived roadmap stating this rule; the quoted list is the prohibition itself',
+  },
+  {
+    file: '.planning/milestones/v2.1-ROADMAP.md',
+    phrase: '"hashrate", "earn", "credits", or "tokens"',
+    reason: 'the archived roadmap stating this rule; the quoted list is the prohibition itself',
+  },
   {
     file: '.planning/phases/phase-8-benchmark/SUMMARY.md',
     phrase: 'rule earned its place',

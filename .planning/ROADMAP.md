@@ -2912,7 +2912,7 @@ Plans:
 
 ---
 
-## Milestone v2.1 — Run Somebody Else's Lambda (Phases 46-)
+## Milestone v2.1 — Run Somebody Else's Lambda (Phases 46-) — COMPLETE 2026-11-27
 
 **Scoped 2026-09-17 by owner ruling, immediately after v2.0 closed.** The goal is a real AWS
 Lambda handler, written by somebody who has never heard of this project, running here — with
