@@ -3197,13 +3197,15 @@ the measurement recorded. No item closes by widening what counts as passing.
 **Plans:** 10 plans
 
 Plans:
-- [ ] `47.2-01-PLAN.md` — measure B21 (two arms, under load), B31, B38 and the aot cause at HEAD, before any change (wave 1)
-- [ ] `47.2-02-PLAN.md` — coturn build script into an ignored .cache prefix; the harness looks there first; TDC1-2 (wave 2)
-- [ ] `47.2-03-PLAN.md` — B37 core: ExecutionFailureKind, set at the WorkerExecutor sites on both tiers; TDK* (wave 3)
-- [ ] `47.2-04-PLAN.md` — B37 wire: exec/commit codecs, remoteDispatch reads the kind, back-compat; B37 closed; TDW* (wave 4)
-- [ ] `47.2-05-PLAN.md` — B23: funnel-live drives the demo's hostedRuntime line; TDR1 (wave 5)
-- [ ] `47.2-06-PLAN.md` — B21, B31, B38 rows from 01's counts: closed or stated limits; halt on recurrence (wave 6)
-- [ ] `47.2-06b-PLAN.md` — conditional flake fix: if 06 halted (B21 cell (c), or a B31/B38 recurrence with a named cause), fix it with a TDF plant and re-take 01's counts; otherwise "not needed" (wave 7)
-- [ ] `47.2-07-PLAN.md` — unused exports: drop only what nothing consumes; measured list (wave 8)
-- [ ] `47.2-08-PLAN.md` — libp2p family to latest in one commit, after a human legitimacy check; revert on red; TDL1 (wave 9)
-- [ ] `47.2-09-PLAN.md` — phase gate: ledger at final HEAD, four lanes alone, counts, gap rows, audit, stack text (wave 10)
+- [x] `47.2-01-PLAN.md` — measure B21 (two arms, under load), B31, B38 and the aot cause at HEAD, before any change (wave 1)
+- [x] `47.2-02-PLAN.md` — coturn build script into an ignored .cache prefix; the harness looks there first; TDC1-2 (wave 2)
+- [x] `47.2-03-PLAN.md` — B37 core: ExecutionFailureKind, set at the WorkerExecutor sites on both tiers; TDK* (wave 3)
+- [x] `47.2-04-PLAN.md` — B37 wire: exec/commit codecs, remoteDispatch reads the kind, back-compat; B37 closed; TDW* (wave 4)
+- [x] `47.2-05-PLAN.md` — B23: funnel-live drives the demo's hostedRuntime line; TDR1 (wave 5)
+- [x] `47.2-06-PLAN.md` — B21, B31, B38 rows from 01's counts: closed or stated limits; halt on recurrence (wave 6)
+- [x] `47.2-06b-PLAN.md` — conditional flake fix: if 06 halted (B21 cell (c), or a B31/B38 recurrence with a named cause), fix it with a TDF plant and re-take 01's counts; otherwise "not needed" (wave 7)
+- [x] `47.2-07-PLAN.md` — unused exports: drop only what nothing consumes; measured list (wave 8)
+- [x] `47.2-08-PLAN.md` — libp2p family to latest in one commit, after a human legitimacy check; revert on red; TDL1 (wave 9)
+- [x] `47.2-09-PLAN.md` — phase gate: ledger at final HEAD, four lanes alone, counts, gap rows, audit, stack text (wave 10)
+- Unplanned gap-closure rounds, each with its own SUMMARY: 06c, 06d, 06e (G3, G7, G8, G10, G12), 10 (G2, G4, G9, G13), 11 (G13 limit, G14-G16), 12 (owner ruling 2026-11-27, "Door says 'undecided'").
+- **Closed 2026-11-27 by owner ruling, "Close with G17-G19 recorded":** VERIFICATION is `gaps_found`. The e2e lane (G17, G18) and agents lane (SC5, `aot-dispatch`) are red on first run at the final gate; G17-G19 are open and not attributed; G14 and G15 are pre-existing stated limits.

@@ -430,7 +430,7 @@ stopped_at: >-
   for irreversible acts produces `Partial` rows by construction. Written at the ceiling: if a
   fourth raise of the same shape arrives, the question is whether `experiment-not-run` needs its
   own count, not whether the ceiling moves again.
-last_updated: "2026-09-23T22:10:00.000Z"
+last_updated: "2026-11-27T00:00:00.000Z"
 last_activity: >-
   2026-09-17 — MILESTONE v2.1 "Run Somebody Else's Lambda" SCOPED, immediately after v2.0 closed.
   A spike the same day established the ground: an unedited Lambda handler -- `export const handler
@@ -472,11 +472,15 @@ last_activity: >-
   step". Full node lane read directly, EXIT=0, 271 files / 3925 cases.
 progress:
   total_phases: 4
-  completed_phases: 3
-  total_plans: 36
-  completed_plans: 36
-  percent: 75
+  completed_phases: 4
+  total_plans: 46
+  completed_plans: 46
+  percent: 100
 ---
+
+<!--
+**Phase 47.2 counts as complete with `gaps_found`, 2026-11-27, by owner ruling** ("Close with G17-G19 recorded"). All 10 planned plans and the unplanned rounds 06c, 06d, 06e, 10, 11 and 12 are executed, and each has a SUMMARY. At the final gate the e2e lane (G17, G18) and the agents lane (SC5, `aot-dispatch`) were red on their first run. G17-G19 are open and not attributed, and are carried forward as stated debt. See `47.2-VERIFICATION.md`. `total_plans` 36 -> 46 adds 47.2's ten PLAN files.
+-->
 
 <!--
 **`completed_phases: 0` with `completed_plans: 1` is not an inconsistency, 2026-08-28.**
